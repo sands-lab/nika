@@ -6,6 +6,16 @@ from collections.abc import Iterable
 from nika.net_env.contract import ValidationReport
 
 
+def matches_counterexample(report: ValidationReport, expected: Iterable[str]) -> bool:
+    """A negative control needs exactly the declared failures and no unresolved rows."""
+    failed = {r.intent for r in report.results if r.status == "failed"}
+    return (
+        bool(failed)
+        and failed == set(expected)
+        and all(r.status in {"passed", "failed"} for r in report.results)
+    )
+
+
 def assess_fault_impact(
     reports: Iterable[ValidationReport],
     *,

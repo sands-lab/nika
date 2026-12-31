@@ -1,6 +1,5 @@
-"""Backend-independent validation verifier contracts and dispatch."""
+"""Backend-independent validation verifier contracts."""
 
 from nika.validation.base import ValidationSnapshot, ValidationVerifier
-from nika.validation.dispatcher import VerifierDispatcher
 
-__all__ = ["ValidationSnapshot", "ValidationVerifier", "VerifierDispatcher"]
+__all__ = ["ValidationSnapshot", "ValidationVerifier"]

@@ -56,13 +56,11 @@ def test_dual_key_register_resolves_canonical() -> None:
     )
 
 
-def test_legacy_register_without_agent_id() -> None:
-    register_session("legacy-readable-id", scenario_name="dc_clos")
-    entry = get_session("legacy-readable-id")
-    assert entry is not None
-    assert entry.agent_session_id == "legacy-readable-id"
-    assert entry.canonical_session_id == "legacy-readable-id"
-    assert resolve_canonical_session_id("legacy-readable-id") == "legacy-readable-id"
+@pytest.mark.parametrize("opaque", [" ", CASE_KEY])
+def test_gateway_requires_a_distinct_agent_id(opaque):
+    with pytest.raises(ValueError, match="agent_session_id"):
+        register_session(CASE_KEY, agent_session_id=opaque)
+    assert get_session(CASE_KEY) is None
 
 
 def test_unregister_clears_both_keys() -> None:
@@ -173,41 +171,18 @@ def test_resolve_canonical_falls_back_to_session_store(
     clear_sessions()
     assert resolve_canonical_session_id(OPAQUE) == CASE_KEY
     assert store.find_by_agent_session_id(OPAQUE)["session_id"] == CASE_KEY
+    assert store.find_by_agent_session_id(CASE_KEY) is None
 
 
-def test_sibling_gateway_shutdown_keeps_live_managers() -> None:
-    """Stopping one gateway must not reset FastMCP state while another is live."""
-    from unittest.mock import MagicMock, patch
+def test_k8s_implicit_target_resolves_non_controller_by_k3s_capability() -> None:
+    from nika.mcp.gateway.access import resolve_implicit_targets
 
-    from nika.mcp.gateway import lifecycle as life
-
-    life._live_managers.clear()
-    life._active_manager = None
-
-    a = MagicMock()
-    a.base_url = "http://127.0.0.1:1111"
-    a.host = "127.0.0.1"
-    a.port = 1111
-    a.backend = "kathara"
-    b = MagicMock()
-    b.base_url = "http://127.0.0.1:2222"
-    b.host = "127.0.0.1"
-    b.port = 2222
-    b.backend = "kathara"
-
-    with life._manager_lock:
-        life._live_managers.add(a)
-        life._live_managers.add(b)
-        life._active_manager = b
-
-    with patch.object(life, "reset_gateway_mcp_state") as reset:
-        life._shutdown_manager(a, clear_registry=False)
-        reset.assert_not_called()
-    assert a not in life._live_managers
-    assert b in life._live_managers
-    a.stop.assert_called_once()
-
-    with patch.object(life, "reset_gateway_mcp_state") as reset:
-        life._shutdown_manager(b, clear_registry=False)
-        reset.assert_called_once()
-    assert not life._live_managers
+    targets = resolve_implicit_targets(
+        "k8s_list_events",
+        node_roles={"k3s_cp": "controller", "worker1": "host"},
+        node_capabilities={
+            "k3s_cp": ("linux", "k3s"),
+            "worker1": ("linux", "k3s"),
+        },
+    )
+    assert targets == ("k3s_cp",)

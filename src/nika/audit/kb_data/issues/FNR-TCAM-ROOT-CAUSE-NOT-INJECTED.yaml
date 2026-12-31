@@ -30,10 +30,10 @@ provenance:
   refs: []
   found_by: manual
 evidence:
-- 'tests/nika/problems/test_p4_tcam_entry_corruption_e2e.py verifies the actual device mask, unchanged controller intent, a reachable same-prefix control, and recovery.'
-- 'src/nika/problems/forwarding_encapsulation_policy/p4_gateway.py writes through a separate P4Runtime client.'
+- 'tests/nika/failures/test_p4_tcam_entry_corruption_e2e.py verifies the actual device mask, unchanged controller intent, a reachable same-prefix control, and recovery.'
+- 'src/nika/failures/forwarding_encapsulation_policy/p4_gateway.py writes through a separate P4Runtime client.'
 source_reads:
 - action: read
-  path: src/nika/problems/forwarding_encapsulation_policy/p4_gateway.py
+  path: src/nika/failures/forwarding_encapsulation_policy/p4_gateway.py
   start: 390
   end: 530

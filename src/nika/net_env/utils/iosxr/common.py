@@ -2,56 +2,22 @@
 
 from __future__ import annotations
 
-import re
 import shlex
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
-
-# Cisco licensing blocks redistributing / auto-building this image like nika/*.
-IMAGE = "ios-xr/xrd-control-plane:26.2.1"
-
-CONFIG_FILE_PATH = "disk0:/startup-config.cfg"
-XR_ZTP_DISABLE_ENV = "XR_ZTP_ENABLE=0"
-# XR stores schemas and traces in /dev/shmem, independently of /dev/shm.
-# Docker's default 64 MiB /dev can fill during boot and cause native SIGBUS.
-# Resize before XR starts; this is a capacity limit, not reserved memory.
-XR_ENTRYPOINT = shlex.join(
-    [
-        "/bin/sh",
-        "-c",
-        "mount -o remount,size=256m /dev && exec /usr/local/sbin/init",
-    ]
+from nika.platforms.iosxr.common import (
+    CONFIG_FILE_PATH,
+    XR_ENTRYPOINT,
+    XR_ZTP_DISABLE_ENV,
+    XRD_MEMORY,
+    iosxr_interface,
 )
+from nika.platforms.iosxr.common import IMAGE as IMAGE
 
 # Startup scripts run inside the container shell; double-quoted xr_cli args are fine.
 _CLI_COMMAND = '/pkg/bin/xr_cli "{command}"'
 _ZTP_APPLY_COMMAND = "/bin/bash -c 'source /pkg/bin/ztp_helper.sh; xrapply {file}'"
-
-
-# Kathara memory limit per XRd router. XRd Control Plane needs about 2 GiB
-# resident; the limit leaves boot headroom.
-# Memory one XRd router needs; Firecracker sizes IOS XR lab VMs from it.
-ROUTER_MEMORY_MIB = 3072
-# CPU one XRd router needs, millicores; Kathara gives each router 1.0 CPU.
-ROUTER_CPU_MILLIS = 1000
-XRD_MEMORY = f"{ROUTER_MEMORY_MIB // 1024}g"
-
-
-def iosxr_interface(name: str) -> str:
-    """Map a Kathara Linux interface to its XRd control-plane interface."""
-    if name == "lo":
-        return "Loopback0"
-    if match := re.fullmatch(r"eth(0|[1-9][0-9]*)", name):
-        return f"GigabitEthernet0/0/0/{match[1]}"
-    raise ValueError(f"Unsupported IOS XR interface: {name!r}")
-
-
-def container_interface(name: str) -> str | None:
-    """Invert :func:`iosxr_interface` for data ports; other names give ``None``."""
-    if match := re.fullmatch(r"(?:GigabitEthernet|Gi)0/0/0/(0|[1-9][0-9]*)", name):
-        return f"eth{match[1]}"
-    return None
 
 
 def configure_xrd_router(
@@ -161,30 +127,3 @@ def require_xrd_image(image: str = IMAGE) -> None:
         "  docker load -i xrd-control-plane-container-x64.dockerv1.tgz\n"
         f"  docker tag <loaded-tag> {image}"
     )
-
-
-def build_xr_file_command(config: str, action: str) -> str:
-    """Run a ZTP configuration ``action`` over a temporary file holding ``config``.
-
-    ``action`` reads the file through ``"$xr_config_file"``, for example
-    ``'xrapply "$xr_config_file" atomic'``.
-    """
-    script = (
-        "source /pkg/bin/ztp_helper.sh; "
-        "xr_config_file=$(mktemp); trap 'rm -f \"$xr_config_file\"' EXIT; "
-        f'printf %s {shlex.quote(config)} > "$xr_config_file"; ' + action
-    )
-    return shlex.join(["/bin/bash", "-c", script])
-
-
-def build_xr_config_command(commands: Iterable[str]) -> str:
-    """Apply native configuration atomically through Cisco's ZTP helper."""
-    config = (
-        "\n".join(
-            line
-            for line in commands
-            if line not in {"configure", "configure terminal", "commit", "end"}
-        )
-        + "\nend\n"
-    )
-    return build_xr_file_command(config, 'xrapply "$xr_config_file" atomic')

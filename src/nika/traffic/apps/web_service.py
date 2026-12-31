@@ -82,7 +82,7 @@ async def handle(
             await writer.drain()
             if close:
                 break
-    except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+    except (TimeoutError, OSError, ValueError, asyncio.IncompleteReadError):
         pass
     finally:
         writer.close()

@@ -74,7 +74,7 @@ class SubmitValidationTest:
         try:
             SubmitRootCause.model_validate({})
             raise AssertionError("empty object should be invalid")
-        except Exception as exc:  # noqa: BLE001 - pydantic ValidationError
+        except Exception as exc:
             assert "resource_id" in str(exc) or "fault_type" in str(exc)
 
 

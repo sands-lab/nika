@@ -5,9 +5,10 @@ from __future__ import annotations
 import ast
 import json
 import sys
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Iterator
+from typing import Any
 
 _shown: ContextVar[dict[str, Any] | None] = ContextVar("agent_shown", default=None)
 

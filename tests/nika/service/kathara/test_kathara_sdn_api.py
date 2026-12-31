@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
-
 from unittest.mock import MagicMock, patch
 
-from nika.service.kathara.sdn_api import KatharaSdnAPI
+import pytest
+
 from nika.mcp.registry import select_diagnosis_servers
+from nika.service.kathara.sdn_api import KatharaSdnAPI
 
 pytestmark = pytest.mark.unit
 

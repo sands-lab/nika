@@ -29,9 +29,10 @@ import re
 import shlex
 from typing import TYPE_CHECKING, Any
 
-from nika.net_env.verify import exec_or_empty, process_running
+from nika.probes.exec import exec_for_discovery, exec_or_empty, process_running
 from nika.runtime.spec import NodeRole
 from nika.telemetry import CONFIG_DIR, MGMT_VRF
+from nika.telemetry.exporter import DEVICE_SERVER, TEXTFILE, is_ovs, ovs_version
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
@@ -51,26 +52,8 @@ SCRAPE_INTERVAL = "5s"
 NODE_COLLECTORS = ("netdev", "netclass", "netstat", "sockstat", "conntrack", "arp")
 # ``prometheus-node-exporter --version`` prints e.g. "node_exporter, version 1.5.0".
 _NODE_EXPORTER_VERSION = re.compile(r"\bnode_exporter, version (\d[\w.+\-]*)")
-_OVS_VERSION = re.compile(r"ovs-vsctl \(Open vSwitch\) (\d[\w.]*)")
-_PORT_STATS = re.compile(
-    r"port\s+(\d+|LOCAL):\s*"
-    r"rx pkts=(\d+), bytes=(\d+), drop=(\d+), errs=(\d+),"
-    r"[^\n]*\n\s*"
-    r"tx pkts=(\d+), bytes=(\d+), drop=(\d+), errs=(\d+)",
-    re.I,
-)
-_PORT_DESC = re.compile(r"^\s*(\d+|LOCAL)\(([^)]+)\):", re.I | re.M)
-OVS_VERSION_PREFIX = "ovs-"
 P4_TOKEN = "p4"
 P4RT_MANAGER = "/opt/p4rt/p4rt_manager.py"
-_P4_COUNTERS = (
-    ("ingress", "p4_ingress"),
-    ("egress", "p4_egress"),
-    ("flow_syn", "p4_flow_syn"),
-    ("flow_non_syn", "p4_flow_non_syn"),
-)
-
-
 # Capability of an end host inside the operator's domain, such as a server in a
 # data center rack, that the operator monitors like its infrastructure.
 NODE_METRICS = "node_metrics"
@@ -88,105 +71,13 @@ def exports_node_metrics(identity: NodeIdentity | None) -> bool:
     return identity.role is not NodeRole.HOST or NODE_METRICS in identity.capabilities
 
 
-def is_ovs(version: str) -> bool:
-    return version.startswith(OVS_VERSION_PREFIX)
-
-
 def has_p4(version: str) -> bool:
     return P4_TOKEN in version.split("+")
 
 
-def parse_openflow_ports(dump_ports: str, dump_ports_desc: str = "") -> list[dict]:
-    """Parse ``ovs-ofctl dump-ports`` plus optional ``dump-ports-desc``."""
-    names = {
-        match.group(1): match.group(2) for match in _PORT_DESC.finditer(dump_ports_desc)
-    }
-    rows = []
-    for match in _PORT_STATS.finditer(dump_ports):
-        port = match.group(1)
-        rows.append(
-            {
-                "port": port,
-                "device": names.get(port, names.get(port.lower(), port)),
-                "rx_packets": int(match.group(2)),
-                "rx_bytes": int(match.group(3)),
-                "rx_dropped": int(match.group(4)),
-                "rx_errors": int(match.group(5)),
-                "tx_packets": int(match.group(6)),
-                "tx_bytes": int(match.group(7)),
-                "tx_dropped": int(match.group(8)),
-                "tx_errors": int(match.group(9)),
-            }
-        )
-    return rows
-
-
-def render_openflow_metrics(rows: list[dict]) -> str:
-    """Prometheus text for OpenFlow port counters."""
-    lines = [
-        "# HELP openflow_port_rx_packets OpenFlow receive packets.",
-        "# TYPE openflow_port_rx_packets counter",
-        "# HELP openflow_port_rx_bytes OpenFlow receive bytes.",
-        "# TYPE openflow_port_rx_bytes counter",
-        "# HELP openflow_port_rx_dropped OpenFlow receive drops.",
-        "# TYPE openflow_port_rx_dropped counter",
-        "# HELP openflow_port_rx_errors OpenFlow receive errors.",
-        "# TYPE openflow_port_rx_errors counter",
-        "# HELP openflow_port_tx_packets OpenFlow transmit packets.",
-        "# TYPE openflow_port_tx_packets counter",
-        "# HELP openflow_port_tx_bytes OpenFlow transmit bytes.",
-        "# TYPE openflow_port_tx_bytes counter",
-        "# HELP openflow_port_tx_dropped OpenFlow transmit drops.",
-        "# TYPE openflow_port_tx_dropped counter",
-        "# HELP openflow_port_tx_errors OpenFlow transmit errors.",
-        "# TYPE openflow_port_tx_errors counter",
-    ]
-    for row in rows:
-        labels = f'device="{row["device"]}",port="{row["port"]}"'
-        for field in (
-            "rx_packets",
-            "rx_bytes",
-            "rx_dropped",
-            "rx_errors",
-            "tx_packets",
-            "tx_bytes",
-            "tx_dropped",
-            "tx_errors",
-        ):
-            lines.append(f"openflow_port_{field}{{{labels}}} {row[field]}")
-    return "\n".join(lines) + "\n"
-
-
-def render_p4_metrics(payload: dict[str, Any]) -> str:
-    """Prometheus text for P4Runtime counter reads.
-
-    ``switch`` is the BMv2 node. The scrape config copies it onto ``node`` so
-    PromQL matches the other device series.
-    """
-    lines = []
-    seen: set[str] = set()
-    counters = payload.get("counters") or {}
-    for bucket, metric in _P4_COUNTERS:
-        for kind in ("packets", "bytes"):
-            name = f"{metric}_{kind}"
-            if name not in seen:
-                lines.append(f"# HELP {name} P4 {bucket} {kind}.")
-                lines.append(f"# TYPE {name} counter")
-                seen.add(name)
-            for switch, values in sorted(counters.items()):
-                ports = (values or {}).get(bucket) or {}
-                for port, counts in sorted(
-                    ports.items(), key=lambda item: str(item[0])
-                ):
-                    if not isinstance(counts, dict):
-                        continue
-                    value = int(counts.get(kind) or 0)
-                    lines.append(f'{name}{{switch="{switch}",port="{port}"}} {value}')
-    return "\n".join(lines) + ("\n" if lines else "")
-
-
 def _openflow_exporter_script() -> str:
-    return r"""#!/usr/bin/env python3
+    return (
+        r"""#!/usr/bin/env python3
 import re
 import socket
 import subprocess
@@ -236,38 +127,14 @@ def metrics() -> str:
         for field, value in values:
             lines.append("openflow_port_%s{%s} %s" % (field, labels, value))
     return "\n".join(lines) + "\n"
-
-
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
-        if self.path.rstrip("/") not in ("", "/metrics"):
-            self.send_error(404)
-            return
-        body = metrics().encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; version=0.0.4")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-class Server(HTTPServer):
-    def server_bind(self) -> None:
-        self.socket.setsockopt(
-            socket.SOL_SOCKET, socket.SO_BINDTODEVICE, DEVICE.encode() + b"\0"
-        )
-        super().server_bind()
-
-
-Server((BIND, PORT), Handler).serve_forever()
 """
+        + DEVICE_SERVER
+    )
 
 
 def _p4_exporter_script() -> str:
-    return r"""#!/usr/bin/env python3
+    return (
+        r"""#!/usr/bin/env python3
 import json
 import os
 import subprocess
@@ -278,6 +145,7 @@ INTENT = "/tmp/p4_fabric/intent.json"
 P4INFO = "/tmp/p4_fabric/fabric.p4info.txt"
 JSON_PATH = "/tmp/p4_fabric/fabric.json"
 MANAGER = "/opt/p4rt/p4rt_manager.py"
+PREFIX = "p4."
 OUT = "/var/lib/node_exporter/p4.prom"
 BUCKETS = (
     ("ingress", "p4_ingress"),
@@ -287,7 +155,7 @@ BUCKETS = (
 )
 
 
-def main() -> int:
+def metrics():
     raw = subprocess.check_output(
         [
             "python3",
@@ -320,58 +188,22 @@ def main() -> int:
                         '%s{switch="%s",port="%s"} %s'
                         % (name, switch, port, int(counts.get(kind) or 0))
                     )
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(OUT), prefix="p4.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-        os.replace(tmp, OUT)
-    except Exception:
-        os.unlink(tmp)
-        raise
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    return lines
 """
-
-
-def parse_frr_bgp_summary(payload: object) -> list[dict[str, str | int]]:
-    """Parse FRR ``show bgp summary json`` into peer gauges."""
-    if not isinstance(payload, dict):
-        return []
-    rows: list[dict[str, str | int]] = []
-    seen: set[str] = set()
-    for family in payload.values():
-        if not isinstance(family, dict) or not isinstance(family.get("peers"), dict):
-            continue
-        for neighbor, row in family["peers"].items():
-            if not isinstance(row, dict) or neighbor in seen:
-                continue
-            seen.add(neighbor)
-            state = str(row.get("state") or "")
-            prefixes = row.get("pfxRcd")
-            if prefixes is None:
-                prefixes = row.get("prefixReceivedCount") or 0
-            rows.append(
-                {
-                    "neighbor": str(neighbor),
-                    "up": 1 if state == "Established" else 0,
-                    "prefixes": int(prefixes or 0),
-                }
-            )
-    return rows
+        + TEXTFILE
+    )
 
 
 def _frr_bgp_exporter_script() -> str:
-    return r"""#!/usr/bin/env python3
+    return (
+        r"""#!/usr/bin/env python3
 import json
 import os
 import subprocess
 import sys
 import tempfile
 
+PREFIX = "frr."
 OUT = "/var/lib/node_exporter/frr_bgp.prom"
 
 
@@ -405,7 +237,7 @@ def peers():
     return rows
 
 
-def main() -> int:
+def metrics():
     lines = [
         "# HELP frr_bgp_peer_up FRR BGP neighbor is Established.",
         "# TYPE frr_bgp_peer_up gauge",
@@ -416,26 +248,15 @@ def main() -> int:
         labels = 'neighbor="%s"' % neighbor
         lines.append("frr_bgp_peer_up{%s} %s" % (labels, up))
         lines.append("frr_bgp_peer_prefixes{%s} %s" % (labels, prefixes))
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(OUT), prefix="frr.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-        os.replace(tmp, OUT)
-    except Exception:
-        os.unlink(tmp)
-        raise
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    return lines
 """
+        + TEXTFILE
+    )
 
 
 def probe(runtime: LabRuntime, name: str) -> str | None:
     """Return a version string for node_exporter, OVS, and optional P4 counters."""
-    out = exec_or_empty(
+    out = exec_for_discovery(
         runtime,
         name,
         "prometheus-node-exporter --version 2>&1 | head -n 1; "
@@ -448,9 +269,8 @@ def probe(runtime: LabRuntime, name: str) -> str | None:
     if node and "socat" in out:
         version = node.group(1)
         return f"{version}+{P4_TOKEN}" if "p4rt" in out.split() else version
-    ovs = _OVS_VERSION.search(out)
-    if ovs and "python3" in out and "ovs-ofctl" in out:
-        return f"{OVS_VERSION_PREFIX}{ovs.group(1)}"
+    if "python3" in out and "ovs-ofctl" in out and (ovs := ovs_version(out)):
+        return ovs
     from nika.telemetry import iosxr, routeros, srl
 
     return (
@@ -555,6 +375,18 @@ def node_job(targets: dict[str, str]) -> dict[str, Any]:
             }
         ],
     }
+
+
+def add_scrape_jobs(files: dict[str, str], *jobs: dict[str, Any]) -> None:
+    """Append exporter jobs, creating the collector config for standalone telemetry."""
+    config = json.loads(
+        files.get(
+            PROMETHEUS_CONFIG,
+            '{"global":{"scrape_interval":"15s"},"scrape_configs":[]}',
+        )
+    )
+    config["scrape_configs"].extend(jobs)
+    files[PROMETHEUS_CONFIG] = json.dumps(config)
 
 
 def collector_files(

@@ -5,30 +5,33 @@ from __future__ import annotations
 import re
 from ipaddress import IPv4Address, IPv4Interface
 
-from nika.net_env.native_routers import (
+from nika.net_env.native_types import (
     NativeInterface,
     NativeRouterNode,
     NativeRouterPlatform,
     NativeRouterValidation,
 )
-from nika.net_env.utils.iosxr.common import (
+from nika.net_env.utils.iosxr.frr import convert_frr_routers, retained_netlab_fragment
+from nika.platforms.iosxr.common import (
     CONFIG_FILE_PATH,
     build_xr_config_command,
     iosxr_interface,
 )
-from nika.net_env.utils.iosxr.frr import convert_frr_routers, retained_netlab_fragment
+from nika.platforms.registry import require_platform
+from nika.platforms.spec import DeviceProfile
 
 
 def _check_deployable(env) -> None:
-    from nika.net_env.utils.iosxr.common import IMAGE, require_xrd_image
+    from nika.net_env.utils.iosxr.common import require_xrd_image
     from nika.net_env.utils.native_admission import require_native_lab_memory
+    from nika.platforms.iosxr.common import IMAGE
 
     require_xrd_image(IMAGE)
     routers = len(env.native_routers)
     require_native_lab_memory(
         f"{env.LAB_NAME} on IOS XR",
         routers=routers,
-        per_router=PLATFORM.memory_per_router,
+        per_router=require_platform(DeviceProfile.IOSXR).router_memory_bytes,
         hosts=len(env.lab.machines) - routers,
     )
 
@@ -76,17 +79,9 @@ def _verify_contract(runtime, contract, plan):
     return verify_iosxr_contract(runtime, contract, plan)
 
 
-def _fault_ops(runtime, node: str):
-    from nika.net_env.utils.iosxr.fault_ops import IosxrFaultOps
-
-    return IosxrFaultOps(runtime, node)
-
-
 PLATFORM = NativeRouterPlatform(
     convert=convert_frr_routers,
     check_deployable=_check_deployable,
-    verify_max_wait_sec=900,
-    memory_per_router=3 * 1024**3,
     validation=NativeRouterValidation(
         interface=iosxr_interface,
         batfish_config=_batfish_config,
@@ -103,16 +98,13 @@ PLATFORM = NativeRouterPlatform(
             "only through bgp unsafe-ebgp-policy",
         ),
     ),
-    fault_ops=_fault_ops,
 )
 
 
 def _bgp_peers():
-    from nika.net_env.vendor_validation import (
-        IOSXR_BGP_COMMAND,
-        iosxr_bgp_established_peers,
-    )
-    from nika.net_env.verify import BgpPeerQuery
+    from nika.net_env.native_types import BgpPeerQuery
+    from nika.net_env.vendor_validation import IOSXR_BGP_COMMAND
+    from nika.platforms.iosxr.common import iosxr_bgp_established_peers
 
     return BgpPeerQuery(IOSXR_BGP_COMMAND, iosxr_bgp_established_peers)
 

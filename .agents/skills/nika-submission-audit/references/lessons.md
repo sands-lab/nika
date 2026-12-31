@@ -190,6 +190,6 @@ A reachable port does not prove that the intended MCP service bound it. Require 
 
 ### TCP recovery and declared MCP capabilities
 
-Restored sysctls do not establish recovery of an existing TCP transfer. Compare socket identity, receive buffer, and delivered bytes. Reconnect only fault-created sockets that retain the cap, verify their disappearance, and preserve healthy connections on repeated recovery. Unavailable optional sysctls are null; required settings need valid numeric readback. See `tests/nika/problems/test_tcp_window_recovery_live.py`.
+Restored sysctls do not establish recovery of an existing TCP transfer. Compare socket identity, receive buffer, and delivered bytes. Reconnect only fault-created sockets that retain the cap, verify their disappearance, and preserve healthy connections on repeated recovery. Unavailable optional sysctls are null; required settings need valid numeric readback. See `tests/nika/failures/test_tcp_window_recovery_live.py`.
 
 A completed Claude process can return a report with unavailable MCP servers. Require every declared phase server to connect and reject failed, pending, or missing capabilities. The SDK checks before querying; the CLI stops its child on failed init, but a request may already have been dispatched. Retain connected positive controls and distinguish ordinary tool denials from startup failure. See `src/agent/utils/mcp_client.py`, the Claude workers, and `tests/agent/test_mcp_startup.py`.

@@ -6,7 +6,7 @@ import shlex
 
 import pytest
 
-from nika.problems.support.frr import frr_config_command
+from nika.failures.support.frr import frr_config_command
 from nika.traffic.workload import routine_change_processes
 
 pytestmark = pytest.mark.unit

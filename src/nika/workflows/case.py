@@ -1,30 +1,30 @@
 """Browse catalog presets and launch one through the normal session lifecycle."""
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from nika.config import BENCHMARK_DIR
+from nika.config import BENCHMARK_POOL_DIR
+from nika.failures.registry import get_failure_class
+from nika.incident import is_healthy_case
+from nika.net_env import deploy_options
 from nika.net_env.net_env_pool import (
     resolve_scenario_backend,
     scenario_requires_topo_size,
 )
-from nika.problems.registry import get_problem_class
-from nika.workflows.benchmark.healthy import is_healthy_case
-from nika.workflows.benchmark.isp_options import ISP_DEPLOY_KEYS
-from nika.workflows.benchmark.load_config import (
+from nika.release.candidate_context import pool_context_key
+from nika.release.load_config import (
     load_benchmark_input,
     load_candidate_catalog,
     normalize_benchmark_row,
 )
-from nika.workflows.benchmark.candidate_context import pool_context_key
-from nika.workflows.benchmark.trials import (
+from nika.task_identity import (
+    index_rows_by_task_id,
     parse_task_selector,
-    sanitize_token,
     task_id_for_row,
 )
 
-DEFAULT_CATALOG = BENCHMARK_DIR / "working" / "pool"
-DEPLOY_KEYS = ("topo_size", *ISP_DEPLOY_KEYS)
+DEPLOY_KEYS = ("topo_size", *deploy_options.DEPLOY_KEYS)
 
 
 def discover_case_failures(
@@ -34,15 +34,15 @@ def discover_case_failures(
     from nika.workflows.benchmark.generate import iter_failure_case_specs
 
     candidates: dict[str, set[str]] = {}
-    for path in DEFAULT_CATALOG.glob("*/*.yaml"):
+    for path in BENCHMARK_POOL_DIR.glob("*/*.yaml"):
         if env and path.parent.name != env or failure and path.stem != failure:
             continue
         if not is_healthy_case(path.stem):
             candidates.setdefault(path.parent.name, set()).add(path.stem)
-    for problem, scenario, _, _ in iter_failure_case_specs(
+    for failure_id, scenario, _, _ in iter_failure_case_specs(
         include_benchmark_excluded=True, env=env, failure=failure
     ):
-        candidates.setdefault(scenario, set()).add(problem)
+        candidates.setdefault(scenario, set()).add(failure_id)
     return candidates
 
 
@@ -53,33 +53,53 @@ def load_example_cases(
     failure: str | None = None,
     task_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """List complete presets in browse order."""
-    return list(
-        index_example_cases(catalog, env=env, failure=failure, task_id=task_id).values()
-    )
-
-
-def index_example_cases(
-    catalog: Path | None = None,
-    *,
-    env: str | None = None,
-    failure: str | None = None,
-    task_id: str | None = None,
-) -> dict[str, dict[str, Any]]:
-    """Use catalog presets and fill missing registered contexts for default browsing."""
+    """Return compatible single-fault presets in browse order, with stable IDs."""
     wanted = parse_task_selector(task_id)[0] if task_id is not None else None
-    cases: dict[str, dict[str, Any]] = {}
-    catalog_rows = (
-        load_benchmark_input(catalog)
-        if catalog is not None
-        else load_candidate_catalog(DEFAULT_CATALOG, env=env, failure=failure)
-    )
-    for row in catalog_rows:
-        if (env and row["scenario"] != env) or (failure and row["problem"] != failure):
+    if catalog is None or Path(catalog).resolve() == BENCHMARK_POOL_DIR.resolve():
+        rows = load_candidate_catalog(
+            BENCHMARK_POOL_DIR, env=env, failure=failure, task_id=wanted
+        )
+    else:
+        # A custom directory need not use scenario and failure names as paths.
+        rows = load_benchmark_input(catalog)
+    cases = index_rows_by_task_id(_compatible_presets(rows, env, failure))
+    del rows
+    if catalog is None and (wanted is None or wanted not in cases):
+        covered = {pool_context_key(row) for row in cases.values()}
+        for row in _uncovered_presets(covered, env, failure, wanted):
+            identifier = task_id_for_row(row)
+            cases.setdefault(identifier, row)
+            if identifier == wanted:
+                break
+
+    if wanted is not None:
+        if wanted not in cases:
+            raise ValueError(f"Unknown task id {task_id!r}")
+        cases = {wanted: cases[wanted]}
+
+    def sort_key(row):
+        return (
+            row["scenario"],
+            {"": 0, "s": 0, "m": 1, "l": 2}.get(row.get("topo_size", ""), 3),
+            row.get("backend", "kathara") != "kathara",
+            row.get("device_profile") or "",
+            row["task_id"],
+        )
+
+    for key, row in cases.items():
+        row.update(task_id=key, experimental=True)
+    return sorted(cases.values(), key=sort_key)
+
+
+def _compatible_presets(
+    rows: list[dict[str, Any]], env: str | None, failure: str | None
+) -> Iterator[dict[str, Any]]:
+    for row in rows:
+        if (env and row["scenario"] != env) or (failure and row["failure"] != failure):
             continue
-        if is_healthy_case(row["problem"]) or len(row.get("problems", [])) > 1:
+        if is_healthy_case(row["failure"]) or len(row.get("failures", [])) > 1:
             continue
-        cls = get_problem_class(row["problem"], row["scenario"])
+        cls = get_failure_class(row["failure"])
         if cls is None:
             continue
         backend = resolve_scenario_backend(
@@ -91,102 +111,82 @@ def index_example_cases(
             row["scenario"], row.get("device_profile"), backend=backend
         ):
             continue
-        cases[task_id_for_row(row)] = {
-            **row,
-            "case_source": "catalog",
-            "experimental": True,
+        row["case_source"] = "catalog"
+        yield row
+
+
+def _uncovered_presets(
+    covered: set[tuple[Any, ...]],
+    env: str | None,
+    failure: str | None,
+    wanted: str | None,
+) -> Iterator[dict[str, Any]]:
+    from nika.utils.logger import log_warning_event
+    from nika.workflows.benchmark.generate import (
+        iter_failure_case_specs,
+        iter_generated_failure_cases,
+    )
+
+    specs = []
+    for failure_id, scenario, size, options in iter_failure_case_specs(
+        include_benchmark_excluded=True, env=env, failure=failure, task_id=wanted
+    ):
+        context = {
+            "scenario": scenario,
+            "failure": failure_id,
+            "topo_size": size,
+            **(options or {}),
         }
-        if wanted is not None and wanted in cases:
-            return {wanted: cases[wanted]}
-    del catalog_rows
-    if catalog is None:
-        from nika.workflows.benchmark.generate import (
-            iter_generated_failure_cases,
-            iter_failure_case_specs,
-        )
-        from nika.utils.logger import log_warning_event
-
-        covered = {pool_context_key(row) for row in cases.values()}
-        # Hashed task IDs can retain only the beginning of a long scenario name.
-        scenario_prefix = wanted.partition("__")[0] if wanted else ""
-        specs = []
-        for problem, scenario, size, options in iter_failure_case_specs(
-            include_benchmark_excluded=True, env=env, failure=failure
-        ):
-            if scenario_prefix and not sanitize_token(scenario).startswith(
-                scenario_prefix
-            ):
-                continue
-            context = {
-                "scenario": scenario,
-                "problem": problem,
-                "topo_size": size,
-                **(options or {}),
-            }
-            if pool_context_key(context) in covered:
-                continue
-            specs.append((problem, scenario, size, options))
-        for (
-            problem,
-            scenario,
-            size,
-            generated,
-            rejected,
-        ) in iter_generated_failure_cases(specs):
-            for item in generated:
-                row = normalize_benchmark_row(
-                    {"scenario": scenario, "problem": problem, **item}
-                )
-                cases.setdefault(
-                    task_id_for_row(row),
-                    {**row, "case_source": "generated", "experimental": True},
-                )
-            if not generated:
-                log_warning_event(
-                    "case_unavailable",
-                    f"No legal injection preset for {scenario}/{problem}/{size or '-'}",
-                    scenario=scenario,
-                    problem=problem,
-                    rejected=rejected,
-                )
-            if wanted is not None and wanted in cases:
-                return {wanted: cases[wanted]}
-
-    if wanted is not None:
-        raise ValueError(f"Unknown task id {task_id!r}")
-
-    def sort_key(item):
-        identifier, row = item
-        return (
-            row["scenario"],
-            {"": 0, "s": 0, "m": 1, "l": 2}.get(row.get("topo_size", ""), 3),
-            row.get("backend", "kathara") != "kathara",
-            row.get("device_profile") or "",
-            identifier,
-        )
-
-    return dict(sorted(cases.items(), key=sort_key))
+        if pool_context_key(context) in covered:
+            continue
+        specs.append((failure_id, scenario, size, options))
+    for (
+        failure_id,
+        scenario,
+        size,
+        generated,
+        rejected,
+    ) in iter_generated_failure_cases(specs):
+        for item in generated:
+            row = normalize_benchmark_row(
+                {"scenario": scenario, "failure": failure_id, **item}
+            )
+            row["case_source"] = "generated"
+            yield row
+        if not generated:
+            log_warning_event(
+                "case_unavailable",
+                f"No legal injection preset for {scenario}/{failure_id}/{size or '-'}",
+                scenario=scenario,
+                failure_id=failure_id,
+                rejected=rejected,
+            )
 
 
 def start_example_case(row: dict[str, Any], *, result_dir: str | None = None) -> str:
     """Validate, deploy an isolated lab, and inject the preset; leave it running."""
+    from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.execution.env_start import start_net_env
+    from nika.execution.fault_inject import inject_failure
+    from nika.execution.session_close import close_session
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
     from nika.workflows.benchmark.inject_resolve import validate_benchmark_case
-    from nika.workflows.env.start import start_net_env
-    from nika.workflows.failure.inject import inject_failure
-    from nika.workflows.session.close import close_session
 
-    options = {key: row[key] for key in ISP_DEPLOY_KEYS if key in row}
+    ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
+
+    options = {key: row[key] for key in deploy_options.DEPLOY_KEYS if key in row}
     from nika.workflows.benchmark.licensed import require_licensed_images
 
     require_licensed_images([row])
     validate_benchmark_case(
         row["scenario"],
-        row["problem"],
+        row["failure"],
         row["inject"],
         row.get("topo_size", ""),
-        isp_options=options,
+        deploy_options=options,
     )
-    cls = get_problem_class(row["problem"], row["scenario"])
+    cls = get_failure_class(row["failure"])
     params_class = getattr(cls, "Params", None)
     if params_class is not None:
         params_class.model_validate(row["inject"])
@@ -204,7 +204,7 @@ def start_example_case(row: dict[str, Any], *, result_dir: str | None = None) ->
     )
     try:
         inject_failure(
-            [row["problem"]],
+            [row["failure"]],
             session_id=session_id,
             param_overrides=row["inject"],
             expected_root_causes=row.get("root_causes"),
@@ -215,7 +215,7 @@ def start_example_case(row: dict[str, Any], *, result_dir: str | None = None) ->
                 session_id=session_id,
                 status="error" if isinstance(exc, Exception) else "aborted",
             )
-        except Exception as cleanup_exc:
+        except Exception as cleanup_exc:  # noqa: BLE001 - preserve injection error
             from nika.utils.logger import log_warning_event
 
             log_warning_event(

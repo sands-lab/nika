@@ -83,7 +83,7 @@ def _registry(
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handle)),
     )
-    monkeypatch.setattr(module, "_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(module, "cache_dir", lambda: tmp_path / "cache")
     return f"registry.example/team/img:v1@{index}", requests
 
 

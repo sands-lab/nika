@@ -3,8 +3,8 @@
 from nika.net_env.sdn_l3_clos.fabric_manager.apply import (
     apply_forwarding,
     get_openflow_listen_ports,
-    onos_topology_snapshot,
     observed_switch_state,
+    onos_topology_snapshot,
     reconcile_fabric,
     set_openflow_listen_ports,
     wait_for_onos,

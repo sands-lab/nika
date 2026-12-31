@@ -30,12 +30,12 @@ from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.registry import Collector
 
 from nika.config import REPO_ROOT
-from nika.utils.session_store import SessionStore
-from nika.workflows.benchmark.run_progress import (
+from nika.metrics.run_progress import (
     is_run_live,
     list_progress_docs,
     run_display_name,
 )
+from nika.utils.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
 
@@ -127,13 +127,13 @@ class SessionCollector(Collector):
         self._containers: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
     def _session_containers(self, session_id: str) -> list[dict[str, Any]]:
-        from nika.workflows.session.containers import list_session_containers
+        from nika.runtime.session_containers import list_local_session_containers
 
         now = time.monotonic()
         cached = self._containers.get(session_id)
         if cached and cached[1] and now - cached[0] < _CONTAINER_CACHE_TTL_SEC:
             return cached[1]
-        _, _, rows = list_session_containers(session_id, store=self._store)
+        _, _, rows = list_local_session_containers(session_id, store=self._store)
         self._containers[session_id] = (now, rows)
         return rows
 

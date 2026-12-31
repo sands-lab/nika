@@ -10,12 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from nika.traffic.workload import BUSINESS_RATE_SHARE, rate_budget_kbps
 from nika.net_env.enterprise_branch.addressing import (
     host_name_for,
     lan_network,
     vrf_name,
 )
+from nika.net_env.enterprise_branch.scenario import UNDERLAY_ONE_WAY_DELAY_MS
+from nika.traffic.workload import BUSINESS_RATE_SHARE, rate_budget_kbps
 
 TopoSize = Literal["s", "m", "l"]
 
@@ -94,11 +95,6 @@ SCALE: dict[TopoSize, ScaleSpec] = {
 }
 
 
-# Regional underlay one-way delay on each Site Edge↔provider attachment.
-# Branch→HQ crosses two attachments (~40 ms one-way, ~80 ms RTT), under the
-# Cisco SD-WAN Small Branch Bulk-Data (300 ms) and Business-Data (400 ms) RTT
-# SLA ceilings. See docs/operations/network-scenarios.md.
-UNDERLAY_ONE_WAY_DELAY_MS = 20
 # Branch→branch crosses the hub: four attachments each way, ~160 ms RTT.
 MAX_OVERLAY_RTT_MS = 8 * UNDERLAY_ONE_WAY_DELAY_MS
 
@@ -227,9 +223,6 @@ class SiteSpec:
     # For spokes: (hub_site_name, primary) peer intent
     hub_peers: tuple[tuple[str, bool], ...] = ()
 
-    def vrf_roles(self) -> tuple[str, ...]:
-        return tuple(lan.role for lan in self.lans)
-
 
 @dataclass(frozen=True)
 class TunnelSpec:
@@ -300,14 +293,6 @@ class TopoSpec:
             if lan.advertise
         ]
 
-    def guest_prefixes(self) -> list[str]:
-        return [
-            lan.prefix
-            for site in self.sites.values()
-            for lan in site.lans
-            if lan.role == "guest"
-        ]
-
     def local_only_prefixes(self) -> list[str]:
         """GUEST/IOT prefixes that must not appear in overlay BGP."""
         return [
@@ -315,14 +300,6 @@ class TopoSpec:
             for site in self.sites.values()
             for lan in site.lans
             if lan.role in LOCAL_ONLY_ROLES
-        ]
-
-    def prefixes_for_role(self, role: str) -> list[str]:
-        return [
-            lan.prefix
-            for site in self.sites.values()
-            for lan in site.lans
-            if lan.role == role
         ]
 
     def branch_names(self) -> list[str]:
@@ -449,15 +426,6 @@ def primary_hq_peer_targets(topo_size: TopoSize) -> list[tuple[str, str]]:
             continue
         targets.append((edge_name_for(tunnel.local_site), tunnel.iface))
     return targets
-
-
-def single_path_hq_peer_targets(topo_size: TopoSize) -> list[tuple[str, str]]:
-    """Deprecated: full-redundancy template has no single-path spokes.
-
-    Kept as an alias of ``primary_hq_peer_targets`` for callers that still import
-    this name; peer-key inject now breaks every WG iface on the spoke.
-    """
-    return primary_hq_peer_targets(topo_size)
 
 
 def remote_advertised_prefixes_for_spoke(topo_size: TopoSize, spoke: str) -> list[str]:

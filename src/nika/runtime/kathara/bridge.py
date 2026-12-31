@@ -40,7 +40,9 @@ def sandbox_key(container) -> str | None:
     return key if settings.get("SandboxKey") == key else None
 
 
-def _port(container, node: str, intf: str, host_run: Callable[..., str | None] | None):
+def _port(
+    container, node: str, intf: str, host_run: Callable[..., str | None] | None
+) -> tuple[str, str, str]:
     # Use host iproute2 without entering the container's mount namespace.
     key = sandbox_key(container)
     if host_run is not None and key:
@@ -72,10 +74,17 @@ def _port(container, node: str, intf: str, host_run: Callable[..., str | None] |
     ).split()
     if len(values) != 3 or not all(value.isdecimal() for value in values[:2]):
         raise RuntimeCapabilityError(f"Could not read veth indexes for {node}:{intf}")
-    return tuple(values)
+    return values[0], values[1], values[2]
 
 
-def _resolve(runtime, endpoints, count, members, states, host_run):
+def _resolve(
+    runtime,
+    endpoints: list[tuple[str, str]],
+    count: int,
+    members: Callable[[str], str],
+    states: dict[tuple[str, str], str] | None,
+    host_run: Callable[..., str | None] | None,
+) -> list[str]:
     attachments = bounded_parallel_map(partial(_endpoint, runtime), endpoints)
     network = attachments[0][0]
     node, intf = endpoints[0]
@@ -84,17 +93,26 @@ def _resolve(runtime, endpoints, count, members, states, host_run):
 
     # Resolve both directions and bridge membership in parallel. Only publish
     # interface states after all rows have passed the reciprocal index checks.
-    reads = [
-        partial(_port, container, *endpoint, host_run)
-        for endpoint, (_, container) in zip(endpoints, attachments, strict=True)
+    reads: list[Callable[[], str | tuple[str, str, str]]] = [
+        partial(members, f"kt-{network[:12]}"),
+        *(
+            partial(_port, container, *endpoint, host_run)
+            for endpoint, (_, container) in zip(endpoints, attachments, strict=True)
+        ),
     ]
-    rows, *ports = bounded_parallel_map(
-        lambda read: read(), [partial(members, f"kt-{network[:12]}"), *reads]
-    )
-    devices = [host_veth_for(rows, iflink, ifindex) for iflink, ifindex, _ in ports]
+    results = bounded_parallel_map(lambda read: read(), reads)
+    rows = results[0]
+    ports = results[1:]
+    assert isinstance(rows, str)
+    resolved_ports = [port for port in ports if isinstance(port, tuple)]
+    assert len(resolved_ports) == len(endpoints)
+    raw_devices = [
+        host_veth_for(rows, iflink, ifindex) for iflink, ifindex, _ in resolved_ports
+    ]
+    devices = [device for device in raw_devices if device]
     if (
         len(rows.splitlines()) != count
-        or not all(devices)
+        or len(devices) != len(raw_devices)
         or len(set(devices)) != len(devices)
     ):
         reason = (
@@ -105,7 +123,8 @@ def _resolve(runtime, endpoints, count, members, states, host_run):
         raise RuntimeCapabilityError(f"{reason} at {node}:{intf}")
     if states is not None:
         states.update(
-            (endpoint, port[2]) for endpoint, port in zip(endpoints, ports, strict=True)
+            (endpoint, port[2])
+            for endpoint, port in zip(endpoints, resolved_ports, strict=True)
         )
     return devices
 

@@ -9,13 +9,17 @@ from typing import Any, Literal
 
 import typer
 
+from nika.net_env.deploy_options import RESTORED_KEYS
+from nika.net_env.net_env_pool import (
+    get_net_env_instance,
+    scenario_requires_topo_size,
+    scenario_topology,
+)
+from nika.runtime.factory import runtime_for_net_env
 from nika.traffic.od_flows import ODFLowGenerator
 from nika.traffic.web_access import WebBrowsingTrafficGenerator
-from nika.net_env.net_env_pool import get_net_env_instance, scenario_requires_topo_size
-from nika.runtime.factory import runtime_for_net_env
 from nika.utils.session_resolve import resolve_running_session_id
 from nika.utils.session_store import SessionStore
-from nika.net_env.isp.identity import ISP_NET_ENV_PARAM_KEYS
 
 traffic_app = typer.Typer(help="Generate traffic in the Kathará lab.")
 
@@ -126,7 +130,7 @@ def traffic_fetch(
     ),
 ) -> None:
     """Fetch dynamic traffic into ``.nika_cache/sndlib/traffic/<topo>/``."""
-    from nika.net_env.isp.traffic import fetch_dynamic_traffic
+    from nika.traffic.matrix import fetch_dynamic_traffic
 
     src = source.strip().lower()
     if src != "sndlib":
@@ -323,12 +327,12 @@ def traffic_run(
         runtime_lab_name = lab or _active_runtime_lab_name(scenario, session_id)
         if runtime_lab_name:
             kwargs["lab_name"] = runtime_lab_name
+        net_env = get_net_env_instance(scenario, **kwargs)
         gen = WebBrowsingTrafficGenerator(
-            scenario_name=scenario,
+            net_env,
             request_delay_range=(request_delay_min, request_delay_max),
             pages_per_session_range=(pages_min, pages_max),
             loop_forever=not no_loop,
-            **kwargs,
         )
         asyncio.run(gen.generate_traffic())
         return
@@ -424,15 +428,11 @@ def _run_matrix_replay(
     server_args: str,
     client_args: str,
 ) -> None:
+    from nika.traffic.matrix import resolve_traffic_series
+    from nika.traffic.matrix.models import DEFAULT_TRAFFIC_SCALE
     from nika.traffic.sndlib_replay import SndlibTrafficReplayer
-    from nika.net_env.isp.traffic import resolve_traffic_series
-    from nika.net_env.isp.traffic.models import DEFAULT_TRAFFIC_SCALE
-    from nika.net_env.isp.identity import (
-        is_isp_scenario,
-        isp_topo_from_scenario,
-    )
 
-    if not is_isp_scenario(scenario):
+    if scenario_topology(scenario) is None:
         raise typer.BadParameter(
             "matrix-replay traffic requires an ISP scenario (e.g. isp_abilene)."
         )
@@ -449,9 +449,7 @@ def _run_matrix_replay(
     params = dict(meta.get("scenario_params") or {})
     lab_name = meta.get("lab_name") or params.get("lab_name")
     kwargs = {
-        k: params[k]
-        for k in ISP_NET_ENV_PARAM_KEYS
-        if k in params and params[k] is not None
+        k: params[k] for k in RESTORED_KEYS if k in params and params[k] is not None
     }
     backend = meta.get("backend") or params.get("backend")
     if backend:
@@ -471,15 +469,15 @@ def _run_matrix_replay(
     topo = (
         params.get("topo")
         or getattr(net_env, "topo", None)
-        or isp_topo_from_scenario(scenario)
+        or scenario_topology(scenario)
     )
-    series = resolve_traffic_series(topo, traffic_mode)
+    series = resolve_traffic_series(topo, traffic_mode) if topo else None
     if series is None:
         raise typer.BadParameter("Could not resolve the traffic matrix series.")
     inventory = getattr(net_env, "inventory", {}) or {}
     if not (inventory.get("hosts") or inventory.get("traffic", {}).get("stubs")):
         raise typer.BadParameter(
-            "isp lab has no traffic stub hosts; redeploy with a current nika build."
+            "The lab has no traffic stub hosts; redeploy with a current nika build."
         )
 
     replayer = SndlibTrafficReplayer(runtime=runtime_for_net_env(net_env))

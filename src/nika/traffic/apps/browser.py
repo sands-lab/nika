@@ -43,9 +43,13 @@ class User:
         self.rng = random.Random(seed)
         self.context = ssl.create_default_context()
         # (scheme, netloc) -> (connection, reuse deadline)
-        self.connections: dict[tuple[str, str], tuple[object, float]] = {}
+        self.connections: dict[
+            tuple[str, str], tuple[http.client.HTTPConnection, float]
+        ] = {}
 
-    def connection(self, scheme: str, netloc: str, host: str, port: int | None):
+    def connection(
+        self, scheme: str, netloc: str, host: str, port: int | None
+    ) -> tuple[http.client.HTTPConnection, float]:
         key = (scheme, netloc)
         conn, until = self.connections.pop(key, (None, 0.0))
         if conn is not None and time.monotonic() < until:
@@ -69,6 +73,8 @@ class User:
 
     def fetch(self, url: str) -> None:
         parts = urlsplit(url)
+        if not parts.hostname:
+            raise ValueError("HTTP URL requires a host")
         conn, until = self.connection(
             parts.scheme, parts.netloc, parts.hostname, parts.port
         )

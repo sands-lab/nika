@@ -12,11 +12,12 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from nika.agents.mcp_config import MCPServerConfig, load_session_mcp_config
 from nika.mcp.gateway.lifecycle import mcp_gateway_for_session
+from nika.net_env.utils.kathara.docker_files.docker_images import KATHARA_P4_IMAGE
 from nika.runtime.factory import runtime_for_session
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.integration_pipeline import tool_text_list
-from tests.support.prerequisites import docker_available, docker_image_available
-from nika.net_env.utils.kathara.docker_files.docker_images import KATHARA_P4_IMAGE
+from tests.support.prerequisites import docker_image_available
+from tests.support.telemetry import parse_tool_rows
 
 pytestmark = pytest.mark.integration
 
@@ -32,7 +33,7 @@ def _assert_ok(name: str, text: str) -> None:
         assert bad not in lowered, f"{name} looks like an error:\n{text[:800]}"
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
     """simple_bgp: generic execution, pingmesh, and capture via MCP gateway."""
 
@@ -51,7 +52,9 @@ class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
                 )
 
                 async def _run() -> dict[str, str]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert set(tools) == {
                         "exec_shell",
@@ -87,7 +90,7 @@ class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
                         )
                     )
                     out["mesh"] = json.dumps(
-                        _tool_rows(
+                        parse_tool_rows(
                             "prometheus_query",
                             await tools["prometheus_query"].ainvoke(
                                 {"query": "probe_success", "limit": 1}
@@ -219,15 +222,13 @@ class TestHostPingmeshCaptureMcpLive(IntegrationTestCase):
             self._close_session(session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
-@pytest.mark.skipif(
-    not docker_image_available(KATHARA_P4_IMAGE),
-    reason="kathara/p4 image not available",
-)
+@pytest.mark.usefixtures("docker_daemon")
 class TestP4McpLive(IntegrationTestCase):
     """p4_dc_fabric: p4rt_exec via MCP gateway."""
 
     def test_p4rt_exec_returns_live_state(self) -> None:
+        if not docker_image_available(KATHARA_P4_IMAGE):
+            pytest.skip("kathara/p4 image not available")
         session_id = self._start_env("p4_dc_fabric", ["-s", "s"])
         try:
             self._assert_session_ready(session_id, "p4_dc_fabric")
@@ -237,7 +238,9 @@ class TestP4McpLive(IntegrationTestCase):
                 )
 
                 async def _run() -> str:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert set(tools) == {"p4rt_exec"}
                     read = await tools["p4rt_exec"].ainvoke(
@@ -256,15 +259,13 @@ class TestP4McpLive(IntegrationTestCase):
             self._close_session(session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
-@pytest.mark.skipif(
-    not docker_image_available(KATHARA_P4_IMAGE),
-    reason="kathara/p4 image not available",
-)
+@pytest.mark.usefixtures("docker_daemon")
 class TestTelemetryMcpLive(IntegrationTestCase):
     """p4_dc_gateway: query packet traces produced by live fabric traffic."""
 
     def test_int_query_telemetry_returns_observed_hops(self) -> None:
+        if not docker_image_available(KATHARA_P4_IMAGE):
+            pytest.skip("kathara/p4 image not available")
         from nika.net_env.p4_dc_gateway.topology_model import build_gateway_fabric_model
 
         model = build_gateway_fabric_model("s")
@@ -277,7 +278,9 @@ class TestTelemetryMcpLive(IntegrationTestCase):
                 )
 
                 async def _run() -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     assert "int_query_telemetry" in tools and "exec_shell" in tools
                     probe = await tools["exec_shell"].ainvoke(
@@ -326,22 +329,7 @@ class TestTelemetryMcpLive(IntegrationTestCase):
             self._close_session(session_id)
 
 
-def _tool_rows(name: str, raw: object) -> list[dict]:
-    rows: list[dict] = []
-    for text in tool_text_list(raw):
-        _assert_ok(name, text)
-        item = json.loads(text)
-        rows.extend(
-            item["rows"]
-            if isinstance(item, dict) and "rows" in item
-            else item
-            if isinstance(item, list)
-            else [item]
-        )
-    return rows
-
-
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class TestNetflowMcpLive(IntegrationTestCase):
     """isp_abilene + telemetry netflow: IPFIX records show the path and a reroute."""
 
@@ -369,9 +357,11 @@ class TestNetflowMcpLive(IntegrationTestCase):
                 async def _query(
                     tool_name: str = "flow_top_talkers", **args
                 ) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
-                    return _tool_rows(
+                    return parse_tool_rows(
                         tool_name,
                         await tools[tool_name].ainvoke(args),
                     )
@@ -471,7 +461,7 @@ class TestNetflowMcpLive(IntegrationTestCase):
             self._close_session(session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class TestPrometheusMcpLive(IntegrationTestCase):
     """isp_abilene + telemetry prometheus: metrics show a link going down."""
 
@@ -489,10 +479,12 @@ class TestPrometheusMcpLive(IntegrationTestCase):
                 assert "kathara_netflow_mcp_server" not in config
 
                 async def _query(**args) -> list[dict]:
-                    client = MultiServerMCPClient(connections=config)
+                    client = MultiServerMCPClient(
+                        connections=config, handle_tool_errors=False
+                    )
                     tools = {t.name: t for t in await client.get_tools()}
                     raw = await tools["prometheus_query"].ainvoke(args)
-                    return _tool_rows("prometheus_query", raw)
+                    return parse_tool_rows("prometheus_query", raw)
 
                 # A counter is there from the first scrape; rate() needs two.
                 routers = asyncio.run(

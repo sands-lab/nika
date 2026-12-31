@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from nika.runtime.base import LabRuntime
-from nika.utils.dependencies import raise_missing_extra, require_backend_extra
 from nika.runtime.meta import meta_get, meta_lab_name, meta_path
+from nika.utils.dependencies import require_backend_extra
 
 if TYPE_CHECKING:
     from nika.net_env.base import NetworkEnvBase
@@ -29,10 +29,10 @@ def resolve_backend(meta: dict[str, Any] | Any) -> str:
         try:
             supported = scenario_supported_backends(str(scenario_name))
         except ValueError:
-            pass
-        else:
-            if len(supported) == 1:
-                return supported[0]
+            # A session may outlive its scenario registration.
+            supported = []
+        if len(supported) == 1:
+            return supported[0]
 
     return "kathara"
 
@@ -44,10 +44,8 @@ def _containerlab_runtime(
     runtime_workdir: Any = None,
 ) -> LabRuntime:
     require_backend_extra("containerlab")
-    try:
-        from nika.runtime.containerlab.runtime import ContainerlabRuntime
-    except ImportError as exc:
-        raise_missing_extra("containerlab", cause=exc)
+    from nika.runtime.containerlab.runtime import ContainerlabRuntime
+
     return ContainerlabRuntime(
         lab_name=lab_name,
         topology_file=topology_file,
@@ -55,12 +53,10 @@ def _containerlab_runtime(
     )
 
 
-def _kathara_runtime(net_env: "NetworkEnvBase") -> LabRuntime:
+def _kathara_runtime(net_env: NetworkEnvBase) -> LabRuntime:
     require_backend_extra("kathara")
-    try:
-        from nika.runtime.kathara.runtime import KatharaRuntime
-    except ImportError as exc:
-        raise_missing_extra("kathara", cause=exc)
+    from nika.runtime.kathara.runtime import KatharaRuntime
+
     return KatharaRuntime(net_env)
 
 
@@ -108,24 +104,27 @@ def net_env_kwargs_for_session(meta: dict[str, Any] | Any) -> dict[str, Any]:
     # Background traffic is started on the deployed lab, not a lab kwarg.
     scenario_params.pop("traffic", None)
     if scenario_name:
-        from nika.net_env.isp.identity import is_isp_scenario
+        from nika.net_env.net_env_pool import list_all_net_envs
 
-        if is_isp_scenario(str(scenario_name)):
-            # Fixed ISP scale/topology are persisted as benchmark metadata; the
-            # canonical scenario ID supplies both when reconstructing the lab.
-            scenario_params.pop("topo_size", None)
-            scenario_params.pop("topo", None)
+        spec = list_all_net_envs().get(str(scenario_name))
+        if spec is not None:
+            # Some scenarios persist benchmark metadata keys in scenario_params
+            # that are supplied by the scenario declaration when rebuilding.
+            for key in spec.session_metadata_params:
+                scenario_params.pop(key, None)
     if scenario_params.get("topo_size") is not None:
         kwargs["topo_size"] = scenario_params.pop("topo_size")
     kwargs.update(scenario_params)
     return kwargs
 
 
-def runtime_for_net_env(net_env: "NetworkEnvBase") -> LabRuntime:
+def runtime_for_net_env(net_env: NetworkEnvBase) -> LabRuntime:
     """Build a runtime for a network environment instance."""
     if net_env.backend == "containerlab":
         if net_env.topology_file is None:
             raise ValueError(f"Containerlab env {net_env.name!r} has no topology_file.")
+        if not net_env.name:
+            raise ValueError("Containerlab environment has no lab name.")
         return _containerlab_runtime(
             lab_name=net_env.name,
             topology_file=net_env.topology_file,

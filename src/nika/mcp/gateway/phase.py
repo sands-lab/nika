@@ -1,27 +1,19 @@
-"""Workflow hook for advancing MCP gateway phase."""
+"""Host-only token that authorizes MCP gateway phase advances."""
 
 from __future__ import annotations
 
 import secrets
 from threading import Lock
 
-from agent.protocols import PHASES, SUBMISSION
-from nika.mcp.gateway.session_registry import (
-    GatewaySession,
-    get_session,
-)
-from nika.mcp.gateway.session_registry import advance_phase as _advance_phase
+from nika.mcp.gateway.session_registry import GatewaySession, get_session
+
+# Host-only secret (see ``phase_advance_token``). The session id alone is known
+# to the agent, so it cannot authorize a jump to the submission context.
+PHASE_TOKEN_HEADER = "NIKA-Phase-Token"
 
 _token_lock = Lock()
 # Keyed by the registered entry so a re-registered session gets a new token.
 _phase_tokens: dict[int, tuple[GatewaySession, str]] = {}
-
-
-def advance_mcp_phase(session_id: str, phase: str) -> None:
-    """Advance the gateway phase for *session_id* (called between workflow phases)."""
-    if phase not in PHASES:
-        raise ValueError(f"Invalid MCP phase: {phase!r}")
-    _advance_phase(session_id, phase)  # type: ignore[arg-type]
 
 
 def phase_advance_token(session_id: str) -> str:
@@ -60,8 +52,7 @@ def phase_advance_token_matches(session_id: str, token: str) -> bool:
 
 
 __all__ = [
-    "advance_mcp_phase",
+    "PHASE_TOKEN_HEADER",
     "phase_advance_token",
     "phase_advance_token_matches",
-    "SUBMISSION",
 ]

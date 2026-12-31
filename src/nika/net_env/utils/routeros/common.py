@@ -13,22 +13,16 @@ RouterOS ``ether1`` is vrnetlab's internal management port. Two layouts use it:
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Sequence
-
-from Kathara.model.Lab import Lab
-from Kathara.model.Machine import Machine
+from typing import TYPE_CHECKING
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
-from nika.service.lab.routeros_api import CLI_COMMAND
+from nika.platforms.routeros.common import CLI_COMMAND
+from nika.platforms.routeros.common import IMAGE as IMAGE
 
-# MikroTik licensing blocks redistributing / auto-building this image like nika/*.
-IMAGE = "vrnetlab/mikrotik_routeros:7.21.5"
-# Memory one RouterOS router (CHR VM in its vrnetlab container) needs;
-# admission and Firecracker VM sizing use it.
-ROUTER_MEMORY_MIB = 1024
-# CPU one RouterOS router needs, millicores; Kathara gives each router 1.0 CPU.
-ROUTER_CPU_MILLIS = 1000
+if TYPE_CHECKING:
+    from Kathara.model.Lab import Lab
+    from Kathara.model.Machine import Machine
 
 # vrnetlab FTPs this file into the VM after boot. RouterOS imports a file named
 # ``*.auto.rsc`` on upload and writes the import result to ``*.auto.log``.
@@ -73,46 +67,6 @@ CONTAINER_MEMORY = "1g"
 _BRIDGED_PREFIX = "dp"
 
 
-# A CHR with the free license sends at most 1 Mbit/s per interface.
-INTERFACE_RATE_KBPS = 1000
-
-
-def routeros_interface(name: str) -> str:
-    """Translate a reserved-layout container interface to its RouterOS port.
-
-    The loopback bridge takes the name netlab's RouterOS templates give it.
-    """
-    if name == "lo":
-        return "loopback"
-    if re.fullmatch(r"eth[0-9]+", name):
-        return f"ether{int(name[3:]) + 1}"
-    raise ValueError(f"Unsupported RouterOS interface {name!r}")
-
-
-def bridged_interface(name: str) -> str:
-    """Translate a converted router's container interface to its RouterOS port."""
-    if re.fullmatch(r"eth[0-9]+", name):
-        return f"ether{int(name[3:]) + 2}"
-    raise ValueError(f"Unsupported RouterOS interface {name!r}")
-
-
-def routeros_port(net_env, node: str, name: str) -> str:
-    """Return the RouterOS port behind container interface ``name`` of ``node``."""
-    if node in (getattr(net_env, "native_routers", None) or {}):
-        return bridged_interface(name)
-    return routeros_interface(name)
-
-
-def routeros_container_interface(net_env, node: str, port: str) -> str | None:
-    """Invert :func:`routeros_port`; ports without a container link give ``None``."""
-    match = re.fullmatch(r"ether([0-9]+)", port)
-    if match is None:
-        return None
-    converted = node in (getattr(net_env, "native_routers", None) or {})
-    index = int(match[1]) - (2 if converted else 1)
-    return f"eth{index}" if index >= (0 if converted else 1) else None
-
-
 def require_routeros_image(image: str = IMAGE) -> None:
     """Raise if the locally built RouterOS vrnetlab image is missing."""
     if image_exists(image):
@@ -122,7 +76,7 @@ def require_routeros_image(image: str = IMAGE) -> None:
         "  ./scripts/install.sh --with-vendor-images\n"
         "That downloads CHR, clones hellt/vrnetlab into "
         ".nika_cache/vendor/vrnetlab, and tags the image. See "
-        "docs/operations/network-scenarios.md#install-the-routeros-image "
+        "docs/operations/scenarios/isp-wan-vendor.md#install-the-routeros-image "
         "for the manual fallback under the same cache path."
     )
 
@@ -199,20 +153,15 @@ def configure_routeros_router(
         f"ip link add {_BRIDGED_PREFIX}0 type dummy",
         f"ip link set {_BRIDGED_PREFIX}0 up",
     ]
-    for name, index in zip(interfaces, indices):
+    for name, index in zip(interfaces, indices, strict=True):
         setup.extend(_bridged_link_setup(name, index))
     set_routeros_startup(
         lab,
         machine.name,
-        links=list(zip(interfaces, indices)),
+        links=list(zip(interfaces, indices, strict=True)),
         setup=setup,
         link_commands=link_commands,
     )
-
-
-def bridge_member_command(name: str) -> str:
-    """Attach a converted router's ``ethN`` to the bridge of its RouterOS port."""
-    return f"ip link set {name} master bp{int(name[3:]) + 1}"
 
 
 def _bridged_link_setup(name: str, index: int) -> list[str]:
@@ -295,7 +244,7 @@ def set_routeros_config(machine: Machine, config: str) -> None:
 
 def routeros_config_check(runtime, routers: Iterable[str]) -> bool:
     """Read every router's import log; see ``routeros_config_applied``."""
-    from nika.net_env.verify import exec_or_empty
+    from nika.probes.exec import exec_or_empty
 
     return routeros_config_applied(
         (router, exec_or_empty(runtime, router, CONFIG_LOG_COMMAND, timeout=20))
@@ -335,66 +284,3 @@ def _config_log_pending(text: str) -> bool:
     # Before the upload, /file get reports a missing item; before the VM
     # accepts SSH, the exec wrapper returns no output or a timeout marker.
     return "no such item" in text or text.startswith("[TIMEOUT]")
-
-
-# Menus a failure or counterexample may change, grouped so that items which
-# reference each other are restored together; parents precede children.
-_RESTORED_MENUS = (
-    ("/ip firewall address-list",),
-    ("/ip firewall filter",),
-    ("/ip firewall nat",),
-    ("/routing filter rule",),
-    ("/ip route",),
-    (
-        "/routing ospf instance",
-        "/routing ospf area",
-        "/routing ospf interface-template",
-    ),
-    ("/routing isis instance", "/routing isis interface-template"),
-    ("/routing bgp instance", "/routing bgp connection", "/routing bgp vpn"),
-)
-
-
-def routeros_restore_script(saved: str, current: str) -> str:
-    """Return RouterOS commands that restore the menus changed since ``saved``.
-
-    Both arguments are ``/export terse`` outputs. For each menu group whose
-    static items differ, the script removes those items and re-adds the saved
-    ones. Static address changes use selectors for the changed address and
-    interface; unchanged management addresses are left alone. An empty script
-    means nothing changed.
-    """
-
-    def lines(export: str) -> list[str]:
-        return [line.rstrip() for line in export.splitlines() if line.startswith("/")]
-
-    before, after = lines(saved), lines(current)
-    if not any(line.startswith("/system identity ") for line in before):
-        raise ValueError("Unrecognized RouterOS export")
-    commands = []
-    for menus in _RESTORED_MENUS:
-        old = [
-            line for line in before if line.startswith(tuple(m + " " for m in menus))
-        ]
-        new = [line for line in after if line.startswith(tuple(m + " " for m in menus))]
-        if old != new:
-            commands.extend(
-                f"{menu} remove [find where !dynamic]" for menu in reversed(menus)
-            )
-            commands.extend(old)
-    from nika.net_env.utils.routeros.parse import routeros_terse_rows
-
-    old_addresses = [line for line in before if line.startswith("/ip address add ")]
-    new_addresses = [line for line in after if line.startswith("/ip address add ")]
-    for line in new_addresses:
-        if line not in old_addresses:
-            row = routeros_terse_rows(line)[0]
-            address, interface = row["address"], row["interface"]
-            commands.append(
-                "/ip address remove [find where !dynamic "
-                f'and address="{address}" and interface="{interface}"]'
-            )
-    commands.extend(line for line in old_addresses if line not in new_addresses)
-    if any("'" in command for command in commands):
-        raise ValueError("RouterOS export contains a single quote")
-    return "; ".join(commands)

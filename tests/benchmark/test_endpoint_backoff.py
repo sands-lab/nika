@@ -3,7 +3,8 @@ from unittest.mock import Mock
 import pytest
 
 from nika.run_config.schema import BenchmarkSettings
-from nika.workflows.benchmark import endpoint
+from nika.workflows.benchmark import batch_scheduler, endpoint, worker_pool
+from tests.benchmark.trial_helpers import run_batch
 
 pytestmark = pytest.mark.unit
 
@@ -54,34 +55,19 @@ def test_recovery_backoff_and_timeout(monkeypatch):
 
 @pytest.mark.parametrize("workers", [1, 2])
 def test_scheduler_waits_before_admitting_more_trials(monkeypatch, tmp_path, workers):
-    from nika.workflows.benchmark import run
-    from tests.benchmark.test_admit import _trial
-
     events = []
-    trials = [_trial(scenario="dc_clos", trial_index=i) for i in range(1, 6)]
     guard = endpoint.EndpointBackoff(
         BenchmarkSettings(endpoint_backoff_initial_sec=0.001),
         lambda timeout: events.append("probe"),
     )
     monkeypatch.setattr(
-        run,
-        "_run_trial_with_timeout",
+        worker_pool,
+        "run_trial_with_timeout",
         lambda trial, **kw: events.append(trial.trial_index),
     )
-    monkeypatch.setattr(run, "trial_outcome", lambda _: "endpoint_failed")
-    failures = run._run_trials_batch(
-        trials,
-        continue_on_error=True,
-        case_timeout=0,
-        agent_type="mock",
-        llm_provider="custom",
-        model="test",
-        max_steps=None,
-        result_dir=str(tmp_path),
-        session_tag=None,
-        release_meta=None,
-        max_workers=workers,
-        endpoint_guard=guard,
+    monkeypatch.setattr(batch_scheduler, "trial_outcome", lambda _: "endpoint_failed")
+    failures = run_batch(
+        tmp_path, 5, workers=workers, endpoint_guard=guard, continue_on_error=True
     )
     assert not failures
     assert events.index("probe") < events.index(5)
@@ -89,11 +75,7 @@ def test_scheduler_waits_before_admitting_more_trials(monkeypatch, tmp_path, wor
 
 @pytest.mark.parametrize("workers", [1, 2])
 def test_wait_limit_leaves_later_trials_unstarted(monkeypatch, tmp_path, workers):
-    from nika.workflows.benchmark import run
-    from tests.benchmark.test_admit import _trial
-
     started = []
-    trials = [_trial(scenario="dc_clos", trial_index=i) for i in range(1, 8)]
 
     def wait(self):
         if self.paused:
@@ -101,25 +83,13 @@ def test_wait_limit_leaves_later_trials_unstarted(monkeypatch, tmp_path, workers
 
     monkeypatch.setattr(endpoint.EndpointBackoff, "wait", wait)
     monkeypatch.setattr(
-        run,
-        "_run_trial_with_timeout",
+        worker_pool,
+        "run_trial_with_timeout",
         lambda trial, **kw: started.append(trial.trial_index),
     )
-    monkeypatch.setattr(run, "trial_outcome", lambda _: "endpoint_failed")
+    monkeypatch.setattr(batch_scheduler, "trial_outcome", lambda _: "endpoint_failed")
     with pytest.raises(endpoint.EndpointUnavailable):
-        run._run_trials_batch(
-            trials,
-            continue_on_error=True,
-            case_timeout=0,
-            agent_type="mock",
-            llm_provider="custom",
-            model="test",
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=workers,
-        )
+        run_batch(tmp_path, 7, workers=workers, continue_on_error=True)
     assert 7 not in started
     assert len(started) <= 3 + workers - 1
 
@@ -142,8 +112,6 @@ def test_wait_cap_starts_when_threshold_is_crossed(monkeypatch):
 def test_scheduler_enforces_cap_with_a_trial_still_running(monkeypatch, tmp_path):
     import threading
     import time
-    from nika.workflows.benchmark import run
-    from tests.benchmark.test_admit import _trial
 
     release = threading.Event()
     started = []
@@ -153,8 +121,8 @@ def test_scheduler_enforces_cap_with_a_trial_still_running(monkeypatch, tmp_path
         if trial.trial_index == 2:
             release.wait(3)
 
-    monkeypatch.setattr(run, "_run_trial_with_timeout", execute)
-    monkeypatch.setattr(run, "trial_outcome", lambda _: "endpoint_failed")
+    monkeypatch.setattr(worker_pool, "run_trial_with_timeout", execute)
+    monkeypatch.setattr(batch_scheduler, "trial_outcome", lambda _: "endpoint_failed")
     guard = endpoint.EndpointBackoff(
         BenchmarkSettings(endpoint_failure_threshold=1, endpoint_wait_timeout_sec=0.1),
         Mock(side_effect=RuntimeError()),
@@ -162,20 +130,7 @@ def test_scheduler_enforces_cap_with_a_trial_still_running(monkeypatch, tmp_path
     before = time.monotonic()
     try:
         with pytest.raises(endpoint.EndpointUnavailable):
-            run._run_trials_batch(
-                [_trial(scenario="dc_clos", trial_index=i) for i in (1, 2, 3)],
-                continue_on_error=True,
-                case_timeout=0,
-                agent_type="mock",
-                llm_provider="custom",
-                model="test",
-                max_steps=None,
-                result_dir=str(tmp_path),
-                session_tag=None,
-                release_meta=None,
-                max_workers=2,
-                endpoint_guard=guard,
-            )
+            run_batch(tmp_path, 3, endpoint_guard=guard, continue_on_error=True)
         assert time.monotonic() - before < 1
         assert 3 not in started
     finally:
@@ -186,28 +141,42 @@ def test_scheduler_enforces_cap_with_a_trial_still_running(monkeypatch, tmp_path
 def test_callback_failure_does_not_count_the_same_trial_twice(
     monkeypatch, tmp_path, workers
 ):
-    from nika.workflows.benchmark import run
-    from tests.benchmark.test_admit import _trial
+    from threading import Event
+
+    started, release = Event(), Event()
+
+    def execute(trial, **kwargs):
+        if trial.trial_index == 2:
+            started.set()
+            release.wait(5)
+        elif workers > 1:
+            assert started.wait(5)
 
     guard = Mock(paused=False)
-    callback = Mock(side_effect=RuntimeError("progress write failed"))
-    monkeypatch.setattr(run, "_run_trial_with_timeout", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run, "trial_outcome", lambda _: "endpoint_failed")
-    with pytest.raises(RuntimeError, match="progress write failed"):
-        run._run_trials_batch(
-            [_trial(scenario="dc_clos")],
-            continue_on_error=True,
-            case_timeout=0,
-            agent_type="mock",
-            llm_provider="custom",
-            model="test",
-            max_steps=None,
-            result_dir=str(tmp_path),
-            session_tag=None,
-            release_meta=None,
-            max_workers=workers,
-            endpoint_guard=guard,
-            on_trial_finished=callback,
-        )
-    guard.record.assert_called_once_with("endpoint_failed")
-    callback.assert_called_once()
+    callback = Mock(side_effect=OSError("progress write failed"))
+    cleanup = Mock(side_effect=lambda *a, **kw: release.set())
+    monkeypatch.setattr(worker_pool, "run_trial_with_timeout", execute)
+    monkeypatch.setattr(worker_pool, "cleanup_benchmark_interrupt", cleanup)
+    monkeypatch.setattr(batch_scheduler, "trial_outcome", lambda _: "endpoint_failed")
+    try:
+        with pytest.raises(OSError, match="progress write failed"):
+            run_batch(
+                tmp_path,
+                2,
+                workers=workers,
+                endpoint_guard=guard,
+                on_trial_finished=callback,
+                continue_on_error=True,
+            )
+        if workers > 1:
+            assert started.is_set()
+            cleanup.assert_called_once_with(
+                tmp_path, trial_ids={"dc_clos__x__t01", "dc_clos__x__t02"}
+            )
+        else:
+            assert not started.is_set()
+            cleanup.assert_not_called()
+        guard.record.assert_called_once_with("endpoint_failed")
+        callback.assert_called_once()
+    finally:
+        release.set()

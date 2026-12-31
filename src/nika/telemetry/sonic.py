@@ -18,9 +18,10 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
-from nika.net_env.utils.sonic.common import KIND, sonic_port
-from nika.net_env.verify import exec_or_empty
-from nika.telemetry import CONFIG_DIR
+from nika.platforms.sonic.common import KIND, sonic_port
+from nika.probes.exec import exec_or_empty
+from nika.runtime.spec import FLOW_PROBE_PREFIX as FLOW_PROBE_PREFIX
+from nika.telemetry import CONFIG_DIR, SYSLOG_PORT
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
@@ -32,8 +33,6 @@ EXPORTER_PORT = 9100
 MGMT_IFACE = "eth0"
 # Sorted ahead of the image's 45-frr.conf, which stops FRR messages.
 RSYSLOG_REMOTE = "/etc/rsyslog.d/00-remote.conf"
-# Helper container running the flow probes in a router's network namespace.
-FLOW_PROBE_PREFIX = "telemetry_flow_"
 _ETH = re.compile(r"^eth([1-9][0-9]*)$")
 _VERSION = re.compile(r"build_version:\s*'?([^'\s]+)")
 
@@ -93,7 +92,6 @@ def probe(runtime: LabRuntime, name: str) -> str | None:
 
 
 def syslog_files(collector: str) -> dict[str, str]:
-    from nika.telemetry.syslog import SYSLOG_PORT
 
     return {
         RSYSLOG_REMOTE: (
@@ -104,7 +102,6 @@ def syslog_files(collector: str) -> dict[str, str]:
 
 
 def syslog_lines(collector: str) -> list[str]:
-    from nika.telemetry.syslog import SYSLOG_PORT
 
     return [
         f"sonic-db-cli CONFIG_DB hset 'SYSLOG_SERVER|{collector}' "

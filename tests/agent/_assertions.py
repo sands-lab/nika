@@ -6,6 +6,11 @@ from pathlib import Path
 from agent.protocols import DIAGNOSIS, SUBMISSION
 
 
+def read_messages(workspace: Path) -> list[dict]:
+    with (workspace / "messages.jsonl").open(encoding="utf-8") as trace:
+        return [json.loads(line) for line in trace]
+
+
 def assert_phase_messages(
     messages: list[dict],
     *,

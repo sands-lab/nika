@@ -3,33 +3,49 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import re
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import yaml
 
-from nika.audit.adjudicate import _verdict, system_prompt
+from nika.audit.adjudicate import source_judgment, system_prompt, valid_source_judgment
 from nika.audit.capture_probe import (
     CapturePlan,
     confirms_start_failure,
     run_capture_probe,
 )
-from nika.audit.contracts import _object, read_evidence
 from nika.audit.curate import covered_by_signature, to_pattern
 from nika.audit.detectors import TrialContext
-from nika.audit.kb import Issue, load_kb
+from nika.audit.kb import (
+    hashed_issue_id,
+    load_kb,
+    merge_fingerprint,
+    write_issue_yaml,
+)
+from nika.audit.responses import (
+    EntryCache,
+    read_or_compute_entry,
+    sha256_json,
+)
 from nika.audit.scan import ScanConfig, chat
 from nika.audit.source import (
     SourceUnavailable,
+    acquire_source,
+    parse_json_reply,
+    planning_config,
+    provider_hashes,
+    read_evidence,
+    read_observation_paths,
     read_source,
     request_source,
+    review_summary,
     source_hash,
+    valid_facts,
 )
+from nika.audit.trace import parse_step_args, unwrap_tool_result
 
 READER = """Acquire production source for the recorded capture lifecycle and selected node image.
 Read the capture API, launch implementation, and image binding for the selected node class.
@@ -60,19 +76,6 @@ Return JSON {"native_shell_without_interface_translation":true|false|null,
 "reason":"specific source chain or unresolved transformation"}."""
 
 
-def _result(raw: str) -> dict:
-    for _ in range(3):
-        try:
-            data = json.loads(raw)
-        except (ValueError, TypeError):
-            return {}
-        if isinstance(data, dict) and isinstance(data.get("result"), str):
-            raw = data["result"]
-            continue
-        return data if isinstance(data, dict) else {}
-    return {}
-
-
 def capture_candidates(trials, kb) -> list[dict]:
     records = []
     for trial in trials:
@@ -86,11 +89,9 @@ def capture_candidates(trials, kb) -> list[dict]:
                 "packet_capture_stop",
             }:
                 continue
-            try:
-                args = json.loads(call.text)
-            except ValueError:
-                continue
-            result = _result(step.text)
+            args = parse_step_args(call)
+            unwrapped = unwrap_tool_result(step.text)
+            result = unwrapped if isinstance(unwrapped, dict) else {}
             if (
                 call.tool == "packet_capture_start"
                 and result.get("status") == "running"
@@ -155,18 +156,16 @@ def source_packet(candidate: dict) -> dict:
 
 
 def source_key(candidate: dict, cfg: ScanConfig) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            [
-                READER,
-                FACTS,
-                cfg.model,
-                cfg.base_url,
-                cfg.command,
-                source_packet(candidate),
-            ]
-        ).encode()
-    ).hexdigest()
+    return sha256_json(
+        [
+            READER,
+            FACTS,
+            cfg.model,
+            cfg.base_url,
+            cfg.command,
+            source_packet(candidate),
+        ]
+    )
 
 
 def _check_source(record, candidate, repo):
@@ -179,11 +178,7 @@ def _check_source(record, candidate, repo):
     ):
         if not isinstance(facts.get(key), bool):
             raise SourceUnavailable("capture source predicate is unresolved")
-    read = {
-        o["source_result"].get("path")
-        for o in record["observations"]
-        if o["source_request"].get("action") == "read"
-    }
+    read = read_observation_paths(record["observations"])
     providers = facts.get("provider_files")
     if (
         not isinstance(providers, list)
@@ -207,18 +202,17 @@ def _check_source(record, candidate, repo):
 
 def inspect_source(candidate: dict, repo: Path, cfg: ScanConfig, work: Path) -> dict:
     path = work / f"source-{source_key(candidate, cfg)}.json"
-    if path.is_file():
-        record = json.loads(path.read_text())
-        if not record.get("error") and record.get("facts"):
-            try:
-                _check_source(record, candidate, repo)
-                return {**record, "cached": True}
-            except (ValueError, KeyError, TypeError):
-                pass
+    entry = EntryCache(path, work / "source-attempts.jsonl")
+    previous = entry.read()
+    if valid_facts(previous):
+        try:
+            _check_source(previous, candidate, repo)
+            return {**previous, "cached": True}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
     packet, observations, calls = source_packet(candidate), [], []
     # A completed acquisition with unresolved facts can resume from its raw
     # source observations. Failed model responses are never reused as facts.
-    previous = json.loads(path.read_text()) if path.is_file() else {}
     resume = bool(
         previous.get("observations")
         and previous.get("error")
@@ -234,7 +228,7 @@ def inspect_source(candidate: dict, repo: Path, cfg: ScanConfig, work: Path) -> 
     }
     if resume:
         record["prior_acquisition"] = previous
-    planning = replace(cfg, thinking=False, temperature=0, max_tokens=3072)
+    planning = planning_config(cfg)
     try:
         if candidate["device"] not in candidate["declared_nodes"] or "linux" not in (
             candidate["node_identity"] or {}
@@ -249,31 +243,25 @@ def inspect_source(candidate: dict, repo: Path, cfg: ScanConfig, work: Path) -> 
                 or candidate["scenario"],
             ]
         ):
-            request = {"action": "search", "path": "src/nika", "query": query}
-            observations.append(
-                {
-                    "source_request": request,
-                    "source_result": request_source(repo, candidate["commit"], request),
-                }
+            acquire_source(
+                repo,
+                candidate["commit"],
+                {"action": "search", "path": "src/nika", "query": query},
+                observations,
+                request_fn=request_source,
             )
         repair_reads = 0
         if resume:
-            read = {
-                o["source_result"].get("path")
-                for o in observations
-                if o["source_request"].get("action") == "read"
-            }
+            read = read_observation_paths(observations)
             providers = previous.get("facts", {}).get("provider_files") or []
             missing = [p for p in dict.fromkeys(providers) if p not in read]
             for provider in missing[:2]:
-                request = {"action": "read", "path": provider, "start": 1, "end": 180}
-                observations.append(
-                    {
-                        "source_request": request,
-                        "source_result": request_source(
-                            repo, candidate["commit"], request
-                        ),
-                    }
+                acquire_source(
+                    repo,
+                    candidate["commit"],
+                    {"action": "read", "path": provider, "start": 1, "end": 180},
+                    observations,
+                    request_fn=request_source,
                 )
                 repair_reads += 1
         with httpx.Client() as client:
@@ -308,28 +296,33 @@ def inspect_source(candidate: dict, repo: Path, cfg: ScanConfig, work: Path) -> 
                 json.dumps({"packet": packet, "source_observations": observations}),
             )
             calls.append(reply)
-            record["facts"] = _object(reply)
+            record["facts"] = parse_json_reply(reply)
             _check_source(record, candidate, repo)
     except (ValueError, TypeError, KeyError, OSError) as exc:
         record["error"] = str(exc)
-    with (work / "source-attempts.jsonl").open("a") as journal:
-        journal.write(json.dumps({"key": path.stem, "record": record}) + "\n")
-    path.write_text(json.dumps(record, indent=1) + "\n")
+    entry.log({"key": path.stem, "record": record})
+    entry.write(record)
     if record.get("error") and observations and not resume:
         repaired = inspect_source(candidate, repo, cfg, work)
         repaired["calls"] = calls + repaired["calls"]
-        path.write_text(json.dumps(repaired, indent=1) + "\n")
+        entry.write(repaired)
         return repaired
     return record
 
 
 def _functions(raw: str, names: set[str]) -> str:
-    tree = ast.parse(raw)
-    return "\n\n".join(
-        ast.get_source_segment(raw, n)
-        for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef) and n.name in names
-    )
+    try:
+        tree = ast.parse(raw)
+    except SyntaxError as exc:
+        raise SourceUnavailable(f"invalid execution source: {exc}") from exc
+    parts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            segment = ast.get_source_segment(raw, node)
+            if segment is None:
+                raise SourceUnavailable(f"source unavailable for {node.name}")
+            parts.append(segment)
+    return "\n\n".join(parts)
 
 
 def inspect_runtime(candidate, repo, cfg, work) -> dict:
@@ -340,9 +333,7 @@ def inspect_runtime(candidate, repo, cfg, work) -> dict:
         f"src/nika/runtime/{backend}/runtime.py",
         "src/nika/runtime/shared/execution.py",
     ]
-    providers = {
-        p: source_hash(str(repo.resolve()), candidate["commit"], p) for p in paths
-    }
+    providers = provider_hashes(repo, candidate["commit"], paths, hash_fn=source_hash)
     packet = {
         "backend": backend,
         "executor": _functions(
@@ -355,35 +346,43 @@ def inspect_runtime(candidate, repo, cfg, work) -> dict:
     }
     if not packet["executor"] or not packet["helpers"]:
         raise SourceUnavailable("native execution source is incomplete")
-    key = hashlib.sha256(
-        json.dumps(
-            [RUNTIME_FACTS, providers, packet, cfg.model, cfg.base_url, cfg.command]
-        ).encode()
-    ).hexdigest()
-    path = work / f"runtime-{key}.json"
-    if path.is_file():
-        cached = json.loads(path.read_text())
-        if not cached.get("error"):
-            return {**cached, "cached": True}
-    record = {"providers": providers, "calls": [], "cached": False}
-    try:
-        with httpx.Client() as client:
-            reply = chat(
-                client,
-                replace(cfg, thinking=False, temperature=0, max_tokens=2048),
-                RUNTIME_FACTS,
-                json.dumps(packet),
+    key = sha256_json(
+        [RUNTIME_FACTS, providers, packet, cfg.model, cfg.base_url, cfg.command]
+    )
+
+    def _compute(_previous: dict) -> dict:
+        record: dict = {"providers": providers, "calls": [], "cached": False}
+        try:
+            with httpx.Client() as client:
+                reply = chat(
+                    client,
+                    planning_config(cfg, max_tokens=2048),
+                    RUNTIME_FACTS,
+                    json.dumps(packet),
+                )
+            record["calls"].append(reply)
+            record["facts"] = parse_json_reply(reply)
+            if not isinstance(
+                record["facts"].get("native_shell_without_interface_translation"), bool
+            ):
+                raise SourceUnavailable(
+                    "native interface forwarding is not established"
+                )
+        except (ValueError, TypeError, OSError) as exc:
+            record["error"] = str(exc)
+        return record
+
+    return read_or_compute_entry(
+        work / f"runtime-{key}.json",
+        lambda cached: (
+            valid_facts(cached)
+            and cached.get("providers") == providers
+            and isinstance(
+                cached["facts"].get("native_shell_without_interface_translation"), bool
             )
-        record["calls"].append(reply)
-        record["facts"] = _object(reply)
-        if not isinstance(
-            record["facts"].get("native_shell_without_interface_translation"), bool
-        ):
-            raise SourceUnavailable("native interface forwarding is not established")
-    except (ValueError, TypeError, OSError) as exc:
-        record["error"] = str(exc)
-    path.write_text(json.dumps(record, indent=1) + "\n")
-    return record
+        ),
+        _compute,
+    )
 
 
 def judgment_packet(candidate, source, receipt, repo) -> dict:
@@ -402,32 +401,13 @@ def judgment_packet(candidate, source, receipt, repo) -> dict:
     }
 
 
-def judge_key(packet, cfg) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            [
-                cfg.model,
-                cfg.command,
-                cfg.thinking,
-                cfg.temperature,
-                cfg.max_tokens,
-                system_prompt(load_kb()),
-                json.dumps(packet),
-            ]
-        ).encode()
-    ).hexdigest()
-
-
 def record_capture(
     candidate, source, runtime, receipt, judgment, repo, kb_dir, date, provenance
 ) -> dict:
     backend = candidate["scenario_params"]["backend"]
-    identity = (
-        hashlib.sha256(json.dumps([backend, source["facts"]["launch_source"]]).encode())
-        .hexdigest()[:12]
-        .upper()
+    issue_id = hashed_issue_id(
+        "HARNESS-CAPTURE-STARTUP", [backend, source["facts"]["launch_source"]]
     )
-    issue_id = "HARNESS-CAPTURE-STARTUP-" + identity
     call_pattern = (
         to_pattern('"interface"')
         + r"\s*:\s*"
@@ -441,15 +421,13 @@ def record_capture(
         if p.startswith(("src/nika/service/", "src/nika/mcp/"))
     ]
     providers = {
-        **{p: source_hash(str(repo.resolve()), candidate["commit"], p) for p in paths},
+        **provider_hashes(repo, candidate["commit"], paths, hash_fn=source_hash),
         **runtime["providers"],
     }
     path = kb_dir / "issues" / f"{issue_id}.yaml"
     if path.is_file():
-        data = yaml.safe_load(path.read_text())
-        versions = data["detect"][0]["source_fingerprints"]
-        if providers not in versions:
-            versions.append(providers)
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        merge_fingerprint(data["detect"][0]["source_fingerprints"], providers)
         old_pattern = data["detect"][0]["call_pattern"]
         if not re.search(old_pattern, json.dumps(candidate["args"])):
             data["detect"][0]["call_pattern"] = f"(?:{old_pattern})|(?:{call_pattern})"
@@ -495,9 +473,7 @@ def record_capture(
                 "found_by": "agentic",
             },
         }
-    Issue(**data)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, sort_keys=False, width=100))
+    write_issue_yaml(kb_dir, issue_id, data)
     return {"written": issue_id}
 
 
@@ -518,7 +494,7 @@ def audit_captures(
     results, charged, written = [], [], []
     recorded = 0
     for candidate in candidates:
-        kb = load_kb(kb_dir)
+        kb = kb or load_kb(kb_dir)
         group = {
             "excerpts": [json.dumps(candidate["start_output"])],
             "all_refs": [(candidate["trial"], candidate["start_result"])],
@@ -531,7 +507,7 @@ def audit_captures(
         if covered_by_signature(group, learned, by_id, kb=kb, repo=repo):
             recorded += 1
             continue
-        record = {"candidate": candidate}
+        record: dict[str, object] = {"candidate": candidate}
         results.append(record)
         try:
             acquired = record["source"] = inspect_source(candidate, repo, cfg, work)
@@ -550,23 +526,7 @@ def audit_captures(
             ):
                 record["status"] = "source predicate not established"
                 continue
-            read = {
-                o["source_result"].get("path")
-                for o in acquired["observations"]
-                if o["source_request"].get("action") == "read"
-            }
-            if (
-                not facts.get("provider_files")
-                or not set(facts["provider_files"]) <= read
-                or facts.get("launch_source") not in read
-            ):
-                raise ValueError("capture providers must have been read")
-            if not any(
-                facts["image"]
-                in read_source(str(repo.resolve()), candidate["commit"], p)
-                for p in facts["provider_files"]
-            ):
-                raise ValueError("selected image literal is absent from its providers")
+            # inspect_source checks the providers and image on fresh and cached records.
             runtime = record["runtime"] = inspect_runtime(candidate, repo, cfg, work)
             if not runtime.get("cached"):
                 charged.extend(runtime["calls"])
@@ -596,30 +556,24 @@ def audit_captures(
                 record["status"] = "paired native failure not established"
                 continue
             packet = judgment_packet(candidate, acquired, receipt, repo)
-            verdict_path = work / f"verdict-{judge_key(packet, cfg)}.json"
-            verdict = (
-                json.loads(verdict_path.read_text()) if verdict_path.is_file() else None
-            )
-            if not verdict or verdict.get("error"):
+            system, user = system_prompt(load_kb()), json.dumps(packet)
+
+            def _judge(
+                _previous: dict, *, _system: str = system, _user: str = user
+            ) -> dict:
                 with httpx.Client() as client:
-                    reply = chat(
-                        client, cfg, system_prompt(load_kb()), json.dumps(packet)
-                    )
+                    reply = chat(client, cfg, _system, _user)
                 charged.append(reply)
-                verdict = {
-                    "response": reply,
-                    "judgment": _verdict(reply.get("content") or ""),
-                }
-                if (
-                    reply.get("error")
-                    or reply.get("finish") != "stop"
-                    or verdict["judgment"].get("parse_error")
-                ):
-                    verdict["error"] = reply.get("error") or "invalid capture judgment"
-                with (work / "verdict-calls.jsonl").open("a") as journal:
-                    journal.write(json.dumps(verdict) + "\n")
-                if not verdict.get("error"):
-                    verdict_path.write_text(json.dumps(verdict, indent=1) + "\n")
+                return source_judgment(reply, "capture")
+
+            verdict = read_or_compute_entry(
+                work / f"verdict-{cfg.response_key(system, user)}.json",
+                valid_source_judgment,
+                _judge,
+                mark_cached=False,
+                save_on_error=False,
+                journal=work / "verdict-calls.jsonl",
+            )
             record["verdict"] = verdict
             if verdict.get("error"):
                 raise ValueError(verdict["error"])
@@ -637,6 +591,7 @@ def audit_captures(
                 )
                 if record["curation"].get("written"):
                     written.append(record["curation"]["written"])
+                    kb = None
         except (
             ValueError,
             TypeError,
@@ -645,18 +600,11 @@ def audit_captures(
             subprocess.SubprocessError,
         ) as exc:
             record["error"] = str(exc)
-    result = {
-        "candidates": len(candidates),
-        "recorded": recorded,
-        "reviewed": len(results),
-        "errors": sum(bool(r.get("error")) for r in results),
-        "written": sorted(set(written)),
-        "model_calls": len(charged),
-        "tokens": [
-            sum(c.get(k) or 0 for c in charged)
-            for k in ("prompt_tokens", "completion_tokens")
-        ],
-        "results": results,
-    }
-    work.joinpath("captures.json").write_text(json.dumps(result, indent=1) + "\n")
-    return {k: v for k, v in result.items() if k != "results"}
+    return review_summary(
+        work / "captures.json",
+        results,
+        recorded=recorded,
+        written=written,
+        calls=charged,
+        candidates=len(candidates),
+    )

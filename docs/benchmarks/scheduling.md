@@ -12,7 +12,7 @@ The example starts an incast profile, brings a client link down twice, introduce
 
 ## Run tasks with default timing
 
-Existing tasks with `problem` or `problems` and `inject` continue to work. At runtime, NIKA converts their failures into persistent events at `0s` and runs them through the same scheduler. The agent starts after every initial injection has been verified. Healthy tasks use an empty event list and start diagnosis when the environment and agent infrastructure are ready. The source YAML, task identity, and resume keys stay unchanged.
+A static task injects all declared failures at time zero and keeps them active throughout diagnosis.
 
 For authored schedules, `at` defaults to `0s`. Omitting `agent_start` waits for events at `0s` to finish before releasing diagnosis; later events keep their planned offsets. Set `agent_start: 0s` explicitly to start diagnosis alongside the initial injections. A numeric agent offset controls release by time, while the default controls release by injection completion.
 
@@ -32,13 +32,13 @@ cases:
   - tasks/healthy.example.yaml
 ```
 
-Paths resolve relative to the benchmark YAML. Each referenced file defines one complete task, including its scenario, failure events, and traffic settings. Benchmark fields do not supply task defaults. Mixing inline tasks with paths and referencing another benchmark are rejected. The [benchmark example](../../config/benchmark-schedule.example.yaml) references the complete multi-failure task. Existing matrices containing only inline tasks remain supported for compatibility.
+Paths resolve relative to the benchmark YAML. Each referenced file defines one complete task, including its scenario, failure events, and traffic settings. Put task fields inside each task. A benchmark cannot supply shared defaults for inline tasks or referenced files. Mixing inline tasks with paths and referencing another benchmark are rejected. The [benchmark example](../../config/benchmark-schedule.example.yaml) references the complete multi-failure task. Existing matrices containing only inline tasks remain supported for compatibility.
 
 `nika benchmark migrate` expands references and materializes ground truth into one complete `cases` YAML. Use that output when sharing or publishing a benchmark so its task definitions travel together.
 
 ## Define the task's events
 
-Put `schedule` on the task alongside `scenario`, deployment options, and optional `traffic`. Scheduled tasks declare failures inside their events; omit task-level `problem`, `problems`, and `inject`.
+Put `schedule` on the task alongside `scenario`, deployment options, and optional `traffic`. Scheduled tasks declare failures inside their events; omit task-level `failure`, `failures`, and `inject`.
 
 ```yaml
 scenario: dc_clos
@@ -46,7 +46,7 @@ topo_size: s
 schedule:
   agent_start: 0s
   events:
-    - problem: link_down
+    - failure: link_down
       inject:
         host_name: client_1_1
         intf_name: eth0
@@ -55,7 +55,7 @@ schedule:
       repeat:
         every: 30s
         count: 2
-    - problem: link_down
+    - failure: link_down
       inject:
         host_name: web_1
         intf_name: eth0
@@ -68,9 +68,9 @@ These are two independent instances of the same failure. Event descriptions in l
 | --- | --- | --- |
 | `agent_start` | No | Diagnosis release offset; omitted means wait for initial events |
 | `events[].at` | No | Planned activation offset, default `0s` |
-| `events[].problem` | For failures | Registered failure name |
+| `events[].failure` | For failures | Registered failure name |
 | `events[].inject` | As required by the failure | Existing failure parameters; see `nika failure describe <name>` |
-| `events[].traffic` | For traffic | `business`, `background`, or a burst specification; mutually exclusive with `problem` |
+| `events[].traffic` | For traffic | `business`, `background`, or a burst specification; mutually exclusive with `failure` |
 | `events[].duration` | For bursts and repetition | Planned time from activation to recovery or stop |
 | `events[].repeat.every` | With `repeat` | Interval between planned starts |
 | `events[].repeat.count` | With `repeat` | Total occurrences, including the first |
@@ -79,7 +79,7 @@ Times accept seconds as numbers, or strings with `ms`, `s`, `m`, and `h`, includ
 
 The first link has planned active windows `[5s, 15s)` and `[35s, 45s)`. The second link remains down from 20 seconds until teardown. A timed failure requires a recovery implementation. Overlapping failures that resolve to the same root-cause resource are rejected.
 
-The scheduler calls `recover_fault` on the instance that injected each occurrence. That instance retains the original state in controller memory and must return `verified: true` after checking restoration. See the [failure recovery contract](../development/creating-benchmark-tasks.md#add-an-injectable-failure). A missing implementation rejects timed scheduling; failed restoration makes the trial `infra_failed`.
+The scheduler calls `recover_fault` on the instance that injected each occurrence. That instance retains the original state in controller memory and must return `verified: true` after checking restoration. See the [failure recovery contract](../../specs/fault-lifecycle.md#recovery). A missing implementation rejects timed scheduling; failed restoration makes the trial `infra_failed`.
 
 ## Coordinate traffic
 
@@ -117,6 +117,8 @@ schedule:
 ```
 
 This fragment uses `dc_clos` endpoints. `protocol` accepts `udp` or `tcp`. Rates are bits per second per source, with decimal `K`, `M`, and `G` suffixes; `100K` means 100,000 bit/s per source. `packet_size` is in bytes. Receivers and resolved flows are prepared before the timeline starts. Senders receive the remaining time to the planned stop boundary, so a late start does not extend the burst. Injection and traffic commands take time; inspect the journal for actual execution times and skew.
+
+---
 
 ## Agent completion and scoring
 
@@ -160,6 +162,6 @@ The benchmark terminal shows each session's schedule progress, active occurrence
 
 Remote and Firecracker tasks execute the same scheduler in the lab-host daemon. The agent host waits for that timeline's release and completion signals; it does not establish a second clock. Firecracker restores a healthy environment image for scheduled tasks, with explicitly scheduled traffic sources deferred, even when case images are enabled. Different timelines can reuse that healthy image.
 
-Firecracker synchronizes the restored guest's UTC clock with the host before exposing the environment. This keeps host and guest logs comparable while event deadlines continue to use the session's monotonic clock.
+Firecracker preserves the guest clock on restore. NIKA records the offset from the host clock so `nika inspect` can align the logs. Event deadlines use the session's monotonic clock.
 
 Infinite scheduler repetition and network updates are unsupported. Tasks without `schedule` receive execution defaults and use the same scheduler. Changing when the agent encounters failures requires a new benchmark revision; published releases are unchanged.

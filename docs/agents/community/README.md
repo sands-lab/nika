@@ -1,9 +1,11 @@
-# Community agent references
+# Community agents
 
-This index lists community-maintained troubleshooting agents that subclass `agent.base.DiagnosisAgent`. Each agent keeps its implementation under `src/agent/community/<name>/` and its operator reference in this directory.
+[Run SADE](sade.md) to try a community harness on a network incident. To evaluate your own harness, [register your project](../custom-agents.md#agents-in-their-own-project).
+
+---
+
+Use the table to find the CLI name and implementation of a community agent.
 
 | Agent | CLI name | Reference | Implementation |
 | --- | --- | --- | --- |
 | SADE | `community.sade` | [Configure SADE](sade.md) | [`src/agent/community/sade/`](../../../src/agent/community/sade/) |
-
-See [Custom agent integration](../custom-agents.md) for the agent contract.

@@ -11,9 +11,9 @@ from pathlib import Path
 from nika.validation.base import ValidationSnapshot
 from nika.validation.batfish.kathara import startup_addresses, startup_static_routes
 from nika.validation.batfish.snapshot import (
-    prepare_snapshot,
     _cumulus_frr_snapshot,
     _edge,
+    prepare_snapshot,
 )
 
 

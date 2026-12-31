@@ -15,8 +15,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from nika.evaluator.validity import _as_dict
+from nika.evaluator.validity import as_dict, read_optional_artifact
 from nika.utils.session_artifacts import flat_trial_record
+from nika.utils.trace_events import (
+    claude_content_blocks,
+    claude_event,
+    codex_item,
+    iter_jsonl_records,
+)
+from nika.utils.trace_events import (
+    extract_text as text_of,
+)
+from nika.utils.trace_events import (
+    split_mcp_tool_name as split_tool_name,
+)
 
 StepKind = Literal[
     "prompt",
@@ -64,6 +76,23 @@ class Trial:
     ground_truth: dict[str, Any]
     eval_metrics: dict[str, Any]
     bad_lines: int = 0
+    _parsed_fingerprint: tuple[str, dict[str, Any]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    @property
+    def fingerprint(self) -> dict[str, Any]:
+        """Scope checks on every signature share the same decoded run settings."""
+        raw = self.run.get("benchmark_fingerprint")
+        if not isinstance(raw, str):
+            return {}
+        if self._parsed_fingerprint is None or self._parsed_fingerprint[0] != raw:
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                data = {}
+            self._parsed_fingerprint = raw, data if isinstance(data, dict) else {}
+        return self._parsed_fingerprint[1]
 
     @property
     def case_key(self) -> str:
@@ -71,14 +100,14 @@ class Trial:
 
     @property
     def scenario(self) -> str:
-        fingerprint = _fingerprint(self.run)
-        return str(fingerprint.get("scenario") or self.run.get("scenario") or "")
+        return str(
+            self.fingerprint.get("scenario") or self.run.get("scenario_name") or ""
+        )
 
     @property
-    def problems(self) -> list[str]:
-        fingerprint = _fingerprint(self.run)
-        problems = fingerprint.get("problems") or []
-        return [str(p) for p in problems] if isinstance(problems, list) else []
+    def failures(self) -> list[str]:
+        failures = self.fingerprint.get("problems") or []
+        return [str(p) for p in failures] if isinstance(failures, list) else []
 
     @property
     def is_healthy_case(self) -> bool:
@@ -88,22 +117,9 @@ class Trial:
         return [s for s in self.steps if s.kind == "tool_call"]
 
 
-def _fingerprint(run: dict[str, Any]) -> dict[str, Any]:
-    raw = run.get("benchmark_fingerprint")
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str):
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return {}
-        return data if isinstance(data, dict) else {}
-    return {}
-
-
 def deployment_profile(trial: Trial) -> dict[str, Any] | None:
     """Return recorded deployment settings without fault or session identity."""
-    fingerprint = _fingerprint(trial.run)
+    fingerprint = trial.fingerprint
     params = trial.run.get("scenario_params") or {}
     if not fingerprint or not trial.scenario or not isinstance(params, dict):
         return None
@@ -123,34 +139,38 @@ def deployment_profile(trial: Trial) -> dict[str, Any] | None:
     }
 
 
-def text_of(value: Any) -> str:
-    """Flatten message content (strings, block lists, dicts) to text."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        return "\n".join(text_of(item) for item in value)
-    if isinstance(value, dict):
-        if isinstance(value.get("text"), str):
-            return value["text"]
-        if "content" in value:
-            return text_of(value["content"])
-        return json.dumps(value, ensure_ascii=False)
-    return "" if value is None else str(value)
-
-
-def split_tool_name(name: str) -> tuple[str, str]:
-    """``mcp__server__tool`` → ``(server, tool)``; other names → ``("", name)``."""
-    if name.startswith("mcp__"):
-        parts = name.split("__", 2)
-        if len(parts) == 3:
-            return parts[1], parts[2]
-    return "", name
-
-
 def _input_text(value: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def parse_step_args(step: Step) -> dict[str, Any]:
+    """Decode a tool-call step's JSON argument object, or return an empty dict."""
+    try:
+        value = json.loads(step.text)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def unwrap_tool_result(text: str, *, max_depth: int = 3) -> dict[str, Any] | str:
+    """Unwrap nested JSON ``{"result": "<str>"}`` envelopes up to *max_depth* levels.
+
+    Returns the decoded inner JSON dict when the innermost payload parses as a
+    JSON object, or the unwrapped string otherwise.
+    """
+    raw = text
+    for _ in range(max_depth):
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return raw
+        if isinstance(data, dict) and isinstance(data.get("result"), str):
+            raw = data["result"]
+            continue
+        return data if isinstance(data, dict) else raw
+    return raw
 
 
 class _Builder:
@@ -182,12 +202,8 @@ def _claude_rows(b: _Builder, line: int, phase: str, event: dict[str, Any]) -> N
         meta = {k: event[k] for k in keys if k in event}
         b.add(line, phase, "init", text=json.dumps(meta, ensure_ascii=False), meta=meta)
         return
-    blocks = (event.get("message") or {}).get("content")
-    if isinstance(blocks, str):
-        blocks = [{"type": "text", "text": blocks}]
-    for block in blocks or []:
-        if not isinstance(block, dict):
-            continue
+    blocks = claude_content_blocks({"claude_event": event}, wrap_string=True)
+    for block in blocks:
         btype = block.get("type")
         if kind == "assistant" and btype == "text":
             b.add(line, phase, "agent_text", text=str(block.get("text") or ""))
@@ -257,95 +273,87 @@ def parse_messages(path: Path) -> tuple[list[Step], int]:
     """Parse one ``messages.jsonl`` into steps; also count unreadable lines."""
     b = _Builder()
     bad = 0
-    try:
-        handle = path.open(encoding="utf-8", errors="replace")
-    except OSError:
-        return [], 0
-    with handle:
-        for line_no, raw in enumerate(handle, start=1):
-            try:
-                row = json.loads(raw)
-            except json.JSONDecodeError:
-                bad += 1
-                continue
-            if not isinstance(row, dict):
-                continue
-            phase = str(row.get("phase") or "")
-            event = row.get("event")
-            if event == "prompt":
-                b.add(line_no, phase, "prompt", text=text_of(row.get("text")))
-            elif event == "mcp_config":
-                servers = row.get("servers") or []
+
+    def _on_error(_line_no: int, _raw: str) -> None:
+        nonlocal bad
+        bad += 1
+
+    for line_no, _, row in iter_jsonl_records(
+        path,
+        sanitize_surrogates=False,
+        strict_finite=False,
+        skip_blank=False,
+        on_error=_on_error,
+    ):
+        phase = str(row.get("phase") or "")
+        event = row.get("event")
+        claude = claude_event(row)
+        if event == "prompt":
+            b.add(line_no, phase, "prompt", text=text_of(row.get("text")))
+        elif event == "mcp_config":
+            servers = row.get("servers") or []
+            b.add(
+                line_no,
+                phase,
+                "harness",
+                text=json.dumps({"mcp_config": servers}),
+                meta={"mcp_config": servers},
+            )
+        elif claude is not None:
+            _claude_rows(b, line_no, phase, claude)
+        elif event == "item.completed" and codex_item(row) is not None:
+            _codex_item(b, line_no, phase, codex_item(row) or {})
+        elif event == "tool_start":
+            server, tool = split_tool_name(str((row.get("tool") or {}).get("name")))
+            b.add(
+                line_no,
+                phase,
+                "tool_call",
+                text=_input_text(row.get("input")),
+                tool=tool,
+                server=server,
+                call_id=str(row.get("tool_call_id") or ""),
+            )
+        elif event in ("tool_end", "tool_error"):
+            # Failed calls end with ``tool_error`` instead of ``tool_end``.
+            output = text_of(row.get("output"))
+            b.add(
+                line_no,
+                phase,
+                "tool_result",
+                text=output,
+                call_id=str(row.get("tool_call_id") or ""),
+                is_error=event == "tool_error"
+                or str(row.get("output_type") or "") == "error",
+            )
+        elif event == "llm_end":
+            reasoning = str(row.get("reasoning_content") or "")
+            if reasoning.strip():
+                b.add(line_no, phase, "reasoning", text=reasoning)
+            text = str(row.get("text") or "")
+            if text.strip():
+                b.add(line_no, phase, "agent_text", text=text)
+            info = as_dict(row.get("generation_info"))
+            if info.get("finish_reason") in ("length", "max_tokens"):
                 b.add(
                     line_no,
                     phase,
                     "harness",
-                    text=json.dumps({"mcp_config": servers}),
-                    meta={"mcp_config": servers},
+                    text="finish_reason=" + str(info.get("finish_reason")),
+                    meta={"finish_reason": info.get("finish_reason")},
                 )
-            elif isinstance(row.get("claude_event"), dict):
-                _claude_rows(b, line_no, phase, row["claude_event"])
-            elif event == "item.completed" and isinstance(row.get("codex_event"), dict):
-                _codex_item(b, line_no, phase, row["codex_event"].get("item") or {})
-            elif event == "tool_start":
-                server, tool = split_tool_name(str((row.get("tool") or {}).get("name")))
-                b.add(
-                    line_no,
-                    phase,
-                    "tool_call",
-                    text=_input_text(row.get("input")),
-                    tool=tool,
-                    server=server,
-                    call_id=str(row.get("tool_call_id") or ""),
-                )
-            elif event in ("tool_end", "tool_error"):
-                # Failed calls end with ``tool_error`` instead of ``tool_end``.
-                output = text_of(row.get("output"))
-                b.add(
-                    line_no,
-                    phase,
-                    "tool_result",
-                    text=output,
-                    call_id=str(row.get("tool_call_id") or ""),
-                    is_error=event == "tool_error"
-                    or str(row.get("output_type") or "") == "error",
-                )
-            elif event == "llm_end":
-                reasoning = str(row.get("reasoning_content") or "")
-                if reasoning.strip():
-                    b.add(line_no, phase, "reasoning", text=reasoning)
-                text = str(row.get("text") or "")
-                if text.strip():
-                    b.add(line_no, phase, "agent_text", text=text)
-                info = _as_dict(row.get("generation_info"))
-                if info.get("finish_reason") in ("length", "max_tokens"):
-                    b.add(
-                        line_no,
-                        phase,
-                        "harness",
-                        text="finish_reason=" + str(info.get("finish_reason")),
-                        meta={"finish_reason": info.get("finish_reason")},
-                    )
-            elif event == "max_steps_reached":
-                b.add(line_no, phase, "harness", text="max_steps_reached")
-            elif event in ("subprocess_stall", "agent_error"):
-                b.add(
-                    line_no,
-                    phase,
-                    "harness",
-                    text=json.dumps(row),
-                    meta=row,
-                    is_error=True,
-                )
+        elif event == "max_steps_reached":
+            b.add(line_no, phase, "harness", text="max_steps_reached")
+        elif event in ("subprocess_stall", "agent_error"):
+            b.add(
+                line_no,
+                phase,
+                "harness",
+                text=json.dumps(row),
+                meta=row,
+                is_error=True,
+            )
     return b.steps, bad
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def load_trial(path: Path) -> Trial:
@@ -356,11 +364,10 @@ def load_trial(path: Path) -> Trial:
         trial_id=path.name,
         path=path,
         steps=steps,
-        # Engine-reported environment keys read like the older flat records.
-        run=flat_trial_record(_read_json(path / "run.json")),
-        submission=_read_json(path / "submission.json"),
-        ground_truth=_read_json(path / "ground_truth.json"),
-        eval_metrics=_read_json(path / "eval_metrics.json"),
+        run=flat_trial_record(read_optional_artifact(path / "run.json")),
+        submission=read_optional_artifact(path / "submission.json"),
+        ground_truth=read_optional_artifact(path / "ground_truth.json"),
+        eval_metrics=read_optional_artifact(path / "eval_metrics.json"),
         bad_lines=bad,
     )
 

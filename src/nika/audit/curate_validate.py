@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
 from pathlib import Path
 
 import httpx
-import yaml
 
-from nika.audit.contracts import _object
 from nika.audit.curate import PREFIX, _slug, curate_group
 from nika.audit.detectors import TrialContext, run_trial
-from nika.audit.kb import Issue, KnowledgeBase
-from nika.audit.scan import ScanConfig, _NO_STRUCTURED, chat
+from nika.audit.kb import Issue, KnowledgeBase, write_issue_yaml
+from nika.audit.responses import EntryCache, sha256_json, token_counts
+from nika.audit.scan import (
+    ScanConfig,
+    chat,
+    mark_structured_unsupported,
+    supports_structured_output,
+)
+from nika.audit.source import parse_json_reply, planning_config
 from nika.audit.trace import Trial
 
 VERIFY = """Verify the concrete observation underlying a candidate issue against all supplied outputs.
@@ -90,7 +93,7 @@ def validation_format(count: int) -> dict:
 
 def validation_facts(reply: dict, packet: dict) -> tuple[dict, bool]:
     """Require complete typed evidence before accepting or rejecting a detector."""
-    facts = _object(reply)
+    facts = parse_json_reply(reply)
     if facts.get("condition_kind") not in {
         "static_disclosure",
         "other",
@@ -138,6 +141,108 @@ def validation_facts(reply: dict, packet: dict) -> tuple[dict, bool]:
     return facts, accepted
 
 
+def _validation_record(
+    work: Path, packet: dict, cfg: ScanConfig, precomputed: dict | None
+):
+    planning = planning_config(cfg)
+    key = sha256_json([VERIFY, packet, cfg.model, cfg.command, cfg.base_url])
+    path = work / f"{key}.json"
+    entry = EntryCache(path, work / "validation-calls.jsonl")
+    record = entry.read()
+    if record.get("response_valid"):
+        try:
+            facts, accepted = validation_facts(record["response"], packet)
+            if (
+                record.get("packet") != packet
+                or record.get("facts") != facts
+                or record.get("accepted") is not accepted
+                or record.get("error")
+            ):
+                record = {}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            record = {}
+    attempts = []
+    if not record.get("response_valid"):
+        record, attempts = _request_validation(
+            record, packet, planning, precomputed, key
+        )
+        entry.write(record)
+        if attempts:
+            entry.log({"key": key, "record": record})
+    receipt = {
+        "validation_receipt": str(path),
+        "validation_calls": len(attempts),
+        "validation_error": bool(record.get("error")),
+        "validation_tokens": token_counts(a["response"] for a in attempts),
+    }
+    return record, receipt
+
+
+def _request_validation(
+    previous: dict, packet: dict, cfg: ScanConfig, precomputed: dict | None, key: str
+):
+    attempts: list[dict] = []
+    record: dict[str, object] = {"packet": packet}
+    guided = supports_structured_output(cfg)
+    prior_reply = previous.get("response") or {}
+    retry_format = (
+        guided
+        and precomputed is None
+        and previous.get("error")
+        and prior_reply.get("finish") in {"stop", "length"}
+        and not prior_reply.get("error")
+    )
+    modes = [True] if retry_format else [False, True] if guided else [False]
+    if precomputed is not None:
+        modes = [False]
+    if retry_format:
+        record["previous_failure"] = {
+            "error": previous["error"],
+            "response": prior_reply,
+        }
+    for use_format in modes:
+        reply = {}
+        try:
+            if precomputed is not None:
+                if key not in precomputed:
+                    raise ValueError("no frozen validation reply for this input")
+                reply = precomputed[key]
+                record["replayed"] = True
+            else:
+                with httpx.Client() as client:
+                    reply = chat(
+                        client,
+                        cfg,
+                        VERIFY,
+                        json.dumps(packet),
+                        **(
+                            {
+                                "response_format": validation_format(
+                                    len(packet["outputs"])
+                                )
+                            }
+                            if use_format
+                            else {}
+                        ),
+                    )
+                attempts.append({"response_format": use_format, "response": reply})
+            record["response"] = reply
+            record["facts"], record["accepted"] = validation_facts(reply, packet)
+            record["response_valid"] = True
+            record.pop("error", None)
+            break
+        except (KeyError, TypeError, ValueError) as exc:
+            record["error"] = str(exc)
+            if attempts:
+                attempts[-1]["error"] = str(exc)
+            if use_format and mark_structured_unsupported(cfg, reply):
+                modes.append(False)
+            elif reply.get("error"):
+                break
+    record["attempts"] = attempts
+    return record, attempts
+
+
 def validate_group(
     group: dict,
     trials: dict[str, Trial],
@@ -183,6 +288,11 @@ def validate_group(
     outputs, fragments = {}, {}
     for t in trials.values():
         for hit in run_trial(single, t):
+            if hit.step is None or not 0 <= hit.step < len(t.steps):
+                return {
+                    "written": None,
+                    "why": "scoped signature has no attributable step",
+                }
             text = t.steps[hit.step].text
             outputs.setdefault(text, {"kind": "observation", "text": text})
             fragment = hit.detail["match"]
@@ -203,85 +313,7 @@ def validate_group(
         "candidate": group["claim"],
         "outputs": [{"id": i, **item} for i, item in enumerate(items)],
     }
-    planning = replace(cfg, thinking=False, temperature=0, max_tokens=3072)
-    key = hashlib.sha256(
-        json.dumps([VERIFY, packet, cfg.model, cfg.command, cfg.base_url]).encode()
-    ).hexdigest()
-    path = work / f"{key}.json"
-    record = json.loads(path.read_text()) if path.is_file() else {}
-    attempts = []
-    if not record.get("response_valid"):
-        previous = record
-        record = {"packet": packet}
-        endpoint = (cfg.base_url, cfg.model)
-        guided = not cfg.command and endpoint not in _NO_STRUCTURED
-        prior_reply = previous.get("response") or {}
-        retry_format = (
-            guided
-            and precomputed is None
-            and previous.get("error")
-            and prior_reply.get("finish") in {"stop", "length"}
-            and not prior_reply.get("error")
-        )
-        modes = [True] if retry_format else [False, True] if guided else [False]
-        if precomputed is not None:
-            modes = [False]
-        if retry_format:
-            record["previous_failure"] = {
-                "error": previous["error"],
-                "response": prior_reply,
-            }
-        for use_format in modes:
-            reply = {}
-            try:
-                if precomputed is not None:
-                    if key not in precomputed:
-                        raise ValueError("no frozen validation reply for this input")
-                    reply = precomputed[key]
-                    record["replayed"] = True
-                else:
-                    with httpx.Client() as client:
-                        reply = chat(
-                            client,
-                            planning,
-                            VERIFY,
-                            json.dumps(packet),
-                            **(
-                                {"response_format": validation_format(len(items))}
-                                if use_format
-                                else {}
-                            ),
-                        )
-                    attempts.append({"response_format": use_format, "response": reply})
-                record["response"] = reply
-                record["facts"], record["accepted"] = validation_facts(reply, packet)
-                record["response_valid"] = True
-                record.pop("error", None)
-                break
-            except (KeyError, TypeError, ValueError) as exc:
-                record["error"] = str(exc)
-                if attempts:
-                    attempts[-1]["error"] = str(exc)
-                if use_format and reply.get("status_code") in {400, 422}:
-                    _NO_STRUCTURED.add(endpoint)
-                    modes.append(False)
-                elif reply.get("error"):
-                    break
-        record["attempts"] = attempts
-        work.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record, indent=1) + "\n")
-        if attempts:
-            with (work / "validation-calls.jsonl").open("a") as journal:
-                journal.write(json.dumps({"key": key, "record": record}) + "\n")
-    receipt = {
-        "validation_receipt": str(path),
-        "validation_calls": len(attempts),
-        "validation_error": bool(record.get("error")),
-        "validation_tokens": [
-            sum(a["response"].get(k) or 0 for a in attempts)
-            for k in ("prompt_tokens", "completion_tokens")
-        ],
-    }
+    record, receipt = _validation_record(work, packet, cfg, precomputed)
     if not record.get("accepted"):
         return {
             "written": None,
@@ -290,7 +322,9 @@ def validate_group(
             ),
             **receipt,
         }
-    facts = record["facts"]
+    facts = record.get("facts")
+    if not isinstance(facts, dict):
+        raise ValueError("accepted validation lacks verified facts")
     candidate.title = facts["claim"][:120]
     candidate.summary = (
         facts["claim"]
@@ -302,14 +336,7 @@ def validate_group(
         PREFIX.get(candidate.issue_class, "ISSUE"),
     )
     candidate.guideline = "Check the complete observed disclosure and its limits before inferring fault state or diagnostic impact."
-    target = kb_dir / "issues" / f"{candidate.id}.yaml"
-    target.write_text(
-        yaml.safe_dump(
-            candidate.model_dump(by_alias=True, exclude_defaults=True),
-            sort_keys=False,
-            width=100,
-        )
-    )
+    write_issue_yaml(kb_dir, candidate.id, candidate, exclude_defaults=True)
     return {
         "written": candidate.id,
         "validated_outputs": len(outputs),

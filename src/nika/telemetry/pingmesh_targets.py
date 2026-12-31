@@ -7,16 +7,19 @@ import itertools
 import json
 import math
 import os
-import time
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 INTERVAL = 15
 ROTATE_SECONDS = 30
-# At most 128 active scrapes per emulator host, including service probes (8.54 probes/s).
+# Baseline active scrape floor per emulator host (8.54 probes/s), widened on
+# large meshes so a full rotation finishes within MAX_ROTATION_PAGES turns.
 TARGET_BUDGET = 128
+MAX_ROTATION_PAGES = 8
+MAX_TARGET_BUDGET = 9 * TARGET_BUDGET
 TARGET_FILE = "/etc/telemetry/pingmesh_targets.json"
 PLAN_FILE = "/etc/telemetry/pingmesh_plan.json"
 BUDGET_DIR = "/var/run/probe-budget"
@@ -93,7 +96,25 @@ def write_targets(targets: list[dict]) -> None:
     os.replace(tmp, TARGET_FILE)
 
 
-def host_budget(registration: Path) -> int:
+def effective_target_budget(
+    target_count: int = 0, *, max_budget: int = MAX_TARGET_BUDGET
+) -> int:
+    """Active scrape slots needed to cover ``target_count`` within ``MAX_ROTATION_PAGES``."""
+    cap = max(TARGET_BUDGET, max_budget)
+    if target_count <= 0:
+        return TARGET_BUDGET
+    return min(
+        cap,
+        max(TARGET_BUDGET, math.ceil(target_count / MAX_ROTATION_PAGES)),
+    )
+
+
+def host_budget(
+    registration: Path,
+    target_count: int = 0,
+    *,
+    max_budget: int = MAX_TARGET_BUDGET,
+) -> int:
     """Divide active scrape slots across collectors sharing the emulator host."""
     active = [registration.name]
     for candidate in registration.parent.glob("*.lease"):
@@ -108,14 +129,16 @@ def host_budget(registration: Path) -> int:
                 candidate.unlink(missing_ok=True)
     active.sort()
     count = len(active)
+    total = effective_target_budget(target_count, max_budget=max_budget)
     rank = (
         active.index(registration.name) + int(time.time() // ROTATE_SECONDS)
     ) % count
-    return TARGET_BUDGET // count + int(rank < TARGET_BUDGET % count)
+    return total // count + int(rank < total % count)
 
 
 def main() -> None:
     plan = json.loads(Path(PLAN_FILE).read_text())
+    max_budget = int(plan.get("max_target_budget") or MAX_TARGET_BUDGET)
     targets = all_targets(plan["endpoints"], plan.get("isolation_partitions", []))
     registration = Path(BUDGET_DIR) / (uuid.uuid4().hex + ".lease")
     pending = registration.with_suffix(".pending")
@@ -143,8 +166,8 @@ def main() -> None:
                 f"pingmesh_probe_budget_per_second {budget / INTERVAL}",
             ]
             lines.extend(
-                "pingmesh_endpoint_supported{node=%s} %d"
-                % (json.dumps(node), int(node in plan["endpoints"]))
+                f"pingmesh_endpoint_supported{{node={json.dumps(node)}}} "
+                f"{int(node in plan['endpoints'])}"
                 for node in plan.get("declared_endpoints", plan["endpoints"])
             )
             body = ("\n".join(lines) + "\n").encode()
@@ -154,7 +177,7 @@ def main() -> None:
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *_args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     threading.Thread(
@@ -165,7 +188,7 @@ def main() -> None:
     time.sleep(5)
     turn = 0
     while True:
-        budget = host_budget(registration)
+        budget = host_budget(registration, len(targets), max_budget=max_budget)
         batch = target_batch(targets, turn, budget)
         status.update(active=len(batch), budget=budget, targets=batch)
         write_targets(batch)
@@ -173,7 +196,7 @@ def main() -> None:
         # Rebalance leases between rotations without changing representatives.
         for _ in range(6):
             time.sleep(5)
-            updated = host_budget(registration)
+            updated = host_budget(registration, len(targets), max_budget=max_budget)
             if updated != budget:
                 budget = updated
                 batch = target_batch(targets, turn - 1, budget)

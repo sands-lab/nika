@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
+import stat
 import sys
 import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -44,9 +47,15 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
-from nika.evaluator.result_log import MESSAGES_FILENAME
+from agent.runtime.contract import MESSAGES_FILENAME
 from nika.inspect.models import ScheduleProgress
 from nika.inspect.schedule import format_schedule_event, read_schedule_progress
+from nika.utils.trace_events import decode_jsonl_bytes, event_name, tool_name
+from nika.utils.warning_capture import (
+    apply_worker_warning_env as apply_worker_warning_env,
+)
+from nika.workflows.benchmark.display_stats import RollingStats as _RollingStats
+from nika.workflows.leaderboard.schema import PRIMARY_METRIC
 
 OutputMode = Literal["human", "agent"]
 
@@ -89,15 +98,9 @@ def _read_terminal_size() -> tuple[int, int] | None:
     return None
 
 
-def install_warning_capture() -> None:
-    from nika.cli.warning_capture import install_warning_capture as _install
-
-    _install()
-
-
 def quiet_third_party_logging() -> None:
     """Silence noisy loggers / library warnings for Live-safe runs."""
-    from nika.cli.warning_capture import (
+    from nika.utils.warning_capture import (
         ignore_known_library_warnings,
         quiet_noisy_loggers,
         warning_capture_installed,
@@ -109,15 +112,9 @@ def quiet_third_party_logging() -> None:
 
 
 def print_deferred_warnings(*, output_mode: OutputMode = "human") -> None:
-    from nika.cli.warning_capture import print_deferred_warnings as _print
+    from nika.utils.warning_capture import print_deferred_warnings as _print
 
     _print(plain=output_mode == "agent")
-
-
-def apply_worker_warning_env() -> None:
-    from nika.cli.warning_capture import apply_worker_warning_env as _apply
-
-    _apply()
 
 
 @dataclass(frozen=True)
@@ -139,42 +136,15 @@ class RunPlan:
     n_trials: int = 1
 
 
-def _append_label_section(
-    lines: list[str],
-    *,
-    title: str,
-    labels: Sequence[str],
-    count: int,
-    max_labels: int,
-    empty: str,
-) -> None:
-    if count <= 0 and not labels:
-        lines.append(f"{title}: {empty}")
-        return
-    limit = max(0, int(max_labels))
-    shown = list(labels[:limit]) if limit > 0 else []
-    extra = max(0, count - len(shown))
-    if not shown and count > 0:
-        lines.append(f"{title}: {count} (use -v to list)")
-        return
-    lines.append(f"{title} ({count}):")
-    for label in shown:
-        lines.append(f"  - {label}")
-    if extra > 0:
-        lines.append(f"  … and {extra} more")
-
-
 def format_run_plan(plan: RunPlan, *, max_labels: int = _DEFAULT_PLAN_LABELS) -> str:
     """Return a multi-line plan string (no trailing newline)."""
     lines: list[str] = []
     if plan.header:
         lines.append(plan.header)
-    case_count = (
-        plan.case_count
-        if plan.case_count is not None
-        else max(1, plan.total_trials // max(1, plan.n_trials))
-    )
     n_trials = max(1, int(plan.n_trials))
+    case_count = plan.case_count
+    if case_count is None:
+        case_count = max(1, plan.total_trials // n_trials)
     full_grid = case_count * n_trials
     scope = (
         f"{case_count} case(s), {plan.total_trials} of {full_grid} trial(s) selected"
@@ -192,22 +162,21 @@ def format_run_plan(plan: RunPlan, *, max_labels: int = _DEFAULT_PLAN_LABELS) ->
         f"Agent: {plan.agent_type}" + (f"  model={plan.model}" if plan.model else "")
     )
     lines.append(f"Results: {plan.result_dir}")
-    _append_label_section(
-        lines,
-        title="Done",
-        labels=plan.skipped_labels,
-        count=plan.skipped_count,
-        max_labels=max_labels,
-        empty="(none)",
-    )
-    _append_label_section(
-        lines,
-        title="Pending",
-        labels=plan.pending_labels,
-        count=plan.pending_count,
-        max_labels=max_labels,
-        empty="(none)",
-    )
+    limit = max(0, int(max_labels))
+    for title, labels, count in (
+        ("Done", plan.skipped_labels, plan.skipped_count),
+        ("Pending", plan.pending_labels, plan.pending_count),
+    ):
+        shown = labels[:limit]
+        if count <= 0 and not labels:
+            lines.append(f"{title}: (none)")
+        elif not shown and count > 0:
+            lines.append(f"{title}: {count} (use -v to list)")
+        else:
+            lines.append(f"{title} ({count}):")
+            lines.extend(f"  - {label}" for label in shown)
+            if count > len(shown):
+                lines.append(f"  … and {count - len(shown)} more")
     return "\n".join(lines)
 
 
@@ -221,7 +190,7 @@ def print_run_plan(
     if output_mode == "agent":
         print(text)
     else:
-        _console.print(text)
+        _console.print(text, markup=False)
 
 
 def confirm_run(*, yes: bool) -> bool:
@@ -239,30 +208,29 @@ def confirm_release_drift(warning: str, *, yes: bool) -> bool:
 
     With ``yes`` or without a TTY the run continues after the warning.
     """
-    _console.print(f"[yellow]⚠ {warning}[/yellow]", highlight=False)
+    _console.print(Text(f"⚠ {warning}", style="yellow"))
     if yes or not sys.stdin.isatty():
         return True
     return bool(typer.confirm("Continue anyway?", default=False))
 
 
 def print_inspect_hint(
-    result_dir: str | Any,
+    result_dir: str | Path,
     *,
     url: str | None = None,
     output_mode: OutputMode = "human",
 ) -> None:
-    if output_mode == "agent":
-        if url:
-            print(f"Browse trajectories: {url}")
-        else:
-            print(f"Browse trajectories: nika inspect --result-dir {result_dir}")
-        return
-    if url:
+    if url and output_mode == "human":
         hint = Text("Browse trajectories: ", style="dim")
         hint.append(url, style=Style(link=url, color="cyan"))
         _console.print(hint)
         return
-    _console.print(f"Browse trajectories: nika inspect --result-dir {result_dir}")
+    target = url or f"nika inspect --result-dir {result_dir}"
+    text = f"Browse trajectories: {target}"
+    if output_mode == "agent":
+        print(text)
+    else:
+        _console.print(text, markup=False)
 
 
 def _expiry_text(expires_at: str | None) -> str:
@@ -270,7 +238,7 @@ def _expiry_text(expires_at: str | None) -> str:
         return ""
     try:
         when = datetime.fromisoformat(expires_at).astimezone()
-    except ValueError:
+    except (ValueError, TypeError, OSError, OverflowError):
         return ""
     return f"expires {when:%Y-%m-%d %H:%M %Z}"
 
@@ -303,48 +271,29 @@ def vprint(verbose: bool, message: str) -> None:
         print(message)
 
 
-def _fmt_score(value: float | None) -> str:
-    if value is None:
-        return "—"
-    return f"{value:.3f}"
-
-
-def _mean(values: list[float]) -> float | None:
-    if not values:
-        return None
-    return sum(values) / len(values)
-
-
-def _truncate(text: str, limit: int = _TRAJ_TRUNCATE) -> str:
-    text = " ".join(text.split())
-    if len(text) <= limit:
-        return text
-    return text[: max(0, limit - 1)] + "…"
+def _truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def format_trajectory_event(event: dict[str, Any]) -> str | None:
     """Compact one ``messages.jsonl`` event for the session panel."""
-    kind = str(event.get("event") or "")
+    kind = event_name(event)
     if kind == "tool_start":
-        tool = event.get("tool") or {}
-        name = tool.get("name") if isinstance(tool, dict) else None
-        name = str(name or "tool")
-        raw_input = event.get("input") or ""
-        if isinstance(raw_input, (dict, list)):
-            raw_input = json.dumps(raw_input, ensure_ascii=False, default=str)
-        detail = (
-            _truncate(str(raw_input))
-            if str(raw_input).strip() not in ("", "{}")
-            else ""
+        name = tool_name(event)
+        data = event.get("input") or ""
+        if isinstance(data, (dict, list)):
+            data = json.dumps(data, ensure_ascii=False, default=str)
+        detail = _truncate(" ".join(str(data).split()), _TRAJ_TRUNCATE)
+        return f"tool  {name or 'tool'}" + (
+            f"  {detail}" if detail and detail != "{}" else ""
         )
-        return f"tool  {name}" + (f"  {detail}" if detail else "")
     if kind == "llm_start":
         return "llm  start"
     if kind == "llm_end":
         text = event.get("text") or event.get("content") or ""
         if not text:
             return "llm  end"
-        return f"assistant  {_truncate(str(text))}"
+        return "assistant  " + _truncate(" ".join(str(text).split()), _TRAJ_TRUNCATE)
     if kind == "diagnosis_frozen":
         return "event  diagnosis_frozen"
     return None
@@ -357,173 +306,78 @@ class _MessagesTail:
     path: Path
     formatter: Callable[[dict[str, Any]], str | None] = format_trajectory_event
     offset: int = 0
-    pending: str = ""
-    lines: deque[str] = field(default_factory=lambda: deque(maxlen=_TRAJ_KEEP))
+    pending: bytes = b""
+    identity: tuple[int, int, int] | None = None
+    suffix: bytes = b""
 
     def poll(self) -> list[str]:
-        """Read new JSONL events; return newly formatted lines."""
-        if not self.path.is_file():
-            return []
+        """Decode complete records only. Appends can split a UTF-8 character."""
         try:
-            size = self.path.stat().st_size
-        except OSError:
-            return []
-        if size < self.offset:
-            self.offset = 0
-            self.pending = ""
-        if size == self.offset and not self.pending:
-            return []
-        try:
-            with self.path.open("r", encoding="utf-8") as fh:
-                fh.seek(self.offset)
-                chunk = fh.read()
+            current = self.path.stat(follow_symlinks=False)
+            if not stat.S_ISREG(current.st_mode):
+                return []
+            identity = (current.st_dev, current.st_ino, current.st_mtime_ns)
+            if current.st_size == self.offset and identity == self.identity:
+                return []
+            with self.path.open("rb") as fh:
+                # An unlink followed by recreation can reuse the inode. Check
+                # the bytes at the old boundary before treating growth as append.
+                if (
+                    self.identity
+                    and identity[:2] == self.identity[:2]
+                    and current.st_size >= self.offset
+                ):
+                    fh.seek(self.offset - len(self.suffix))
+                    if fh.read(len(self.suffix)) != self.suffix:
+                        fh.seek(0)
+                if fh.tell() == 0:
+                    self.pending = self.suffix = b""
+                data = fh.read()
                 self.offset = fh.tell()
+                self.identity = identity
+                self.suffix = (self.suffix + data[-64:])[-64:]
+                *records, self.pending = (self.pending + data).split(b"\n")
         except OSError:
             return []
-        data = self.pending + chunk
-        self.pending = ""
-        new_lines: list[str] = []
-        parts = data.split("\n")
-        if data and not data.endswith("\n"):
-            self.pending = parts.pop()
-        for raw in parts:
-            raw = raw.strip()
-            if not raw:
-                continue
+        lines = []
+        for raw in records:
             try:
-                event = json.loads(raw)
-            except json.JSONDecodeError:
+                event = decode_jsonl_bytes(raw)
+                if event is not None and (line := self.formatter(event)):
+                    lines.append(line)
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                # A malformed event must not abort a trial or hide later records.
                 continue
-            if not isinstance(event, dict):
-                continue
-            line = self.formatter(event)
-            if line:
-                self.lines.append(line)
-                new_lines.append(line)
-        return new_lines
+        return lines
 
 
 @dataclass
 class _SessionState:
     label: str
-    phase: str = "pending"
+    session_dir: Path
+    schedule_tail: _MessagesTail
+    tail: _MessagesTail | None
+    phase: str = "running"
     started: float = field(default_factory=time.monotonic)
-    session_dir: Path | None = None
-    tail: _MessagesTail | None = None
-    schedule_tail: _MessagesTail | None = None
     schedule: ScheduleProgress | None = None
     feed: deque[str] = field(default_factory=lambda: deque(maxlen=_TRAJ_KEEP))
-
-
-@dataclass
-class _RollingStats:
-    rca_f1: list[float] = field(default_factory=list)
-    localization_f1: list[float] = field(default_factory=list)
-    detection_score: list[float] = field(default_factory=list)
-    in_tokens: list[int] = field(default_factory=list)
-    out_tokens: list[int] = field(default_factory=list)
-    tool_calls: list[int] = field(default_factory=list)
-    steps: list[int] = field(default_factory=list)
-    successes: int = 0
-    failures: int = 0
-
-    def observe(self, metrics: dict[str, Any] | None, *, failed: bool) -> None:
-        if failed:
-            self.failures += 1
-        else:
-            self.successes += 1
-        if not metrics:
-            return
-        for key, bucket in (
-            ("rca_f1", self.rca_f1),
-            ("localization_f1", self.localization_f1),
-            ("detection_score", self.detection_score),
-        ):
-            value = metrics.get(key)
-            if isinstance(value, (int, float)) and float(value) >= 0:
-                bucket.append(float(value))
-        for key, bucket_i in (
-            ("in_tokens", self.in_tokens),
-            ("out_tokens", self.out_tokens),
-            ("tool_calls", self.tool_calls),
-            ("steps", self.steps),
-        ):
-            value = metrics.get(key)
-            if isinstance(value, (int, float)) and value >= 0:
-                bucket_i.append(int(value))
-
-    def score_line(self) -> str:
-        return (
-            f"avg rca_f1={_fmt_score(_mean(self.rca_f1))}  "
-            f"loc_f1={_fmt_score(_mean(self.localization_f1))}  "
-            f"det={_fmt_score(_mean(self.detection_score))}  "
-            f"ok={self.successes}  fail={self.failures}"
-        )
-
-    def throughput_line(self, *, completed: int, elapsed_s: float) -> str:
-        parts: list[str] = []
-        if elapsed_s > 0 and completed > 0:
-            parts.append(f"{completed / elapsed_s:.2f} trials/s")
-        if elapsed_s > 0 and self.steps:
-            parts.append(f"{sum(self.steps) / elapsed_s:.2f} req/s")
-        if self.tool_calls:
-            parts.append(f"avg tools={sum(self.tool_calls) / len(self.tool_calls):.1f}")
-        return "  ".join(parts) if parts else "—"
-
-    def token_line(self) -> str:
-        parts: list[str] = []
-        for label, values in (
-            ("in_tok", self.in_tokens),
-            ("out_tok", self.out_tokens),
-        ):
-            stats = _minmax_avg(values)
-            if stats is None:
-                continue
-            lo, avg, hi = stats
-            parts.append(f"{label} min/avg/max={lo}/{avg:.0f}/{hi}")
-        return "  ".join(parts) if parts else "—"
-
-
-def _minmax_avg(values: list[int]) -> tuple[int, float, int] | None:
-    if not values:
-        return None
-    return min(values), sum(values) / len(values), max(values)
-
-
-def _short_score_suffix(metrics: dict[str, Any] | None) -> str:
-    if not metrics:
-        return ""
-    bits: list[str] = []
-    for key, label in (
-        ("rca_f1", "rca"),
-        ("localization_f1", "loc"),
-        ("detection_score", "det"),
-    ):
-        value = metrics.get(key)
-        if isinstance(value, (int, float)) and float(value) >= 0:
-            bits.append(f"{label}={float(value):.3f}")
-    return ("  " + " ".join(bits)) if bits else ""
 
 
 def _fmt_elapsed(seconds: float) -> str:
     seconds = max(0, int(seconds))
     h, rem = divmod(seconds, 3600)
     m, s = divmod(rem, 60)
-    if h:
-        return f"{h}:{m:02d}:{s:02d}"
-    return f"{m}:{s:02d}"
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
 def _line_to_ansi(line: list[Segment], color_system: ColorSystem | None) -> str:
-    parts: list[str] = []
-    for segment in line:
-        if segment.control:
-            continue
-        if segment.style and color_system is not None:
-            parts.append(segment.style.render(segment.text, color_system=color_system))
-        else:
-            parts.append(segment.text)
-    return "".join(parts)
+    return "".join(
+        segment.style.render(segment.text, color_system=color_system)
+        if segment.style and color_system is not None
+        else segment.text
+        for segment in line
+        if not segment.control
+    )
 
 
 class _LineSink(io.TextIOBase):
@@ -545,6 +399,47 @@ class _LineSink(io.TextIOBase):
         return len(text)
 
 
+class _StreamRedirector:
+    """Scoped terminal stream and logging-handler redirector for Live display."""
+
+    def __init__(self, emit: Callable[[str], None]) -> None:
+        self._emit = emit
+        self._saved_streams: tuple[TextIO, TextIO] | None = None
+        self._saved_handlers: list[tuple[logging.StreamHandler, TextIO]] = []
+
+    def enter(self) -> None:
+        if self._saved_streams is not None:
+            return
+        stdout, stderr = self._saved_streams = (sys.stdout, sys.stderr)
+        sink = cast(TextIO, _LineSink(self._emit))
+        sys.stdout = sys.stderr = sink
+        # FileHandler also subclasses StreamHandler. Redirect only handlers
+        # still bound to the terminal, leaving files and custom sinks alone.
+        for logger in (
+            logging.getLogger(),
+            *logging.Logger.manager.loggerDict.values(),
+        ):
+            if not isinstance(logger, logging.Logger):
+                continue
+            for handler in logger.handlers:
+                if not isinstance(handler, logging.StreamHandler):
+                    continue
+                stream = handler.stream
+                if stream is stdout or stream is stderr:
+                    handler.stream = sink
+                    self._saved_handlers.append((handler, stream))
+
+    def exit(self) -> None:
+        if self._saved_streams is not None:
+            sys.stdout, sys.stderr = self._saved_streams
+            self._saved_streams = None
+        for handler, stream in self._saved_handlers:
+            # A handler may have closed while the dashboard was active.
+            with suppress(Exception):
+                handler.stream = stream
+        self._saved_handlers.clear()
+
+
 class BenchmarkProgress:
     """Progress reporter for batch runs.
 
@@ -557,6 +452,7 @@ class BenchmarkProgress:
         total: int,
         *,
         initial_completed: int = 0,
+        primary_metric: str = PRIMARY_METRIC,
         agent_type: str | None = None,
         model: str | None = None,
         case_count: int | None = None,
@@ -573,13 +469,10 @@ class BenchmarkProgress:
         self._n_trials = max(1, int(n_trials))
         self._inspect_url = inspect_url
         self._dashboard_url = dashboard_url
-        self._output_mode: OutputMode = output_mode
-        self._stats = _RollingStats()
+        self._stats = _RollingStats(primary_metric)
         self._started = time.monotonic()
         self._sessions: dict[str, _SessionState] = {}
-        self._running: list[str] = []
         self._recent: deque[str] = deque(maxlen=_RECENT_KEEP)
-        self._traj_feed: deque[str] = deque(maxlen=_TRAJ_KEEP)
         self._progress: Progress | None = None
         self._task_id: TaskID | None = None
         # Pytest captures/closes stdio; Live redirect then breaks Kathara/logging.
@@ -603,12 +496,13 @@ class BenchmarkProgress:
         self._frame_size: tuple[int, int] | None = None
         self._last_full = 0.0
         self._out: TextIO | None = None
-        self._saved_streams: tuple[TextIO, TextIO] | None = None
-        self._saved_handler_streams: list[tuple[Any, Any]] = []
+        self._redirector = _StreamRedirector(self._capture_line)
         self._captured: list[str] = []
 
     def __enter__(self) -> Self:
         quiet_third_party_logging()
+        if not self.total:
+            return self
         if self._use_live:
             self._progress = Progress(
                 SpinnerColumn(),
@@ -622,23 +516,10 @@ class BenchmarkProgress:
                 expand=True,
             )
             self._task_id = self._progress.add_task(
-                "runs",
-                total=self.total,
-                completed=self.completed,
+                "runs", total=self.total, completed=self.completed
             )
-            self._out = sys.stdout
-            _console.set_alt_screen(True)
-            _console.show_cursor(False)
-            self._redirect_streams()
-            quiet_third_party_logging()
-            self._stop.clear()
-            self._painter = threading.Thread(
-                target=self._paint_loop,
-                name="nika-benchmark-progress-paint",
-                daemon=True,
-            )
-            self._painter.start()
-        elif self.total > 0:
+            target, name = self._paint_loop, "paint"
+        else:
             print(
                 f"Progress: {self.completed}/{self.total} complete "
                 f"({self.total - self.completed} remaining)"
@@ -646,15 +527,30 @@ class BenchmarkProgress:
             print(self._stats.score_line())
             if self._inspect_url:
                 print(f"Inspect: {self._inspect_url}")
-            self._painter = threading.Thread(
-                target=self._plain_poll_loop,
-                name="nika-benchmark-progress-poll",
-                daemon=True,
-            )
-            self._painter.start()
+            target, name = self._plain_poll_loop, "poll"
+
+        self._stop.clear()
+        painter = threading.Thread(
+            target=target, name=f"nika-benchmark-progress-{name}", daemon=True
+        )
+        try:
+            if self._use_live:
+                self._out = sys.stdout
+                _console.set_alt_screen(True)
+                _console.show_cursor(False)
+                self._redirect_streams()
+            painter.start()
+            self._painter = painter
+        except BaseException:
+            # A failed __enter__ receives no __exit__ from the caller.
+            self._close(interrupted=True)
+            raise
         return self
 
-    def __exit__(self, *exc: object) -> None:
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self._close(interrupted=isinstance(exc, KeyboardInterrupt))
+
+    def _close(self, *, interrupted: bool) -> None:
         self._stop.set()
         self._wake.set()
         if self._painter is not None:
@@ -663,17 +559,7 @@ class BenchmarkProgress:
         if self._out is None:
             with self._lock:
                 self._poll_trajectories()
-            self._progress = None
-            self._task_id = None
             return
-        interrupted = bool(
-            exc
-            and exc[0] is not None
-            and issubclass(
-                exc[0],
-                KeyboardInterrupt,  # type: ignore[arg-type]
-            )
-        )
         self._restore_streams()
         # A painter stuck on a blocked tty still holds the lock; do not wait
         # on it forever during Ctrl+C.
@@ -682,12 +568,7 @@ class BenchmarkProgress:
             _console.show_cursor(True)
             _console.set_alt_screen(False)
             if not interrupted:
-                with self._lock:
-                    self._poll_trajectories()
-                    if self._progress is not None and self._task_id is not None:
-                        self._progress.update(self._task_id, completed=self.completed)
-                    final = self._render()
-                _console.print(final)
+                _console.print(self._snapshot())
             for line in self._captured:
                 print(line)
         except Exception:  # noqa: BLE001 - teardown must not block Ctrl+C
@@ -700,68 +581,18 @@ class BenchmarkProgress:
             self._task_id = None
 
     def _redirect_streams(self) -> None:
-        """Send stray prints/logs to the job panel instead of the alternate screen."""
-        self._saved_streams = (sys.stdout, sys.stderr)
-        sink = cast(TextIO, _LineSink(self._capture_line))
-        sys.stdout = sink
-        sys.stderr = sink
-        self._retarget_logging_streams(sink)
+        self._redirector.enter()
 
     def _restore_streams(self) -> None:
-        self._restore_logging_streams()
-        if self._saved_streams is not None:
-            sys.stdout, sys.stderr = self._saved_streams
-            self._saved_streams = None
-
-    def _retarget_logging_streams(self, sink: TextIO) -> None:
-        """Point existing StreamHandlers at the capture sink.
-
-        ``logging.basicConfig`` / early imports keep a reference to the real
-        stderr; reassigning ``sys.stderr`` alone does not stop TTY floods.
-        """
-        import logging
-
-        self._saved_handler_streams = []
-        seen: set[int] = set()
-        loggers: list[logging.Logger] = [logging.getLogger()]
-        loggers.extend(
-            logging.getLogger(name) for name in list(logging.Logger.manager.loggerDict)
-        )
-        for logger in loggers:
-            for handler in list(logger.handlers):
-                if not isinstance(handler, logging.StreamHandler):
-                    continue
-                stream = getattr(handler, "stream", None)
-                if stream is None or id(handler) in seen:
-                    continue
-                seen.add(id(handler))
-                self._saved_handler_streams.append((handler, stream))
-                handler.stream = sink
-
-    def _restore_logging_streams(self) -> None:
-        for handler, stream in self._saved_handler_streams:
-            try:
-                handler.stream = stream
-            except Exception:  # noqa: BLE001 - teardown best-effort
-                pass
-        self._saved_handler_streams = []
+        self._redirector.exit()
 
     def _capture_line(self, line: str) -> None:
         with self._lock:
             self._captured.append(line)
         self.log(line)
 
-    def _request_paint(self) -> None:
-        # Only sets an Event: safe from any thread, never touches the tty.
-        self._wake.set()
-
     def _paint_loop(self) -> None:
-        """Paint on events and ticks; redraw on resize once the size settles.
-
-        Terminal size is polled rather than taken from SIGWINCH: a Python
-        signal handler runs on the main thread and can deadlock on locks it
-        interrupts, and a drag-resize delivers hundreds of signals.
-        """
+        """Poll terminal size to coalesce drag events without SIGWINCH lock re-entry."""
         seen = _read_terminal_size() or (80, 24)
         seen_at = time.monotonic() - _RESIZE_SETTLE_S
         pending = True
@@ -788,15 +619,18 @@ class BenchmarkProgress:
             except Exception:  # noqa: BLE001 - next paint does a full redraw
                 self._frame = None
 
-    def _paint(self, size: tuple[int, int]) -> None:
-        if self._progress is None or self._task_id is None or self._out is None:
-            return
-        width, height = size
+    def _snapshot(self) -> RenderableType:
         with self._lock:
-            self._term_size = size
+            assert self._progress is not None and self._task_id is not None
             self._poll_trajectories()
             self._progress.update(self._task_id, completed=self.completed)
-            renderable = self._render()
+            return self._render()
+
+    def _paint(self, size: tuple[int, int]) -> None:
+        if self._out is None:
+            return
+        width, height = self._term_size = size
+        renderable = self._snapshot()
         options = _console.options.update_dimensions(width, height)
         lines = Segment.set_shape(
             _console.render_lines(renderable, options, pad=True), width, height
@@ -828,248 +662,168 @@ class BenchmarkProgress:
         if full:
             self._last_full = now
 
-    def _dashboard_rows(self) -> int:
-        size = self._term_size or _read_terminal_size() or (80, 28)
-        return max(16, size[1] - 1)
-
-    def _session_box_rows(self) -> int:
-        """Fixed row budget per session panel (including borders)."""
-        rows = self._dashboard_rows()
-        n = max(1, len(self._running) or 1)
-        avail = max(_SESSION_MIN_ROWS, rows - _JOB_LAYOUT_ROWS)
-        return max(_SESSION_MIN_ROWS, avail // n)
-
-    def _session_traj_rows(self, box_rows: int) -> int:
-        # borders(2) + phase(1) → remaining lines scroll trajectory
-        return max(3, min(_TRAJ_KEEP, box_rows - 3))
-
-    def start_trials(self, labels: Sequence[str]) -> None:
-        """Mark trials as running. Merges into the active set (sliding window)."""
+    def start_trial(self, trial_id: str, label: str, session_dir: Path) -> None:
+        """Attach each trial's streams once. Display labels need not be unique."""
         with self._lock:
-            now = time.monotonic()
-            for label in labels:
-                if label not in self._running:
-                    self._running.append(label)
-                state = self._sessions.get(label)
-                if state is None:
-                    state = _SessionState(label=label, phase="running", started=now)
-                    self._sessions[label] = state
-                else:
-                    state.phase = state.phase or "running"
-                    state.started = now
-                if not self._use_live:
-                    print(f"→ start  {label}")
-        self._request_paint()
-
-    def attach_session(self, label: str, session_dir: str | Path) -> None:
-        path = Path(session_dir)
-        with self._lock:
-            state = self._sessions.get(label)
-            if state is None:
-                state = _SessionState(label=label, phase="deploy")
-                self._sessions[label] = state
-                if label not in self._running:
-                    self._running.append(label)
-            state.session_dir = path
-            state.tail = _MessagesTail(path=path / MESSAGES_FILENAME)
-            state.schedule_tail = _MessagesTail(
-                path=path / "schedule-events.jsonl", formatter=format_schedule_event
+            self._sessions[trial_id] = _SessionState(
+                label,
+                session_dir,
+                schedule_tail=_MessagesTail(
+                    session_dir / "schedule-events.jsonl",
+                    formatter=format_schedule_event,
+                ),
+                tail=_MessagesTail(session_dir / MESSAGES_FILENAME)
+                if self._use_live
+                else None,
             )
-        self._request_paint()
-
-    def set_phase(self, label: str, phase: str) -> None:
-        with self._lock:
-            state = self._sessions.get(label)
-            if state is None:
-                state = _SessionState(label=label, phase=phase)
-                self._sessions[label] = state
-                if label not in self._running:
-                    self._running.append(label)
-            else:
-                state.phase = phase
             if not self._use_live:
-                print(f"  phase  {phase}  {label}")
-        self._request_paint()
+                print(f"→ start  {label}")
+        self._wake.set()
 
-    def abandon_trial(self, label: str) -> None:
-        """Drop a running trial from the UI without advancing the counter.
-
-        Used when a trial errors but leaves an incomplete slot (retryable).
-        """
+    def set_phase(self, trial_id: str, phase: str) -> None:
         with self._lock:
-            if label in self._running:
-                self._running.remove(label)
-            self._sessions.pop(label, None)
-        self._request_paint()
+            state = self._sessions[trial_id]
+            state.phase = phase
+            if not self._use_live:
+                print(f"  phase  {phase}  {state.label}")
+        self._wake.set()
+
+    def abandon_trial(self, trial_id: str) -> None:
+        """Drop an incomplete trial without advancing the counter."""
+        with self._lock:
+            self._sessions.pop(trial_id, None)
+        self._wake.set()
 
     def set_completed(self, completed: int) -> None:
         """Resync the progress counter from on-disk counted trials (e.g. retries)."""
         with self._lock:
             self.completed = min(self.total, max(0, int(completed)))
-        self._request_paint()
+        self._wake.set()
 
     def finish_trial(
         self,
-        label: str,
+        trial_id: str,
         *,
         metrics: dict[str, Any] | None = None,
         failed: bool = False,
     ) -> None:
         with self._lock:
-            if label in self._running:
-                self._running.remove(label)
-            state = self._sessions.pop(label, None)
-            if state is not None:
-                self._poll_session(state)
-            self._stats.observe(metrics, failed=failed)
+            state = self._sessions.pop(trial_id, None)
+            if state is None:
+                return
+            self._poll_session(state)
+            suffix = self._stats.observe(metrics, failed=failed)
             self.completed = min(self.total, self.completed + 1)
             mark = "✗ fail" if failed else "✓ done"
-            line = (
-                f"{mark}  {self.completed}/{self.total}  {label}"
-                + _short_score_suffix(metrics)
-            )
+            line = f"{mark}  {self.completed}/{self.total}  {state.label}" + suffix
             self._recent.append(line)
             if not self._use_live:
                 print(line)
                 print(f"  {self._stats.score_line()}")
-                elapsed = max(0.0, time.monotonic() - self._started)
-                print(
-                    "  "
-                    + self._stats.throughput_line(
-                        completed=self.completed, elapsed_s=elapsed
-                    )
-                )
+                print(f"  {self._throughput()}")
                 print(f"  {self._stats.token_line()}")
-        self._request_paint()
+        self._wake.set()
 
     def log(self, message: str) -> None:
         with self._lock:
             self._recent.append(message)
             if not self._use_live:
                 print(message)
-        self._request_paint()
+        self._wake.set()
 
     def _poll_trajectories(self) -> None:
-        for label in list(self._running):
-            state = self._sessions.get(label)
-            if state is not None:
-                self._poll_session(state)
+        for state in self._sessions.values():
+            self._poll_session(state)
 
     def _poll_session(self, state: _SessionState) -> None:
-        for tail in (state.schedule_tail, state.tail):
-            if tail is None:
-                continue
-            for line in tail.poll():
-                state.feed.append(line)
-                self._traj_feed.append(line)
-                if not self._use_live and tail is state.schedule_tail:
-                    print(f"  {state.label} | {line}", flush=True)
-        if state.session_dir is not None:
+        events = state.schedule_tail.poll()
+        if not self._use_live:
+            for line in events:
+                print(f"  {state.label} | {line}", flush=True)
+            return
+        state.feed.extend(events)
+        if state.tail is not None:
+            state.feed.extend(state.tail.poll())
+        try:
             state.schedule = read_schedule_progress(state.session_dir)
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            # A concurrently written schedule can still be incomplete.
+            state.schedule = None
 
     def _plain_poll_loop(self) -> None:
         while not self._stop.wait(_TICK_S):
             with self._lock:
                 self._poll_trajectories()
 
-    def _job_panel(self) -> Panel:
-        assert self._progress is not None
-        elapsed = max(0.0, time.monotonic() - self._started)
-        subtitle = Table.grid(expand=True)
-        subtitle.add_column()
-        subtitle.add_column(justify="right", no_wrap=True, overflow="ellipsis")
-        left = "benchmark"
-        if self._agent_type:
-            left = f"agent={self._agent_type}"
-            if self._model:
-                left += f"  model={self._model}"
-        case_count = self._case_count
-        if case_count is None and self._n_trials > 0:
-            case_count = max(1, self.total // self._n_trials) if self.total else 0
-        if case_count is not None:
-            left += f"  {case_count} case(s)×{self._n_trials} trial(s)"
-        if self._inspect_url or self._dashboard_url:
-            right = Text()
-            if self._dashboard_url:
-                right.append(
-                    "📊 dashboard",
-                    style=Style(link=self._dashboard_url, color="cyan", underline=True),
-                )
-            if self._inspect_url:
-                if self._dashboard_url:
-                    right.append("  ")
-                right.append(
-                    "inspect",
-                    style=Style(link=self._inspect_url, color="cyan", underline=True),
-                )
-                right.append(f"  {self._inspect_url}", style="dim")
-        else:
-            right = self._stats.throughput_line(
-                completed=self.completed, elapsed_s=elapsed
-            )
-        subtitle.add_row(left, right)
-
-        stats = Table.grid(expand=True)
-        stats.add_column()
-        stats.add_column(justify="right", no_wrap=True, overflow="ellipsis")
-        stats.add_row(
-            Text(self._stats.score_line()),
-            Text(
-                self._stats.throughput_line(
-                    completed=self.completed, elapsed_s=elapsed
-                ),
-                style="dim",
-            )
-            if self._inspect_url or self._dashboard_url
-            else Text(""),
+    def _throughput(self) -> str:
+        return self._stats.throughput_line(
+            completed=self.completed, elapsed_s=time.monotonic() - self._started
         )
 
+    def _job_panel(self) -> Panel:
+        assert self._progress is not None
+
+        def pair(left: Text, right: Text) -> Table:
+            row = Table.grid(expand=True)
+            row.add_column()
+            row.add_column(justify="right", no_wrap=True, overflow="ellipsis")
+            row.add_row(left, right)
+            return row
+
+        label = f"agent={self._agent_type}" if self._agent_type else "benchmark"
+        if self._agent_type and self._model:
+            label += f"  model={self._model}"
+        cases = self._case_count
+        if cases is None:
+            cases = max(1, self.total // self._n_trials) if self.total else 0
+        label += f"  {cases} case(s)×{self._n_trials} trial(s)"
+        links = Text()
+        for title, url in (
+            ("📊 dashboard", self._dashboard_url),
+            ("inspect", self._inspect_url),
+        ):
+            if url:
+                if links:
+                    links.append("  ")
+                links.append(title, style=Style(link=url, color="cyan", underline=True))
+        if self._inspect_url:
+            links.append(f"  {self._inspect_url}", style="dim")
+        throughput = self._throughput()
         body = Table.grid(expand=True)
         body.add_column()
-        body.add_row(subtitle)
+        body.add_row(pair(Text(label), links or Text(throughput)))
         body.add_row(self._progress)
-        body.add_row(stats)
-        body.add_row(Text(self._stats.token_line(), style="dim"))
-        recent = list(self._recent)[-_RECENT_KEEP:]
-        pad = _RECENT_KEEP - len(recent)
-        for _ in range(max(0, pad)):
-            body.add_row(Text(" "))
-        for line in recent:
-            text = (
-                line if len(line) <= _LOG_TRUNCATE else line[: _LOG_TRUNCATE - 1] + "…"
+        body.add_row(
+            pair(
+                Text(self._stats.score_line()),
+                Text(throughput if links else "", style="dim"),
             )
-            body.add_row(Text(text, style="dim"))
+        )
+        body.add_row(Text(self._stats.token_line(), style="dim"))
+        for _ in range(_RECENT_KEEP - len(self._recent)):
+            body.add_row(Text(" "))
+        for line in self._recent:
+            body.add_row(Text(_truncate(line, _LOG_TRUNCATE), style="dim"))
 
         title = f"{self.completed}/{self.total} runs complete"
         return Panel(
             body,
-            title=f"[bold]{title}[/bold]",
+            title=Text(title, style="bold"),
             title_align="left",
             expand=True,
             border_style="blue",
         )
 
-    def _session_scroll_panel(self, label: str, *, box_rows: int) -> Panel:
-        """Fixed-height session box; trajectory scrolls inside (newest at bottom)."""
-        now = time.monotonic()
-        state = self._sessions.get(label)
-        phase = state.phase if state else "running"
-        started = state.started if state else now
-        traj_rows = self._session_traj_rows(box_rows)
-
-        header = f"phase  {phase} · {_fmt_elapsed(now - started)}"
-        schedule = state.schedule if state else None
-        if schedule:
-            if schedule.agent_actual_start is None and phase == "agent":
-                header = f"phase  schedule: waiting for agent · {_fmt_elapsed(now - started)}"
-            traj_rows = max(0, traj_rows - 1)
-        traj = list(state.feed) if state else []
-        if not traj and self._traj_feed and not self._running:
-            traj = list(self._traj_feed)
-        shown = traj[-traj_rows:]
-        # Pad above so the box height never changes as lines arrive.
-        pad = traj_rows - len(shown)
-        scroll_lines = [""] * max(0, pad) + shown
+    def _session_scroll_panel(self, state: _SessionState, *, box_rows: int) -> Panel:
+        """Keep the newest events at the bottom of the fixed-height session box."""
+        label, phase, schedule = state.label, state.phase, state.schedule
+        if schedule and schedule.agent_actual_start is None and phase == "agent":
+            phase = "schedule: waiting for agent"
+        header = f"phase  {phase} · {_fmt_elapsed(time.monotonic() - state.started)}"
+        # Borders and phase occupy three rows. Reserve a row for the schedule.
+        rows = min(_TRAJ_KEEP, box_rows - 3) - int(schedule is not None)
+        shown = list(state.feed)[-rows:]
+        scroll_lines = [""] * (rows - len(shown)) + shown
 
         body = Table.grid(expand=True)
         body.add_column(no_wrap=True, overflow="ellipsis")
@@ -1088,10 +842,10 @@ class BenchmarkProgress:
                 Text(f"  {line}" if line else " ", style="dim" if not line else "")
             )
 
-        title = label if len(label) <= 64 else label[:63] + "…"
+        title = _truncate(label, 64)
         return Panel(
             body,
-            title=f"[bold]{title}[/bold]",
+            title=Text(title, style="bold"),
             title_align="left",
             expand=True,
             border_style="cyan",
@@ -1099,29 +853,29 @@ class BenchmarkProgress:
         )
 
     def _sessions_layout(self) -> Layout:
+        size = self._term_size or _read_terminal_size() or (80, 28)
+        available = max(16, size[1] - 1) - _JOB_LAYOUT_ROWS
+        box_rows = max(_SESSION_MIN_ROWS, available // max(1, len(self._sessions)))
+        if not self._sessions:
+            idle = Panel(
+                Text("— idle —", style="dim"),
+                title="[bold]Sessions[/bold]",
+                title_align="left",
+                border_style="cyan",
+                height=box_rows,
+            )
+            return Layout(idle, name="sessions")
         region = Layout(name="sessions")
-        box_rows = self._session_box_rows()
-        if not self._running:
-            region.update(
-                Panel(
-                    Text("— idle —", style="dim"),
-                    title="[bold]Sessions[/bold]",
-                    title_align="left",
-                    border_style="cyan",
-                    height=box_rows,
+        region.split_column(
+            *(
+                Layout(
+                    self._session_scroll_panel(state, box_rows=box_rows),
+                    name=f"session-{index}",
+                    size=box_rows,
                 )
+                for index, state in enumerate(self._sessions.values())
             )
-            return region
-
-        children = [
-            Layout(
-                self._session_scroll_panel(label, box_rows=box_rows),
-                name=f"session-{index}",
-                size=box_rows,
-            )
-            for index, label in enumerate(self._running)
-        ]
-        region.split_column(*children)
+        )
         return region
 
     def _render(self) -> RenderableType:
@@ -1134,13 +888,13 @@ class BenchmarkProgress:
         return root
 
 
-def read_trial_metrics(session_dir: Any) -> dict[str, Any] | None:
+def read_trial_metrics(session_dir: str | Path) -> dict[str, Any] | None:
     """Best-effort load of ``eval_metrics.json`` from a trial directory."""
     path = Path(session_dir) / "eval_metrics.json"
-    if not path.is_file():
-        return None
     try:
+        if not path.is_file():
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None

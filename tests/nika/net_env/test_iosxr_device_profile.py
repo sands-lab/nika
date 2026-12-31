@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import pytest
 
-from nika.net_env.net_env_pool import get_net_env_instance, scenario_device_profiles
+from nika.net_env.net_env_pool import (
+    get_net_env_instance,
+    resolve_start_options,
+    scenario_device_profiles,
+)
 from nika.net_env.utils.iosxr.frr import translate_frr_router
-from nika.workflows.env.start import _resolve_isp_kwargs
 
 pytestmark = pytest.mark.unit
 
 
 def _profile_kwargs(scenario: str, profile: str | None) -> dict:
-    return _resolve_isp_kwargs(
+    return resolve_start_options(
         scenario,
         topo=None,
         igp=None,
@@ -255,7 +258,7 @@ def test_routing_experiments_reject_uncovered_mixed_vendor_projections(
 
 
 def test_iosxr_fault_ops_read_router_output() -> None:
-    from nika.net_env.utils.iosxr.fault_ops import IosxrFaultOps
+    from nika.platforms.iosxr.fault_ops import IosxrFaultOps
 
     outputs = {
         "show bgp summary": (

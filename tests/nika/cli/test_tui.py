@@ -76,15 +76,18 @@ def test_probe_reports_missing_credentials_and_unreachable(monkeypatch) -> None:
         raise httpx.ConnectError("refused", request=request)
 
     _serve(monkeypatch, handler)
+    monkeypatch.setenv("NIKA_CUSTOM_BASE_URL", "http://stale.invalid/v1")
+    assert probe_endpoint("custom", "m").status == "no_credentials"
     result = probe_endpoint("custom", "m", base_url="http://down.local/v1", sources={})
     assert result.status == "unreachable"
     assert not result.ok
 
 
 def test_form_renders_cli_argv() -> None:
-    from nika.cli.main import app
-    from typer.main import get_command
     import click
+    from typer.main import get_command
+
+    from nika.cli.main import app
 
     root = get_command(app)
     ctx = click.Context(root, info_name="nika")
@@ -93,7 +96,7 @@ def test_form_renders_cli_argv() -> None:
         ["agent", "run"],
         agent_run,
         {
-            "problem": "dc_clos_s_link_down",
+            "failure": "dc_clos_s_link_down",
             "sets": ["host_name=leaf1", "intf_name=eth1"],
             "sandbox_keep_container": True,
             "sandbox_offline_sdk_wheels": False,

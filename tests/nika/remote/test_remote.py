@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
+import socket
+import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -23,7 +28,7 @@ from nika.remote.protocol import (
     EnvStartResponse,
     FailureInjectRequest,
 )
-from nika.run_config.loader import reset_run_config, set_run_config
+from nika.run_config.loader import set_run_config
 from nika.run_config.schema import RunConfig
 
 pytestmark = pytest.mark.unit
@@ -56,17 +61,25 @@ def test_rebind_recovers_protocols_and_preserves_injected_snapshots(
         }
     )
     env = MagicMock()
-    env.post_restore.return_value = True
+
+    def restore_protocols():
+        # A concurrent deployment cannot acquire either ID during recovery.
+        for sid in ("image", "trial"):
+            with pytest.raises(BlockingIOError):
+                store.create_session({"session_id": sid, "agent_session_id": "other"})
+        return True
+
+    env.post_restore.side_effect = restore_protocols
     binding = (object(), object()) if bound else None
     with (
         patch.object(handlers, "SessionStore", return_value=store),
         patch.object(handlers, "Session"),
-        patch.object(handlers, "bound_injected_problem", return_value=binding),
-        patch.object(handlers, "bind_injected_problem"),
-        patch.object(handlers, "clear_injected_problem"),
+        patch.object(handlers, "bound_injected_failure", return_value=binding),
+        patch.object(handlers, "bind_injected_failure"),
+        patch.object(handlers, "clear_injected_failure"),
         patch.object(handlers, "bind_session_dir"),
         patch.object(handlers, "log_event"),
-        patch("nika.workflows.session.close.session_net_env", return_value=env),
+        patch("nika.execution.session_close.session_net_env", return_value=env),
     ):
         request = SessionRebindRequest(session_id="trial", restore_runtime=restore)
         result = handlers.handle_session_rebind("image", request)
@@ -91,7 +104,7 @@ def test_recovered_protocols_require_complete_verification(restored):
         patch.object(handlers, "SessionStore") as store,
         patch.object(handlers, "bind_session_dir"),
         patch.object(handlers, "log_event"),
-        patch("nika.workflows.session.close.session_net_env", return_value=env),
+        patch("nika.execution.session_close.session_net_env", return_value=env),
         patch("nika.net_env.verify.verify_lab_with_retry", return_value={}) as verify,
     ):
         store.return_value.get_session.return_value = {
@@ -146,10 +159,12 @@ def test_restored_mesh_requires_readable_healthy_history(
         patch.object(handlers, "bind_session_dir"),
         patch.object(handlers, "log_event"),
         patch.object(handlers.time, "time", return_value=10),
-        patch("nika.workflows.session.close.session_net_env"),
+        patch("nika.execution.session_close.session_net_env"),
         patch("nika.net_env.verify.verify_lab_with_retry", return_value={}),
         patch("nika.telemetry.telemetry_ready_timeout", return_value=0),
-        patch("nika.telemetry.telemetry_running", return_value=exporters_ready),
+        patch(
+            "nika.telemetry.lifecycle.telemetry_running", return_value=exporters_ready
+        ),
         patch(
             "nika.service.pingmesh.baseline.capture_latency_baseline", return_value={}
         ),
@@ -198,11 +213,8 @@ def test_restored_mesh_requires_readable_healthy_history(
 
 
 @pytest.fixture(autouse=True)
-def _clear_run_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    reset_run_config()
+def _clear_remote_server_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ENV_REMOTE_SERVER, raising=False)
-    yield
-    reset_run_config()
 
 
 def _enable_remote(url: str = "http://lab.example:8700") -> None:
@@ -253,7 +265,9 @@ def test_pack_unpack_session_dir(tmp_path: Path) -> None:
 def test_unpack_keeps_local_log_lines(tmp_path: Path) -> None:
     src = tmp_path / "src"
     src.mkdir()
-    (src / "nika.jsonl").write_text('{"e":"env_start"}\n{"e":"inject"}\n')
+    (src / "nika.jsonl").write_text(
+        '{"e":"env_start"}\n{"e":"inject","msg":"one\u2028two"}\n'
+    )
     (src / "run.json").write_text('{"v":2}')
     dest = tmp_path / "dest"
     dest.mkdir()
@@ -263,10 +277,10 @@ def test_unpack_keeps_local_log_lines(tmp_path: Path) -> None:
 
     unpack_session_dir(pack_session_dir(src), dest)
 
-    assert (dest / "nika.jsonl").read_text().splitlines() == [
+    assert (dest / "nika.jsonl").read_text().rstrip("\n").split("\n") == [
         '{"e":"env_start"}',
         '{"e":"agent_start"}',
-        '{"e":"inject"}',
+        '{"e":"inject","msg":"one\u2028two"}',
     ]
     assert (dest / "run.json").read_text() == '{"v":2}'
 
@@ -335,7 +349,7 @@ def test_remote_inject_checks_benchmark_root_causes() -> None:
         patch("nika.remote.config.is_remote_enabled", return_value=True),
         patch("nika.remote.workflows.remote_inject_failure") as remote,
     ):
-        from nika.workflows.failure.inject import inject_failure
+        from nika.execution.fault_inject import inject_failure
 
         inject_failure(["x"], session_id="s1", expected_root_causes=expected)
     assert remote.call_args.kwargs["expected_root_causes"] == expected
@@ -348,7 +362,7 @@ def test_remote_inject_checks_benchmark_root_causes() -> None:
     ):
         handle_failure_inject(
             FailureInjectRequest(
-                session_id="s1", problem_names=["x"], expected_root_causes=expected
+                session_id="s1", failure_names=["x"], expected_root_causes=expected
             )
         )
     assert inject.call_args.kwargs["expected_root_causes"] == expected
@@ -373,7 +387,7 @@ def test_remote_failure_inject_accepts_multi_fault_overrides() -> None:
             FailureInjectRequest.model_validate(
                 {
                     "session_id": "s1",
-                    "problem_names": list(overrides),
+                    "failure_names": list(overrides),
                     "param_overrides": overrides,
                 }
             )
@@ -444,31 +458,90 @@ def test_remote_app_health_and_token() -> None:
     assert resp.json()["session_id"] == "sess-1"
 
 
-def test_authenticated_snapshot_routes_use_build_baseline_after_rebind():
+def test_authenticated_snapshot_routes_use_build_baseline_after_rebind(tmp_path):
+    from nika.failures.addressing_neighbor_naming.service_failure import (
+        DNSServiceDownParams,
+    )
     from nika.remote import handlers
+    from nika.remote.protocol import SessionRebindRequest
+    from nika.utils.session_store import SessionStore
 
-    task = {"scenario": "campus_lan", "problem": "dns_service_down"}
+    task = {
+        "scenario": "dc_clos",
+        "failure": "dns_service_down",
+        "inject": {"host_name": "web_1"},
+    }
+    params = DNSServiceDownParams(host_name="web_1")
+    state = handlers.RemoteHandlerState()
+    store = SessionStore(tmp_path / "sessions", tmp_path / "sessions.db")
+    build = tmp_path / "build"
+    build.mkdir()
+    store.create_session(
+        dict(session_id="build", session_dir=str(build), agent_session_id="original")
+    )
     with (
         TestClient(create_remote_app(token=LAB_TOKEN), headers=AUTH) as client,
-        patch.object(handlers, "SessionStore") as store,
+        patch.object(handlers, "get_handler_state", return_value=state),
+        patch.object(handlers, "SessionStore", return_value=store),
+        patch.object(handlers, "Session") as session,
+        patch.object(handlers, "prepare_failure") as prepare,
+        patch.object(handlers, "bind_session_dir"),
+        patch.object(handlers, "log_event"),
+        patch.object(handlers, "bound_injected_failure", return_value=None) as bound,
+        patch.object(handlers, "bind_injected_failure"),
+        patch.object(handlers, "clear_injected_failure"),
         patch(
-            "nika.validation.symptom.snapshot.capture_task_baseline",
-            return_value={"ok": True},
-        ) as capture,
+            "nika.validation.symptom.custom.evaluate_custom_baseline",
+            return_value=(True, {}),
+        ),
         patch(
-            "nika.validation.symptom.snapshot.evaluate_on_snapshot",
-            return_value={"ok": False},
+            "nika.validation.symptom.evaluate.evaluate_symptom", return_value=(True, {})
         ) as check,
     ):
-        store.return_value.get_session.return_value = {"status": "running"}
-        result = client.post("/v1/sessions/build/symptom/baseline", json={"task": task})
-        assert result.json() == {"ok": True}
-        capture.assert_called_once_with("build", task)
-        result = client.post(
-            "/v1/sessions/trial/symptom", json={"baseline_session": "build"}
-        )
-        assert result.json() == {"ok": False}
-        check.assert_called_once_with("trial", "build")
+        healthy = session.return_value.load_running_session.return_value
+        healthy.resolve_agent_session_id.return_value = "original"
+        prepare.return_value.params = params
+        url = "/v1/sessions/build/symptom/baseline"
+        invalid = client.post(url, json={"task": {**task, "inject": {}}})
+        assert invalid.status_code == 400 and "host_name" in invalid.text
+        result = client.post(url, json={"task": task})
+        assert result.status_code == 200, result.text
+        assert result.json()["ok"] is True
+        prepare.assert_called_once_with(healthy, ["dns_service_down"], task["inject"])
+        injected = MagicMock(root_cause_name="dns_service_down")
+        injected.recheck_artifact.return_value = {"present": True}
+        bound.return_value = (injected, params)
+        request = SessionRebindRequest(session_id="trial")
+        store.create_session({"session_id": "trial", "agent_session_id": "existing"})
+        with pytest.raises(ValueError, match="already exists"):
+            handlers.handle_session_rebind("build", request)
+        assert build.is_dir() and "build" in state.baselines
+        assert store.get_session("trial")["agent_session_id"] == "existing"
+        store.delete_session("trial")
+        handlers.handle_session_rebind("build", request)
+        assert "build" not in state.baselines
+
+        def symptom(baseline_session="build"):
+            response = client.post(
+                "/v1/sessions/trial/symptom",
+                json={"baseline_session": baseline_session},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()["ok"]
+
+        assert symptom() is True
+        assert symptom("other") is False
+        for mismatch in (
+            (MagicMock(root_cause_name="link_down"), params),
+            (injected, DNSServiceDownParams(host_name="other")),
+        ):
+            bound.return_value = mismatch
+            assert symptom() is False
+        bound.return_value = (injected, params)
+        store.create_session(dict(session_id="trial", agent_session_id="replacement"))
+        assert symptom() is False
+        check.assert_called_once()
+        injected.recheck_artifact.assert_called_once_with(params)
 
 
 def test_remote_fault_artifact_endpoint() -> None:
@@ -532,16 +605,34 @@ def test_remote_client_rewrites_gateway_host(
     assert attach.session_token == "session-secret"
 
 
-def test_remote_gateway_token_reaches_mcp_headers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from nika.agents.mcp_config import session_http_headers
+def test_remote_gateway_token_reaches_mcp_headers(monkeypatch) -> None:
+    from nika.agents.mcp_config import engine_gateway, session_http_headers
+    from nika.benchmark_engine import use_engine
+    from nika.benchmark_engine.protocol import AgentEndpoints, GatewayRequest
 
-    # The remote server's gateway holds the session; its attach response
-    # token is exported for local MCP clients.
-    monkeypatch.setenv("NIKA_MCP_GATEWAY_SESSION_TOKEN", "remote-token")
-    headers = session_http_headers("remote-sess")
-    assert headers["X-Session-Token"] == "remote-token"
+    engine = MagicMock()
+    engine.agent_endpoints.return_value = AgentEndpoints(
+        gateway_url="http://lab:9100",
+        agent_url="http://lab:9100",
+        session_token="remote-token",
+        phase_token="host-only",
+        servers=["task_mcp_server"],
+    )
+    monkeypatch.setattr(
+        "nika.utils.session_store.SessionStore.get_session",
+        lambda self, sid: {"session_id": sid, "agent_session_id": "opaque"},
+    )
+    # A lab-host engine supplies its own opaque ID. No local record is required.
+    with (
+        use_engine(engine),
+        engine_gateway(
+            "remote-sess", "/trial", GatewayRequest(), agent_session_id="from-host"
+        ),
+    ):
+        headers = session_http_headers("remote-sess")
+        assert headers["X-Session-Token"] == "remote-token"
+        assert headers["X-Session-Id"] == "from-host"
+    assert session_http_headers("remote-sess")["X-Session-Token"] == ""
 
 
 def test_start_net_env_remote_branch() -> None:
@@ -549,7 +640,7 @@ def test_start_net_env_remote_branch() -> None:
     with patch(
         "nika.remote.workflows.remote_start_net_env", return_value="remote-sess"
     ) as mocked:
-        from nika.workflows.env.start import start_net_env
+        from nika.execution.env_start import start_net_env
 
         sid = start_net_env("simple_bgp", None, static_validation=True)
     assert sid == "remote-sess"
@@ -606,11 +697,16 @@ def test_log_follower_appends_each_remote_line_once(
             )
 
     # The local mirror already holds a pulled line and a local agent event.
-    (tmp_path / "nika.jsonl").write_text('{"e":"env_start"}\n{"e":"agent_start"}\n')
+    log = tmp_path / "nika.jsonl"
+    log.write_text('{"e":"env_start"}\n{"e":"agent_start"}')
     follower = workflows.RemoteLogFollower(Client(), "s1", tmp_path)
+    with patch.object(Path, "open", side_effect=OSError), pytest.raises(OSError):
+        follower.poll()
     follower.poll()
     follower.poll()
-    remote["messages.jsonl"] += '{"event":"diagnosis_frozen","origin":"remote"}\n'
+    remote["messages.jsonl"] += (
+        '{"event":"diagnosis_frozen","origin":"remote","report":"one\u2028two"}\n'
+    )
     follower.poll()
 
     assert (tmp_path / "nika.jsonl").read_text().splitlines() == [
@@ -618,14 +714,14 @@ def test_log_follower_appends_each_remote_line_once(
         '{"e":"agent_start"}',
         '{"e":"inject"}',
     ]
-    assert "diagnosis_frozen" in (tmp_path / "messages.jsonl").read_text()
+    assert (tmp_path / "messages.jsonl").read_text() == remote["messages.jsonl"]
     assert follower.clock_offset_sec is not None
 
 
 def test_attach_preserves_controller_policy_and_budget():
-    from nika.remote.protocol import McpAttachRequest
-    from nika.remote import handlers
     from nika.benchmark_engine.protocol import AgentAccess
+    from nika.remote import handlers
+    from nika.remote.protocol import McpAttachRequest
 
     policy = AgentAccess.model_validate(
         {
@@ -658,6 +754,497 @@ def test_attach_preserves_controller_policy_and_budget():
         McpAttachRequest(tool_call_limits={"diagnosis": -1})
 
 
+@pytest.mark.parametrize("replace_during", ["close", "final_pull"])
+def test_remote_mirror_never_replaces_another_session(
+    monkeypatch, tmp_path, replace_during
+):
+    from nika.remote import workflows
+    from nika.utils.session_store import SessionStore
+
+    client = MagicMock()
+    client.config.disposable_lab = False
+    monkeypatch.setattr(workflows, "RemoteClient", lambda: client)
+    (tmp_path / "lab").mkdir()
+    client.session_artifacts.return_value = pack_session_dir(tmp_path / "lab")
+    store = SessionStore()
+    original = {
+        "session_id": "lab",
+        "agent_session_id": "old",
+        "session_dir": "/remote",
+    }
+
+    def mirror(payload):
+        return workflows._mirror_session_locally(
+            payload, client=client, result_dir=None, session_dir=str(tmp_path / "lab")
+        )
+
+    mirror(original)
+    client.get_session.return_value = original
+    with pytest.raises(FileExistsError):
+        mirror({**original, "agent_session_id": "other"})
+    client.close_session.assert_not_called()
+    assert store.get_session("lab")["agent_session_id"] == "old"
+
+    replacement = tmp_path / ("lab" if replace_during == "final_pull" else "new")
+    replacement.mkdir(exist_ok=True)
+
+    def reuse(*args, **kwargs):
+        store.delete_session("lab")
+        (replacement / "run.json").write_text('{"agent_session_id":"new"}')
+        store.create_session(
+            {
+                "session_id": "lab",
+                "session_dir": str(replacement),
+                "agent_session_id": "new",
+            }
+        )
+
+    if replace_during == "close":
+        client.close_session.side_effect = reuse
+    else:
+
+        def fetch(sid, *, agent_session_id):
+            assert agent_session_id == "old"
+            if client.close_session.called:
+                reuse()
+            return pack_session_dir(tmp_path / "lab")
+
+        client.session_artifacts.side_effect = fetch
+    workflows.remote_close_session("lab")
+    current = store.get_session("lab")
+    assert current["agent_session_id"] == "new"
+    assert current["session_dir"] == str(replacement) and not current.get("remote")
+    assert (replacement / "run.json").read_text() == '{"agent_session_id":"new"}'
+    client.close_session.side_effect = None
+    mirror({**original, "session_id": "second"})
+    workflows.remote_close_session(stop_all=True)
+    assert store.is_running("lab") and not store.is_running("second")
+
+
+def test_expired_engine_holds_staging_reservation_until_shutdown_settles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Delayed shutdown of expired engine A blocks competing starts on the same root until settled, while unrelated roots run in parallel."""
+    import hashlib
+    import json
+    import threading
+    import time
+    from contextlib import ExitStack
+
+    from nika.benchmark_engine.container import EngineContainer
+    from nika.benchmark_engine.protocol import TrialHandle, TrialStatus
+    from nika.remote import engines as engines_mod
+    from nika.remote.engines import (
+        EngineConflictError,
+        EngineHost,
+        HostedEngine,
+    )
+    from nika.remote.protocol import EngineStartRequest
+
+    host = EngineHost(staging_root=tmp_path / "lab")
+    results_a = tmp_path / "agent" / "results_a"
+    results_other = tmp_path / "agent" / "results_other"
+    staging_a = (
+        host.staging_root() / hashlib.sha256(str(results_a).encode()).hexdigest()[:16]
+    )
+    staging_other = (
+        host.staging_root()
+        / hashlib.sha256(str(results_other).encode()).hexdigest()[:16]
+    )
+
+    def _make_hosted(
+        engine_id: str, results: Path, staging: Path, *, stack: ExitStack | None = None
+    ) -> HostedEngine:
+        hosted = HostedEngine(
+            engine_id=engine_id,
+            container=EngineContainer(
+                name=f"eng-{engine_id}",
+                container_id=f"cid-{engine_id}",
+                image="img",
+                image_id="sha256:x",
+                base_url="http://127.0.0.1:9",
+                token="tok",
+            ),
+            results_root=results,
+            staging=staging,
+            stack=stack or ExitStack(),
+            deadline=time.monotonic() + host.lease_sec,
+        )
+        host._engines[engine_id] = hosted
+        return hosted
+
+    shutdown_started = threading.Event()
+    allow_shutdown = threading.Event()
+
+    def _wait_in_stack() -> None:
+        shutdown_started.set()
+        assert allow_shutdown.wait(timeout=5.0)
+
+    stack_a = ExitStack()
+    stack_a.callback(_wait_in_stack)
+    engine_a = _make_hosted("eng-a", results_a, staging_a, stack=stack_a)
+    engine_b = _make_hosted("eng-b", results_a, staging_a)
+    engine_c = _make_hosted("eng-c", results_other, staging_other)
+
+    trial_a = str(results_a / "trials" / "t1")
+    trial_c = str(results_other / "trials" / "t1")
+    body_a = json.dumps(
+        {"request": {"session_id": "s-a", "trial_dir": trial_a}}
+    ).encode()
+    body_b = json.dumps(
+        {"request": {"session_id": "s-b", "trial_dir": trial_a}}
+    ).encode()
+    body_c = json.dumps(
+        {"request": {"session_id": "s-c", "trial_dir": trial_c}}
+    ).encode()
+
+    assert host._track(engine_a, body_a) is None
+    staged_file = staging_a / "trials" / "t1" / "evidence.json"
+    staged_file.parent.mkdir(parents=True, exist_ok=True)
+    staged_file.write_text('{"from": "a"}', encoding="utf-8")
+
+    # Resolve each abort against the engine's own registered trial.
+    def current_client(hosted):
+        def status(op, args):
+            sid = args["session_id"]
+            return TrialStatus(
+                session_id=sid,
+                state="deployed",
+                handle=TrialHandle(session_id=sid, trial_dir=hosted.trials[sid]),
+            )
+
+        client = MagicMock()
+        client._status.side_effect = status
+        return client
+
+    monkeypatch.setattr(engines_mod.HostedEngine, "client", current_client)
+
+    # Expire only engine A; keep B and C alive.
+    engine_a.deadline = time.monotonic() - 1.0
+    assert host.sweep(now=time.monotonic()) == ["eng-a"]
+    assert shutdown_started.wait(timeout=5.0)
+
+    # While A is still draining, B cannot take the same trial folder and A's files stay intact.
+    conflict = host._track(engine_b, body_b)
+    assert conflict is not None and "draining" in conflict
+    assert staged_file.exists()
+
+    # Starting a brand-new engine on the same results root is also rejected while draining.
+    with pytest.raises(EngineConflictError, match="draining"):
+        host.start(
+            EngineStartRequest(
+                release="0.2.0",
+                engine={"image": "img"},
+                results_root=str(results_a),
+            )
+        )
+
+    # An unrelated results root runs in parallel without conflict.
+    assert host._track(engine_c, body_c) is None
+    assert engine_c.trials == {"s-c": trial_c}
+
+    # Once A settles, B can start on that trial folder and clears the old files.
+    allow_shutdown.set()
+    deadline = time.monotonic() + 5.0
+    while "eng-a" in host._draining and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "eng-a" not in host._draining
+    assert host._track(engine_b, body_b) is None
+    assert not staged_file.exists()
+    assert engine_b.trials == {"s-b": trial_a}
+
+    # Normal settle snapshots final artifacts before releasing the path so a
+    # delayed pull still reads engine B's files even if another engine overwrites live staging.
+    (staging_a / "trials" / "t1").mkdir(parents=True, exist_ok=True)
+    (staging_a / "trials" / "t1" / "final.json").write_text('{"owner": "b"}')
+    host._settle(
+        engine_b,
+        json.dumps({"result": {"session_id": "s-b", "state": "stopped"}}).encode(),
+    )
+    engine_d = _make_hosted("eng-d", results_a, staging_a)
+    body_d = json.dumps(
+        {"request": {"session_id": "s-d", "trial_dir": trial_a}}
+    ).encode()
+    assert host._track(engine_d, body_d) is None
+    (staging_a / "trials" / "t1").mkdir(parents=True, exist_ok=True)
+    (staging_a / "trials" / "t1" / "final.json").write_text('{"owner": "d"}')
+
+    # Engine B's delayed final pull still sees B's snapshotted final artifact.
+    assert (engine_b.local_path(trial_a) / "final.json").read_text() == '{"owner": "b"}'
+    assert (engine_d.local_path(trial_a) / "final.json").read_text() == '{"owner": "d"}'
+
+    # Clean up snapshots when engines stop.
+    host.stop_all()
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_remote_start_rolls_back_remote_session_on_local_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rollback_fails: bool
+) -> None:
+    """Any post-acquisition failure in remote_start_net_env rolls back the remote session; failed rollback attaches the secondary error and preserves recovery state."""
+    from nika.remote import workflows
+    from nika.utils.session_store import SessionStore
+
+    client = MagicMock()
+    client.config.disposable_lab = False
+    client.env_start.return_value = EnvStartResponse(
+        session_id="sess-rb",
+        session={
+            "session_id": "sess-rb",
+            "agent_session_id": "agent-rb",
+            "session_dir": "/remote/sess-rb",
+            "scenario_name": "simple_bgp",
+        },
+    )
+    client.session_artifacts.side_effect = RuntimeError("artifact sync failed")
+    if rollback_fails:
+        client.close_session.side_effect = RuntimeError("daemon unreachable")
+
+    monkeypatch.setattr(workflows, "RemoteClient", lambda: client)
+    store = SessionStore()
+    local_dir = tmp_path / "sess-rb"
+
+    with pytest.raises(RuntimeError, match="artifact sync failed") as exc_info:
+        workflows.remote_start_net_env(
+            "simple_bgp",
+            None,
+            session_id="sess-rb",
+            session_dir=str(local_dir),
+        )
+
+    client.close_session.assert_called_once_with("sess-rb", undeploy=True)
+    if rollback_fails:
+        notes = "\n".join(getattr(exc_info.value, "__notes__", ()))
+        assert "daemon unreachable" in notes
+        assert "/remote/sess-rb" in notes
+        assert "Preserved local mirror" in notes
+        assert store.is_running("sess-rb")
+        store.delete_session("sess-rb", status="error")
+    else:
+        assert not store.is_running("sess-rb")
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_lost_start_reply_closes_the_remote_lab(tmp_path, monkeypatch, finished):
+    """The lab host deploys, but its answer never reaches the caller."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from nika.remote import handlers
+    from nika.remote.client import RemoteError
+    from nika.remote.config import RemoteConfig, remote_override
+    from nika.remote.workflows import remote_start_net_env
+
+    running, closing = {}, threading.Event()
+
+    def deploy(*args, session_id, agent_session_id, **kwargs):
+        if not finished:
+            assert closing.wait(10)
+        running[session_id] = agent_session_id
+        return session_id
+
+    def close(*, session_id, expected_agent_session_id=None, **kwargs):
+        running.pop(session_id)
+
+    monkeypatch.setattr(handlers, "start_net_env", deploy)
+    monkeypatch.setattr(handlers, "close_session", close)
+    monkeypatch.setattr(
+        handlers,
+        "load_session_meta_for_close",
+        lambda sid, store: {"agent_session_id": running[sid]},
+    )
+    monkeypatch.setattr(handlers, "session_public_dict", lambda sid: {})
+    deployment = []
+
+    class LabHost(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/v1/env/start":
+                thread = threading.Thread(target=self.start, args=(body,))
+                deployment.append(thread)
+                thread.start()
+                if finished:
+                    thread.join()
+                else:
+                    while not handlers.get_handler_state().deployments:
+                        time.sleep(0.01)
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            handlers.handle_close_session(
+                self.path.split("/")[3],
+                expected_agent_session_id=body["agent_session_id"],
+            )
+            closing.set()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def start(self, body):
+            with contextlib.suppress(RuntimeError):
+                handle_env_start(EnvStartRequest.model_validate(body))
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), LabHost) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        config = RemoteConfig(
+            enabled=True,
+            url=f"http://127.0.0.1:{server.server_port}",
+            artifact_root="",
+            token="t",
+        )
+        with remote_override(config), pytest.raises(RemoteError, match="Cannot reach"):
+            remote_start_net_env("simple_bgp", None, result_dir=str(tmp_path))
+        deployment[0].join(10)
+        server.shutdown()
+    assert not running and not handlers.get_handler_state().deployments
+
+
+def test_remote_start_error_reply_needs_no_close(monkeypatch):
+    from nika.remote import workflows
+    from nika.remote.client import RemoteError
+
+    client = MagicMock()
+    client.env_start.side_effect = RemoteError("deploy failed", status=500)
+    monkeypatch.setattr(workflows, "RemoteClient", lambda: client)
+    with pytest.raises(RemoteError, match="deploy failed"):
+        workflows.remote_start_net_env("simple_bgp", None)
+    client.close_session.assert_not_called()
+
+
+@pytest.mark.parametrize("caller", ["daemon", "engine"])
+def test_remote_connections_probe_a_silent_lab_host(caller, monkeypatch):
+    """Long requests notice a lab host that vanished, and a timeout says so."""
+    from nika.benchmark_engine.lab_host import LabHostEngineClient
+    from nika.engine_protocol import EngineError
+    from nika.remote import client as remote_client
+    from nika.remote.config import RemoteConfig
+
+    keepalive = []
+    connect = remote_client._KeepAlive.connect
+
+    def observed(self):
+        connect(self)
+        keepalive.append(self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE))
+
+    monkeypatch.setattr(remote_client._KeepAlive, "connect", observed)
+    with socket.create_server(("127.0.0.1", 0)) as server:  # accepts, never answers
+        remote = remote_client.RemoteClient(
+            RemoteConfig(
+                enabled=True,
+                url=f"http://127.0.0.1:{server.getsockname()[1]}",
+                artifact_root="",
+                token="t",
+            )
+        )
+        if caller == "daemon":
+            with pytest.raises(remote_client.RemoteTimeoutError):
+                remote._request("GET", "/health", timeout=0.2)
+        else:
+            engine = LabHostEngineClient(remote, "e1", token="t")
+            with pytest.raises(EngineError, match="unreachable"):
+                engine._call("schedule_operation", {}, timeout=0.2)
+    assert keepalive and all(keepalive)
+
+
+def test_remote_start_rolls_back_before_local_registration_on_mkdir_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local directory error before mirror registration still closes the acquired remote lab."""
+    from nika.remote import workflows
+    from nika.utils.session_store import SessionStore
+
+    client = MagicMock()
+    client.config.disposable_lab = False
+    client.env_start.return_value = EnvStartResponse(
+        session_id="sess-mkdir",
+        session={
+            "session_id": "sess-mkdir",
+            "agent_session_id": "agent-mkdir",
+            "session_dir": "/remote/sess-mkdir",
+        },
+    )
+    monkeypatch.setattr(workflows, "RemoteClient", lambda: client)
+    blocking_file = tmp_path / "not-a-dir"
+    blocking_file.write_text("occupied", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        workflows.remote_start_net_env(
+            "simple_bgp",
+            None,
+            session_id="sess-mkdir",
+            session_dir=str(blocking_file),
+        )
+
+    client.close_session.assert_called_once_with("sess-mkdir", undeploy=True)
+    assert not SessionStore().is_running("sess-mkdir")
+
+
+@pytest.mark.parametrize("switch_at", [1, 3])
+def test_replaced_after_close_check_skips_both_pulls(tmp_path, monkeypatch, switch_at):
+    from unittest.mock import Mock, patch
+
+    from nika.remote import workflows
+    from nika.utils.session_store import SessionStore
+
+    monkeypatch.setenv("NIKA_STATE_DIR", str(tmp_path / "state"))
+    store = SessionStore()
+    directory = tmp_path / "slot"
+    directory.mkdir()
+    a = dict(
+        remote=True,
+        session_id="mirror",
+        agent_session_id="a",
+        session_dir=str(directory),
+        status="running",
+    )
+    store.create_session(a)
+    original = workflows._still_owned
+    count = 0
+
+    def switch(*args):
+        nonlocal count
+        count += 1
+        result = original(*args)
+        if count == switch_at:
+            store.create_session(dict(a, remote=False, agent_session_id="b"))
+        return result
+
+    client = Mock()
+    client.config.disposable_lab = False
+    client.session_artifacts.return_value = pack_session_dir(directory)
+    with (
+        patch.object(workflows, "RemoteClient", return_value=client),
+        patch.object(workflows, "_still_owned", switch),
+        patch.object(workflows, "publish_files") as publish,
+    ):
+        workflows.remote_close_session("mirror", expected_mirror=a)
+    assert store.get_session("mirror")["agent_session_id"] == "b"
+    assert (
+        publish.call_count == client.session_artifacts.call_count == int(switch_at == 3)
+    )
+    if switch_at == 3:
+        client.session_artifacts.assert_called_once_with("mirror", agent_session_id="a")
+
+
+def test_source_refuses_replacement_before_pack(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    from nika.remote import handlers
+    from nika.utils.session_store import SessionStore
+
+    monkeypatch.setenv("NIKA_STATE_DIR", str(tmp_path / "state"))
+    SessionStore().create_session(
+        dict(session_id="case", agent_session_id="b", session_dir=str(tmp_path))
+    )
+    with (
+        patch.object(handlers, "pack_session_dir") as pack,
+        pytest.raises(FileNotFoundError),
+    ):
+        handlers.handle_artifacts("case", "a")
+    pack.assert_not_called()
+
+
 @pytest.mark.parametrize("initial_baseline", [False, True])
 @pytest.mark.parametrize("verified", [False, True])
 def test_verification_seals_only_an_initial_verified_baseline(
@@ -670,8 +1257,8 @@ def test_verification_seals_only_an_initial_verified_baseline(
         patch.object(handlers, "SessionStore") as store,
         patch.object(handlers, "bind_session_dir"),
         patch.object(handlers, "log_event"),
-        patch.object(handlers, "bound_injected_problem", return_value=None),
-        patch("nika.workflows.session.close.session_net_env", return_value=env),
+        patch.object(handlers, "bound_injected_failure", return_value=None),
+        patch("nika.execution.session_close.session_net_env", return_value=env),
         patch(
             "nika.net_env.verify.verify_lab_with_retry",
             return_value={} if verified else None,
@@ -693,9 +1280,9 @@ def test_initial_baseline_verification_preserves_an_injected_episode():
     with (
         patch.object(handlers, "SessionStore") as store,
         patch.object(
-            handlers, "bound_injected_problem", return_value=(object(), object())
+            handlers, "bound_injected_failure", return_value=(object(), object())
         ),
-        patch("nika.workflows.session.close.session_net_env") as get_env,
+        patch("nika.execution.session_close.session_net_env") as get_env,
         patch("nika.net_env.verify.verify_lab_with_retry") as verify,
     ):
         store.return_value.get_session.return_value = {"status": "running"}
@@ -718,4 +1305,186 @@ def test_session_verification_api_accepts_initial_baseline_and_empty_requests(bo
     assert response.status_code == 200
     verify.assert_called_once_with(
         "owned", initial_baseline=bool(body and body.get("initial_baseline"))
+    )
+
+
+def test_retried_close_accepts_the_closed_record(tmp_path, monkeypatch):
+    """A close whose reply was lost leaves only run.json for the retry."""
+    from nika.remote import handlers
+
+    monkeypatch.setenv("NIKA_STATE_DIR", str(tmp_path / "state"))
+    slot = tmp_path / "lab"
+    slot.mkdir()
+    record = {"session_id": "lab", "agent_session_id": "a", "session_dir": str(slot)}
+    (slot / "run.json").write_text(json.dumps(record))
+    handlers.SessionStore().index_closed_run("lab", record)
+    with patch.object(handlers, "close_session") as close:
+        handlers.handle_close_session("lab", expected_agent_session_id="a")
+        close.assert_called_once()
+        with pytest.raises(ValueError, match="replaced"):
+            handlers.handle_close_session("lab", expected_agent_session_id="b")
+        close.assert_called_once()
+
+
+def test_remote_api_versions_health_and_rejects_unknown_fields() -> None:
+    from pydantic import ValidationError
+
+    from nika.engine_protocol import UnsupportedContractVersion
+    from nika.remote.client import RemoteError
+    from nika.remote.protocol import REMOTE_API_VERSION, FailureInjectRequest
+    from nika.utils.errors import NikaError, NikaRemoteError
+
+    app = create_remote_app(token=LAB_TOKEN)
+    client = TestClient(app, headers=AUTH)
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["api_version"] == REMOTE_API_VERSION
+
+    # Strict request schema rejects unknown fields with 400.
+    bad_req = client.post(
+        "/v1/env/start", json={"scenario": "simple_bgp", "unknown_field": 1}
+    )
+    assert bad_req.status_code == 400
+    assert bad_req.json()["error_type"] == "ValidationError"
+    with pytest.raises(ValidationError):
+        FailureInjectRequest.model_validate(
+            {"session_id": "s1", "failure_names": ["x"], "extra_key": True}
+        )
+
+    # RemoteError inherits NikaRemoteError -> NikaError and preserves error_type.
+    err = RemoteError("failed", status=500, error_type="RuntimeError")
+    assert isinstance(err, NikaRemoteError) and isinstance(err, NikaError)
+    assert err.status == 500 and err.error_type == "RuntimeError"
+
+    # RemoteClient.health() rejects unsupported api_version.
+    rc = RemoteClient(
+        RemoteConfig(enabled=True, url="http://127.0.0.1:8700", artifact_root="")
+    )
+    with patch.object(
+        rc, "_request", return_value={"status": "ok", "api_version": 999}
+    ):
+        with pytest.raises(UnsupportedContractVersion):
+            rc.health()
+
+
+def test_env_start_request_deploy_options_extracts_only_deploy_fields(
+    tmp_path: Path,
+) -> None:
+    from nika.net_env.deploy_options import DEPLOY_KEYS, DeployOptions
+    from nika.platforms.spec import Backend, DeviceProfile
+
+    result_dir = tmp_path / "results"
+    request = EnvStartRequest(
+        scenario="isp_abilene",
+        topo_size="s",
+        redeploy=False,
+        instance_tag="inst-1",
+        session_tag="tag-1",
+        session_id="sess-1",
+        agent_session_id="agent-1",
+        result_dir=result_dir,
+        static_validation=True,
+        telemetry=["pingmesh"],
+        traffic={"pattern": "steady"},
+        defer_background_traffic=True,
+        defer_business_traffic=True,
+        topo="abilene",
+        igp="ospf",
+        metric_strategy="constant",
+        constant_metric=10,
+        bgp_mode="ibgp",
+        rpki=True,
+        backend="containerlab",
+        device_profile="frr",
+    )
+
+    deploy = request.deploy_options()
+    assert type(deploy) is DeployOptions
+    deploy_dump = deploy.model_dump()
+    assert set(deploy_dump) == set(DEPLOY_KEYS) | {"metric_strategy", "constant_metric"}
+    assert deploy.backend == Backend.CONTAINERLAB
+    assert deploy.device_profile == DeviceProfile.FRR
+    non_deploy_fields = {
+        "scenario",
+        "topo_size",
+        "redeploy",
+        "instance_tag",
+        "session_tag",
+        "session_id",
+        "agent_session_id",
+        "result_dir",
+        "static_validation",
+        "telemetry",
+        "traffic",
+        "defer_background_traffic",
+        "defer_business_traffic",
+    }
+    assert non_deploy_fields.isdisjoint(deploy_dump)
+    assert request.result_dir == str(result_dir)
+    kwargs = request.to_start_kwargs(agent_session_id="override")
+    assert kwargs["agent_session_id"] == "override"
+    assert kwargs["result_dir"] == str(result_dir)
+    assert "scenario" not in kwargs and "topo_size" not in kwargs
+
+
+def test_unified_http_status_mapping_across_remote_and_engine_servers() -> None:
+    from nika.benchmark_engine.protocol import ENGINE_TOKEN_HEADER
+    from nika.benchmark_engine.server import create_engine_app
+    from nika.remote.engines import EngineConflictError, EngineNotFound
+    from nika.utils.errors import (
+        NikaContractError,
+        NikaFailureError,
+        NikaScenarioError,
+        http_status_for,
+    )
+    from tests.benchmark.engine_helpers import TOKEN, StubEngine
+
+    assert http_status_for(KeyError("bug")) == 500
+    assert http_status_for(TypeError("bug")) == 500
+    assert http_status_for(NikaScenarioError("x")) == 400
+    assert http_status_for(NikaFailureError("x")) == 400
+    assert http_status_for(NikaContractError("x")) == 400
+    assert http_status_for(EngineNotFound("x")) == 404
+    assert http_status_for(EngineConflictError("x")) == 409
+
+    remote_client = TestClient(create_remote_app(token=LAB_TOKEN), headers=AUTH)
+
+    for exc, expected in (
+        (KeyError("internal"), 500),
+        (TypeError("internal"), 500),
+        (NikaScenarioError("bad scenario"), 400),
+        (NikaFailureError("bad failure"), 400),
+        (NikaContractError("bad contract"), 400),
+        (FileNotFoundError("missing"), 404),
+        (FileExistsError("conflict"), 409),
+    ):
+        with patch("nika.remote.api.handle_get_session", side_effect=exc):
+            remote_resp = remote_client.get("/v1/sessions/s1")
+
+        class _ErrEngine(StubEngine):
+            def describe(self, release=None, _exc=exc):
+                raise _exc
+
+        engine_client = TestClient(
+            create_engine_app(_ErrEngine(), token=TOKEN),
+            headers={ENGINE_TOKEN_HEADER: TOKEN},
+        )
+        engine_resp = engine_client.post("/v1/describe", json={})
+        assert remote_resp.status_code == expected
+        assert engine_resp.status_code == expected
+
+    # Missing required raw JSON fields still return 400 cleanly.
+    assert remote_client.post("/v1/sessions/s1/symptom", json={}).status_code == 400
+    assert (
+        remote_client.post("/v1/sessions/s1/symptom/baseline", json={}).status_code
+        == 400
+    )
+    engine_client = TestClient(
+        create_engine_app(StubEngine(), token=TOKEN),
+        headers={ENGINE_TOKEN_HEADER: TOKEN},
+    )
+    assert engine_client.post("/v1/list_tasks", json={}).status_code == 400
+    assert (
+        engine_client.post("/v1/start_trial", json={"request": 123}).status_code == 400
     )

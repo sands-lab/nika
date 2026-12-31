@@ -7,16 +7,15 @@ import time
 from pathlib import Path
 from typing import Any
 
+from nika.execution.schedule import (
+    ScheduleError,
+    write_schedule_owner,
+)
+from nika.execution.schedule_owner import register_runner, release_runner
 from nika.remote.client import RemoteClient, RemoteError
 from nika.remote.workflows import _sync_local_meta_from_remote, pull_session_artifacts
 from nika.schedule import Schedule
 from nika.utils.session import Session
-from nika.workflows.schedule import (
-    ScheduleError,
-    _RUNNERS,
-    _RUNNERS_LOCK,
-    write_schedule_owner,
-)
 
 
 class RemoteSessionScheduler:
@@ -25,7 +24,7 @@ class RemoteSessionScheduler:
     def __init__(
         self,
         session_id: str,
-        schedule: Schedule,
+        schedule: Schedule | None,
         *,
         traffic: Any = None,
         expected_root_causes: list | None = None,
@@ -35,13 +34,13 @@ class RemoteSessionScheduler:
     ):
         # A benchmark engine's trial names its folder; it may have no session
         # record on this host.
-        self.session = (
-            None
-            if session_dir is not None
-            else Session().load_running_session(session_id=session_id)
-        )
         self.session_id = session_id
-        self.directory = Path(session_dir or self.session.session_dir)
+        if session_dir is None:
+            self.session = Session().load_running_session(session_id=session_id)
+            self.directory = Path(self.session.session_dir)
+        else:
+            self.session = None
+            self.directory = Path(session_dir)
         self.plan = schedule
         self.traffic = traffic
         self.expected_root_causes = expected_root_causes
@@ -68,31 +67,39 @@ class RemoteSessionScheduler:
         pull_session_artifacts(self.session_id, str(self.directory), client=self.client)
 
     def prepare(self) -> None:
-        write_schedule_owner(self.directory, self.session_id)
-        with _RUNNERS_LOCK:
-            if self.session_id in _RUNNERS:
-                raise ValueError("This session already has a scheduler")
-            _RUNNERS[self.session_id] = self
-        remote = self._call(
-            "prepare",
-            body={
-                "schedule": self.plan.case_value(),
-                "traffic": self.traffic,
-                "benchmark_version": getattr(self.session, "benchmark_version", None),
-                "expected_root_causes": self.expected_root_causes,
-                "restored": self.restored,
-            },
-        )
-        self._prepared = True
-        _sync_local_meta_from_remote(self.session_id, remote)
-        self._sync()
+        if self.plan is None:
+            raise ScheduleError("Missing remote session schedule")
+        register_runner(self.session_id, lambda: self)
+        try:
+            write_schedule_owner(self.directory, self.session_id)
+            remote = self._call(
+                "prepare",
+                body={
+                    "schedule": self.plan.case_value(),
+                    "traffic": self.traffic,
+                    "benchmark_version": getattr(
+                        self.session, "benchmark_version", None
+                    ),
+                    "expected_root_causes": self.expected_root_causes,
+                    "restored": self.restored,
+                },
+            )
+            self._prepared = True
+            _sync_local_meta_from_remote(self.session_id, remote)
+            self._sync()
+
+        except BaseException:
+            release_runner(
+                self.session_id, self, owner_path=self.directory / "schedule-owner.json"
+            )
+            raise
 
     def start(self) -> None:
         self._call("start")
 
     def wait_agent_start(self) -> None:
         self._call("agent-ready")
-        if self.plan.agent_start is None:
+        if self.plan is not None and self.plan.agent_start is None:
             self._sync()
 
     def status(self) -> dict[str, Any]:
@@ -143,6 +150,8 @@ class RemoteSessionScheduler:
             try:
                 self._sync()
             finally:
-                with _RUNNERS_LOCK:
-                    _RUNNERS.pop(self.session_id, None)
-                (self.directory / "schedule-owner.json").unlink(missing_ok=True)
+                release_runner(
+                    self.session_id,
+                    self,
+                    owner_path=self.directory / "schedule-owner.json",
+                )

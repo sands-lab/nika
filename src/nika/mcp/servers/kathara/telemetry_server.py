@@ -3,10 +3,32 @@ from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 
-from nika.mcp.session_context import get_lab_name
+from nika.mcp.session_context import cached_session_api, get_lab_name
 from nika.service.kathara import KatharaTelemetryAPI
 
 mcp = FastMCP("kathara_telemetry_mcp_server")
+_DEFAULT_API_CLS = KatharaTelemetryAPI
+_DEFAULT_GET_LAB_NAME = get_lab_name
+
+
+def _api() -> KatharaTelemetryAPI:
+    if (
+        KatharaTelemetryAPI is not _DEFAULT_API_CLS
+        or get_lab_name is not _DEFAULT_GET_LAB_NAME
+    ):
+        return KatharaTelemetryAPI(lab_name=get_lab_name())
+    return cached_session_api(
+        "kathara_telemetry",
+        lambda meta: KatharaTelemetryAPI(
+            lab_name=str(
+                meta.get("lab_name")
+                or (meta.get("scenario_params") or {}).get("lab_name")
+                or get_lab_name()
+            ),
+            session_meta=meta,
+        ),
+        cache_tag=KatharaTelemetryAPI,
+    )
 
 
 @mcp.tool()
@@ -38,7 +60,7 @@ def int_query_telemetry(
     Set view="delivery" with egress_switch or path_switch_id, and optionally
     egress_port, to total those per-port trace counts over every flow in one response.
     """
-    api = KatharaTelemetryAPI(lab_name=get_lab_name())
+    api = _api()
     if view == "delivery":
         if egress_switch is None and path_switch_id is None:
             raise ValueError("Delivery view requires egress_switch or path_switch_id.")

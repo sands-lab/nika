@@ -5,11 +5,27 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from nika.engine_protocol import AgentAccess
+from nika.execution.containers import list_session_containers
+from nika.execution.env_start import start_net_env
+from nika.execution.fault_inject import inject_failure, prepare_failure
+from nika.execution.presence import (
+    bind_injected_failure,
+    bound_injected_failure,
+    clear_injected_failure,
+    recheck_bound_artifact,
+)
+from nika.execution.session_close import close_session
+from nika.execution.sessions import list_sessions
+from nika.mcp.gateway.lifecycle import SANDBOX_GATEWAY_BIND_HOST, GatewayLeases
+from nika.mcp.gateway.phase import phase_advance_token
+from nika.mcp.gateway.session_registry import get_session
 from nika.remote.artifacts import pack_session_dir
 from nika.remote.protocol import (
     FOLLOWED_LOGS,
@@ -25,26 +41,14 @@ from nika.remote.protocol import (
     SessionRebindRequest,
     SessionRebindResponse,
 )
-from nika.mcp.gateway.phase import phase_advance_token
-from nika.mcp.gateway.session_registry import get_session
-from nika.benchmark_engine.protocol import AgentAccess
-from nika.mcp.gateway.lifecycle import SANDBOX_GATEWAY_BIND_HOST, GatewayLeases
+from nika.remote.snapshot import SymptomBaseline
 from nika.runtime.factory import resolve_backend
 from nika.utils.agent_session_id import make_agent_session_id, resolve_agent_session_id
+from nika.utils.errors import NikaContractError
 from nika.utils.logger import bind_session_dir, log_event
 from nika.utils.session import Session
+from nika.utils.session_resolve import load_session_meta_for_close
 from nika.utils.session_store import SessionStore
-from nika.workflows.env.start import start_net_env
-from nika.workflows.failure.inject import inject_failure
-from nika.workflows.session.close import close_session, load_session_meta_for_close
-from nika.workflows.session.containers import list_session_containers
-from nika.workflows.session.list import list_sessions
-from nika.validation.presence import (
-    bind_injected_problem,
-    bound_injected_problem,
-    clear_injected_problem,
-    recheck_bound_artifact,
-)
 
 logger = logging.getLogger("nika.remote")
 # Cap one log read so a large backlog streams in several polls.
@@ -56,6 +60,18 @@ class RemoteHandlerState:
 
     def __init__(self) -> None:
         self.gateways = GatewayLeases()
+        self.baselines: dict[str, SymptomBaseline] = {}
+        # Deployments in progress by owner; True once their caller gave up.
+        self.deployments: dict[str, bool] = {}
+        self.deployments_lock = threading.Lock()
+
+    def abandon_deployment(self, owner: str | None) -> bool:
+        """Mark a deployment in progress for removal once it finishes."""
+        with self.deployments_lock:
+            if owner is None or owner not in self.deployments:
+                return False
+            self.deployments[owner] = True
+            return True
 
     def attach_gateway(
         self,
@@ -66,7 +82,7 @@ class RemoteHandlerState:
         public_host: str,
         backend: str | None = None,
         access: AgentAccess | None = None,
-        tool_call_limits: dict[str, int] | None = None,
+        tool_call_limits: dict[Literal["diagnosis", "submission"], int] | None = None,
     ) -> McpAttachResponse:
         manager = self.gateways.open(
             session_id,
@@ -84,6 +100,9 @@ class RemoteHandlerState:
         # Agent-facing URL for this session's gateway. Read from the manager,
         # never from process-global env: concurrent attaches run in parallel
         # threads.
+        gateway_session = get_session(session_id)
+        if gateway_session is None:
+            raise RuntimeError(f"Gateway session {session_id} is unavailable")
         base = manager.agent_url or manager.base_url
         logger.info(
             "mcp attach done session_id=%s port=%s url=%s policy_mode=%s",
@@ -97,7 +116,7 @@ class RemoteHandlerState:
             gateway_port=manager.port,
             gateway_base_url=base,
             phase_token=phase_advance_token(session_id),
-            session_token=get_session(session_id).access_token,
+            session_token=gateway_session.access_token,
         )
 
     def detach_gateway(self, session_id: str) -> None:
@@ -118,36 +137,33 @@ def handle_schedule(
     session_id: str, operation: str, body: Any = None
 ) -> dict[str, Any]:
     """Run the session timeline on the lab host's monotonic clock."""
+    from nika.execution.schedule import SessionScheduler
+    from nika.execution.schedule_owner import exact_runner, register_runner
     from nika.schedule import normalize_schedule
-    from nika.workflows.schedule import SessionScheduler, _RUNNERS, _RUNNERS_LOCK
 
     bind_session_dir(SessionStore().get_session(session_id)["session_dir"])
     if operation == "prepare":
         session = Session().load_running_session(session_id=session_id)
         if body.benchmark_version is not None:
-            session.update_session("benchmark_version", body.benchmark_version)
-        plan = normalize_schedule(
-            body.schedule, session.scenario_name, body.benchmark_version
-        )
-        with _RUNNERS_LOCK:
-            if session_id in _RUNNERS:
-                raise ValueError("This session already has a scheduler")
-            scheduler = SessionScheduler(
+            session.update_session(benchmark_version=body.benchmark_version)
+        plan = normalize_schedule(body.schedule)
+        scheduler = register_runner(
+            session_id,
+            lambda: SessionScheduler(
                 session_id,
                 plan,
                 traffic=body.traffic,
                 expected_root_causes=body.expected_root_causes,
                 restored=body.restored,
-            )
-            _RUNNERS[session_id] = scheduler
+            ),
+        )
         try:
             scheduler.prepare()
         except BaseException:
             scheduler.close()
             raise
         return session_public_dict(session_id)
-    with _RUNNERS_LOCK:
-        scheduler = _RUNNERS.get(session_id)
+    scheduler = exact_runner(session_id)
     if scheduler is None:
         raise FileNotFoundError("No scheduler for this session")
     if operation == "start":
@@ -175,33 +191,25 @@ def handle_env_start(request: EnvStartRequest) -> EnvStartResponse:
         request.topo_size,
         request.redeploy,
     )
+    state = get_handler_state()
+    owner = request.agent_session_id or make_agent_session_id()
+    with state.deployments_lock:
+        state.deployments[owner] = False
     try:
         session_id = start_net_env(
             request.scenario,
             request.topo_size,
-            redeploy=request.redeploy,
-            instance_tag=request.instance_tag,
-            session_tag=request.session_tag,
-            result_dir=request.result_dir,
-            session_id=request.session_id,
-            topo=request.topo,
-            igp=request.igp,
-            metric_strategy=request.metric_strategy,
-            constant_metric=request.constant_metric,
-            bgp_mode=request.bgp_mode,
-            rpki=request.rpki,
-            backend=request.backend,
-            device_profile=request.device_profile,
-            release=request.release,
-            static_validation=request.static_validation,
-            telemetry=request.telemetry,
-            traffic=request.traffic,
-            defer_background_traffic=request.defer_background_traffic,
-            defer_business_traffic=request.defer_business_traffic,
+            **request.to_start_kwargs(agent_session_id=owner),
         )
     except Exception:
         logger.exception("env start failed scenario=%s", request.scenario)
         raise
+    finally:
+        with state.deployments_lock:
+            abandoned = state.deployments.pop(owner)
+    if abandoned:
+        close_session(session_id=session_id, expected_agent_session_id=owner)
+        raise RuntimeError(f"Session {session_id} was closed while it was starting")
     logger.info(
         "env start done session_id=%s scenario=%s", session_id, request.scenario
     )
@@ -213,29 +221,29 @@ def handle_env_start(request: EnvStartRequest) -> EnvStartResponse:
 
 def handle_failure_inject(request: FailureInjectRequest) -> FailureInjectResponse:
     logger.info(
-        "failure inject begin session_id=%s problems=%s overrides=%s",
+        "failure inject begin session_id=%s failures=%s overrides=%s",
         request.session_id,
-        list(request.problem_names),
+        list(request.failure_names),
         dict(request.param_overrides or {}),
     )
     try:
         inject_failure(
-            problem_names=list(request.problem_names),
+            failure_names=list(request.failure_names),
             session_id=request.session_id,
             param_overrides=dict(request.param_overrides or {}),
             expected_root_causes=request.expected_root_causes,
         )
     except Exception:
         logger.exception(
-            "failure inject failed session_id=%s problems=%s",
+            "failure inject failed session_id=%s failures=%s",
             request.session_id,
-            list(request.problem_names),
+            list(request.failure_names),
         )
         raise
     logger.info(
-        "failure inject done session_id=%s problems=%s",
+        "failure inject done session_id=%s failures=%s",
         request.session_id,
-        list(request.problem_names),
+        list(request.failure_names),
     )
     return FailureInjectResponse(
         session_id=request.session_id,
@@ -253,23 +261,68 @@ def handle_fault_artifact(session_id: str) -> dict[str, Any]:
 
 def handle_symptom_baseline(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Read a failure's healthy symptom baseline before a case image injects it."""
-    from nika.validation.symptom.snapshot import capture_baseline, capture_task_baseline
+    from nika.schedule import schedule_for_task
 
-    if body.get("task") is not None:
-        return capture_task_baseline(session_id, body["task"])
-    return capture_baseline(
-        session_id, str(body["fault"]), dict(body.get("inject") or {})
-    )
+    if not isinstance(body, dict):
+        raise NikaContractError("Symptom baseline request body must be a JSON object.")
+    task = body.get("task")
+    if task is not None:
+        events = [event for event in schedule_for_task(task).events if event.failure]
+        if len(events) != 1 or not events[0].failure:
+            return {"ok": False, "error": "A single scheduled fault is required"}
+        fault, inject = events[0].failure, events[0].inject
+    else:
+        raw_fault = body.get("fault")
+        if not isinstance(raw_fault, str) or not raw_fault.strip():
+            raise NikaContractError(
+                "Symptom baseline request must provide a non-empty 'fault' or 'task'."
+            )
+        raw_inject = body.get("inject")
+        if raw_inject is not None and not isinstance(raw_inject, dict):
+            raise NikaContractError("Field 'inject' must be a JSON object.")
+        fault, inject = raw_fault, dict(raw_inject or {})
+    with SessionStore().generation_guard(session_id):
+        session = Session().load_running_session(session_id=session_id)
+        if bound_injected_failure(session_id) is not None:
+            raise ValueError("Cannot capture a healthy baseline after injection")
+        baselines = get_handler_state().baselines
+        baselines.pop(session_id, None)
+        prepared = prepare_failure(session, [fault], inject)
+        baseline = SymptomBaseline(
+            session_id, session.resolve_agent_session_id(), fault, prepared.params
+        )
+        result = baseline.capture(prepared.failure)
+        ok = result["status"] == "pass"
+        if ok:
+            baselines[session_id] = baseline
+    return {"ok": ok, "baseline": result} if task is not None else result
 
 
 def handle_symptom(session_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """Check the symptom of the failure a restored case image carries."""
-    from nika.validation.symptom.snapshot import evaluate_on_snapshot
-
-    meta = SessionStore().get_session(session_id)
-    if meta.get("status") != "running":
-        raise ValueError(f"Session '{session_id}' is not running.")
-    return evaluate_on_snapshot(session_id, str(body["baseline_session"]))
+    if not isinstance(body, dict):
+        raise NikaContractError("Symptom request body must be a JSON object.")
+    baseline_session = body.get("baseline_session")
+    if not isinstance(baseline_session, str) or not baseline_session.strip():
+        raise NikaContractError("Missing required field 'baseline_session'.")
+    store = SessionStore()
+    with store.generation_guard(session_id):
+        meta = store.get_session(session_id)
+        if meta.get("status") != "running":
+            raise ValueError(f"Session '{session_id}' is not running.")
+        baseline = get_handler_state().baselines.get(session_id)
+        bound = bound_injected_failure(session_id)
+        if (
+            baseline is None
+            or baseline.session_id != baseline_session
+            or baseline.owner != meta.get("agent_session_id")
+            or bound is None
+        ):
+            return {
+                "ok": False,
+                "payload": {"error": "Missing baseline or active fault"},
+            }
+        return baseline.check(*bound)
 
 
 def handle_mcp_attach(session_id: str, request: McpAttachRequest) -> McpAttachResponse:
@@ -308,6 +361,7 @@ def handle_mcp_detach(session_id: str) -> None:
 def handle_close_session(
     session_id: str | None,
     *,
+    expected_agent_session_id: str | None = None,
     undeploy: bool = True,
     stop_all: bool = False,
 ) -> None:
@@ -317,6 +371,7 @@ def handle_close_session(
             for sid in list(get_handler_state().gateways):
                 get_handler_state().detach_gateway(sid)
             close_session(session_id=None, undeploy=undeploy, stop_all=True)
+            get_handler_state().baselines.clear()
         except Exception:
             logger.exception("session wipe failed")
             raise
@@ -325,9 +380,24 @@ def handle_close_session(
     if not session_id:
         raise ValueError("session_id is required unless stop_all=True")
     logger.info("session close begin session_id=%s undeploy=%s", session_id, undeploy)
+    if get_handler_state().abandon_deployment(expected_agent_session_id):
+        logger.info("session close deferred session_id=%s (starting)", session_id)
+        return
     try:
-        get_handler_state().detach_gateway(session_id)
-        close_session(session_id=session_id, undeploy=undeploy, stop_all=False)
+        store = SessionStore()
+        with store.generation_guard(session_id):
+            # A retried close finds only the closed record.
+            if (
+                expected_agent_session_id
+                and load_session_meta_for_close(session_id, store=store).get(
+                    "agent_session_id"
+                )
+                != expected_agent_session_id
+            ):
+                raise ValueError("Remote session replaced")
+            get_handler_state().detach_gateway(session_id)
+            close_session(session_id=session_id, undeploy=undeploy, stop_all=False)
+            get_handler_state().baselines.pop(session_id, None)
     except Exception:
         logger.exception("session close failed session_id=%s", session_id)
         raise
@@ -365,10 +435,21 @@ def handle_session_containers(session_id: str) -> SessionContainersResponse:
     )
 
 
-def handle_artifacts(session_id: str) -> bytes:
+def handle_artifacts(session_id: str, agent_session_id: str | None = None) -> bytes:
     logger.info("artifacts pack begin session_id=%s", session_id)
     try:
-        payload = pack_session_dir(_session_dir(session_id))
+        if agent_session_id:
+            store = SessionStore()
+            with store.generation_guard(session_id):
+                meta = load_session_meta_for_close(session_id, store=store)
+                if (
+                    meta.get("agent_session_id") != agent_session_id
+                    or meta.get("session_id") != session_id
+                ):
+                    raise FileNotFoundError("Artifact owner changed")
+                payload = pack_session_dir(meta["session_dir"])
+        else:
+            payload = pack_session_dir(_session_dir(session_id))
     except Exception:
         logger.exception("artifacts pack failed session_id=%s", session_id)
         raise
@@ -428,82 +509,91 @@ def handle_session_rebind(
     new_id = request.session_id
     if not new_id or Path(new_id).name != new_id or new_id in (".", ".."):
         raise ValueError(f"Invalid session id {new_id!r}.")
-    store = SessionStore()
-    meta = store.get_session(session_id)
-    if meta.get("status") != "running":
-        raise ValueError(f"Session '{session_id}' is not running.")
-    if session_id in get_handler_state().gateways:
-        raise ValueError(f"Session '{session_id}' has an attached MCP gateway.")
-    try:
-        store.get_session(new_id)
-    except FileNotFoundError:
-        pass
-    else:
+    if new_id == session_id:
         raise ValueError(f"Session '{new_id}' already exists.")
-    old_dir = Path(str(meta["session_dir"]))
-    new_dir = old_dir.parent / new_id
-    if new_dir.exists():
-        raise ValueError(f"Results directory {new_dir} already exists.")
-    bound = bound_injected_problem(session_id)
-    restore_ms = None
-    runtime_restored = False
-    if request.restore_runtime:
-        from nika.workflows.session.close import session_net_env
+    store = SessionStore()
+    with (
+        store.generation_guard(session_id),
+        store.reserve_registration(new_id) as register,
+    ):
+        meta = store.get_session(session_id)
+        if meta.get("status") != "running":
+            raise ValueError(f"Session '{session_id}' is not running.")
+        if session_id in get_handler_state().gateways:
+            raise ValueError(f"Session '{session_id}' has an attached MCP gateway.")
+        old_dir = Path(str(meta["session_dir"]))
+        new_dir = old_dir.parent / new_id
+        if new_dir.exists():
+            raise ValueError(f"Results directory {new_dir} already exists.")
+        bound = bound_injected_failure(session_id)
+        restore_ms = None
+        runtime_restored = False
+        if request.restore_runtime:
+            from nika.execution.session_close import session_net_env
 
-        bind_session_dir(old_dir)
-        started = time.monotonic()
-        runtime_restored = session_net_env(meta).post_restore()
-        restore_ms = round((time.monotonic() - started) * 1000, 1)
-    old_dir.rename(new_dir)
-    for name in FOLLOWED_LOGS:
-        log = new_dir / name
-        if not log.is_file():
-            continue
-        kept = new_dir / f"image.{name}"
-        if kept.is_file():
-            # A case image: its lab image's build events, then its injection.
-            with open(kept, "ab") as dst, open(log, "rb") as src:
-                shutil.copyfileobj(src, dst)
-            log.unlink()
-        else:
-            log.rename(kept)
-    # A fault injected before the snapshot (case image) stays checkable.
-    if bound is not None:
-        bind_injected_problem(new_id, *bound)
-        clear_injected_problem(session_id)
-    now = datetime.now(timezone.utc).isoformat()
-    doc = dict(meta)
-    doc.update(
-        session_id=new_id,
-        agent_session_id=request.agent_session_id or make_agent_session_id(),
-        session_dir=str(new_dir),
-        created_at=now,
-        updated_at=now,
-        rebound_from=session_id,
-        runtime_restored=runtime_restored,
-    )
-    store.create_session(doc)
-    store.delete_session(session_id, status="finished")
-    session = Session()
-    session.load_running_session(session_id=new_id)
-    session._write_run_json({k: v for k, v in session.__dict__.items() if k != "store"})
-    bind_session_dir(new_dir)
-    if runtime_restored:
-        log_event(
-            "env_restore",
-            "Resumed environment protocol sessions",
+            bind_session_dir(old_dir)
+            started = time.monotonic()
+            runtime_restored = session_net_env(meta).post_restore()
+            restore_ms = round((time.monotonic() - started) * 1000, 1)
+        old_dir.rename(new_dir)
+        for name in FOLLOWED_LOGS:
+            log = new_dir / name
+            if not log.is_file():
+                continue
+            kept = new_dir / f"image.{name}"
+            if kept.is_file():
+                # A case image: its lab image's build events, then its injection.
+                with open(kept, "ab") as dst, open(log, "rb") as src:
+                    shutil.copyfileobj(src, dst)
+                log.unlink()
+            else:
+                log.rename(kept)
+        now = datetime.now(UTC).isoformat()
+        doc = dict(meta)
+        doc.update(
             session_id=new_id,
-            duration_ms=restore_ms,
+            agent_session_id=request.agent_session_id or make_agent_session_id(),
+            session_dir=str(new_dir),
+            created_at=now,
+            updated_at=now,
+            rebound_from=session_id,
+            runtime_restored=runtime_restored,
         )
-    log_event(
-        "session_rebind",
-        f"Session {session_id} continues as {new_id}",
-        session_id=new_id,
-        rebound_from=session_id,
-        lab_name=meta.get("lab_name"),
-    )
-    logger.info("session rebind %s -> %s", session_id, new_id)
-    return SessionRebindResponse(session_id=new_id, session=session_public_dict(new_id))
+        register(doc)
+        store.delete_session(session_id, status="finished", expected=meta)
+        # A fault injected before the snapshot (case image) stays checkable.
+        if bound is not None:
+            bind_injected_failure(new_id, *bound)
+            clear_injected_failure(session_id)
+        baselines = get_handler_state().baselines
+        baseline = baselines.pop(session_id, None)
+        if baseline is not None and baseline.owner == meta.get("agent_session_id"):
+            baseline.owner = doc["agent_session_id"]
+            baselines[new_id] = baseline
+        session = Session()
+        session.load_running_session(session_id=new_id)
+        session._write_run_json(
+            {k: v for k, v in session.__dict__.items() if k != "store"}
+        )
+        bind_session_dir(new_dir)
+        if runtime_restored:
+            log_event(
+                "env_restore",
+                "Resumed environment protocol sessions",
+                session_id=new_id,
+                duration_ms=restore_ms,
+            )
+        log_event(
+            "session_rebind",
+            f"Session {session_id} continues as {new_id}",
+            session_id=new_id,
+            rebound_from=session_id,
+            lab_name=meta.get("lab_name"),
+        )
+        logger.info("session rebind %s -> %s", session_id, new_id)
+        return SessionRebindResponse(
+            session_id=new_id, session=session_public_dict(new_id)
+        )
 
 
 def _verify_pingmesh(
@@ -511,12 +601,13 @@ def _verify_pingmesh(
 ) -> dict[str, Any]:
     """Wait for a complete scrape after restore before reading recorded probes."""
     from nika.net_env.probe_intent import ProbeIntent
-    from nika.problems.support.polling import wait_until
     from nika.service.kathara.prometheus_api import prometheus_query_for
     from nika.service.lab.host_api import create_host_api
     from nika.service.pingmesh.baseline import capture_latency_baseline
     from nika.service.pingmesh.recorded import recorded_mesh
-    from nika.telemetry import telemetry_ready_timeout, telemetry_running
+    from nika.telemetry import telemetry_ready_timeout
+    from nika.telemetry.lifecycle import telemetry_running
+    from nika.utils.polling import wait_until
 
     observed: dict[str, Any] = {}
     metadata = meta.get("metadata") or {}
@@ -527,7 +618,7 @@ def _verify_pingmesh(
         lab_name=meta["lab_name"], backend=resolve_backend(meta), session_meta=meta
     )
     intent = ProbeIntent.from_metadata(metadata)
-    runtime = net_env._build_runtime()
+    runtime = net_env.get_runtime()
     baselines = None
 
     def mesh_ready() -> bool:
@@ -545,7 +636,7 @@ def _verify_pingmesh(
             return False
         if baselines is None:
             baselines = capture_latency_baseline(api, meta["session_dir"], intent)
-        mesh = recorded_mesh(api, intent=intent, baselines=baselines)
+        mesh = recorded_mesh(api, intent=intent, baselines=baselines, after=fresh_after)
         observed.update(mesh)
         return (
             not observed["anomalies"]
@@ -567,14 +658,14 @@ def handle_session_verify(
 
     Initial baselines and protocol recovery require full checks.
     """
+    from nika.execution.session_close import session_net_env
     from nika.net_env.verify import verify_lab_with_retry
     from nika.telemetry import PINGMESH, telemetry_for_session
-    from nika.workflows.session.close import session_net_env
 
     meta = SessionStore().get_session(session_id)
     if meta.get("status") != "running":
         raise ValueError(f"Session '{session_id}' is not running.")
-    if initial_baseline and bound_injected_problem(session_id) is not None:
+    if initial_baseline and bound_injected_failure(session_id) is not None:
         raise ValueError("Cannot seal an initial baseline with an injected failure")
     bind_session_dir(str(meta["session_dir"]))
     net_env = session_net_env(meta)

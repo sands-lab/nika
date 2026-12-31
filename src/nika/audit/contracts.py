@@ -2,25 +2,51 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
 from pathlib import Path
 
 import httpx
-import yaml
 
-from nika.audit.kb import Issue, KnowledgeBase, load_kb
-from nika.audit.detectors import in_scope
+from nika.audit.kb import (
+    Issue,
+    KnowledgeBase,
+    hashed_issue_id,
+    merge_fingerprint,
+    write_issue_yaml,
+)
+from nika.audit.responses import sha256_json
 from nika.audit.scan import ScanConfig, chat
 from nika.audit.source import (
     SourceUnavailable,
+    acquire_source,
+    find_covering_source_issue,
+    planning_config,
+    provider_hashes,
+    read_observation_paths,
     request_source,
+    run_source_audit,
     source_absent,
     source_hash,
+    valid_facts,
 )
+from nika.audit.source import parse_json_reply as _object
+from nika.audit.source import read_evidence as _read_evidence
 from nika.audit.trace import Trial
+
+__all__ = [
+    "COMPILER",
+    "READER",
+    "VERIFIER",
+    "_object",
+    "advertised_claims",
+    "audit_contracts",
+    "compile_contract",
+    "inspect_claim",
+    "read_evidence",
+    "record_contract",
+    "valid_facts",
+]
 
 READER = """Audit one capability-availability statement from a recorded task prompt.
 First locate the source that supplies this capability for the recorded agent type.
@@ -70,41 +96,13 @@ def compile_contract(client: httpx.Client, record: dict, cfg: ScanConfig) -> dic
     packet = {k: record[k] for k in ("claim", "observations", "verification")}
     reply = chat(
         client,
-        replace(cfg, thinking=False, temperature=0, max_tokens=2048),
+        planning_config(cfg, max_tokens=2048),
         COMPILER,
         json.dumps(packet),
     )
     record["calls"].append(reply)
     record["detector"] = _object(reply)
     return record
-
-
-def _object(reply: dict) -> dict:
-    if reply.get("error") or reply.get("finish") != "stop":
-        raise ValueError(reply.get("error") or "incomplete source review")
-    match = re.search(r"\{.*\}", reply.get("content") or "", re.S)
-    try:
-        data = json.loads(match.group(0)) if match else None
-    except json.JSONDecodeError:
-        # Code in explanatory text can contain braces before the final object.
-        # Recover only one complete outer object; conflicting answers stay errors.
-        content = reply.get("content") or ""
-        decoder, objects, position = json.JSONDecoder(), [], 0
-        while (start := content.find("{", position)) >= 0:
-            try:
-                value, end = decoder.raw_decode(content[start:])
-            except json.JSONDecodeError:
-                position = start + 1
-                continue
-            position = start + end
-            if isinstance(value, dict):
-                objects.append(value)
-        if len(objects) != 1:
-            raise ValueError("source review needs one unambiguous JSON object")
-        data = objects[0]
-    if not isinstance(data, dict):
-        raise ValueError("invalid source review response")
-    return data
 
 
 def advertised_claims(trials: list[Trial]) -> list[dict]:
@@ -143,33 +141,6 @@ def advertised_claims(trials: list[Trial]) -> list[dict]:
     return list(claims.values())
 
 
-def _source_action(reply: dict) -> dict:
-    """Recover one complete source request from tool tags or explanatory text."""
-    try:
-        return _object(reply)
-    except ValueError:
-        if reply.get("error") or reply.get("finish") != "stop":
-            raise
-    decoder = json.JSONDecoder()
-    actions = []
-    content = reply.get("content") or ""
-    for start in re.finditer(r"\{", content):
-        try:
-            data, _ = decoder.raw_decode(content[start.start() :])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(data, dict) and data.get("action") in {
-            "search",
-            "read",
-            "list",
-            "finish",
-        }:
-            actions.append(data)
-    if len(actions) != 1:
-        raise ValueError("source reply must contain one unambiguous JSON action")
-    return actions[0]
-
-
 def read_evidence(
     client: httpx.Client,
     packet: dict,
@@ -183,77 +154,29 @@ def read_evidence(
     max_requests: int = 6,
 ) -> dict:
     """Acquire source witnesses through the same bounded reader for each task."""
-    observations = observations if observations is not None else []
-    calls = calls if calls is not None else []
-    if not 0 <= max_requests <= 6:
-        raise ValueError("source request budget must be between zero and six")
-    format_failed = False
-    for turn in range(max_requests + 1):
-        data = {**packet, "source_observations": observations}
-        if turn == max_requests:
-            data["instruction"] = "Source budget exhausted; return finish now."
-        reply = chat(client, cfg, system, json.dumps(data))
-        calls.append(reply)
-        try:
-            action = _source_action(reply)
-        except ValueError:
-            if (
-                reply.get("error")
-                or reply.get("finish") != "stop"
-                or turn == max_requests
-                or format_failed
-            ):
-                raise
-            format_failed = True
-            observations.append(
-                {
-                    "source_request": {},
-                    "source_result": {
-                        "error": "Return exactly one JSON action per reply."
-                    },
-                }
-            )
-            continue
-        allowed = {"search", "read", "list", "finish"}
-        if action.get("action") not in allowed:
-            nested = [
-                action[k]
-                for k in ("function", "params", "arguments")
-                if isinstance(action.get(k), dict)
-                and action[k].get("action") in allowed
-            ]
-            if len(nested) == 1:
-                action = nested[0]
-            else:
-                observations.append(
-                    {
-                        "source_request": action,
-                        "source_result": {
-                            "error": "Return one top-level action: search, read, list, or finish."
-                        },
-                    }
-                )
-                continue
-        if action.get("action") == "finish":
-            return action
-        if turn == max_requests:
-            raise ValueError("source request budget exhausted")
-        try:
-            result = request_source(repo, commit, action)
-        except (SourceUnavailable, TypeError, ValueError) as exc:
-            result = {"error": str(exc)}
-        observations.append({"source_request": action, "source_result": result})
-    raise ValueError("source reader did not finish")
+    return _read_evidence(
+        client,
+        packet,
+        commit,
+        repo,
+        cfg,
+        system,
+        observations=observations,
+        calls=calls,
+        max_requests=max_requests,
+        chat_fn=chat,
+        request_fn=request_source,
+    )
 
 
 def inspect_claim(claim: dict, repo: Path, cfg: ScanConfig) -> dict:
     """Acquire evidence, then verify package facts without the reader's verdict."""
     calls, observations = [], []
     record = {"claim": claim, "observations": observations, "calls": calls}
-    planning = replace(cfg, thinking=False, temperature=0, max_tokens=3072)
+    planning = planning_config(cfg)
     try:
         # Locate the observed sentence before spending a model turn navigating.
-        anchors = request_source(
+        acquire_source(
             repo,
             claim["commit"],
             {
@@ -261,18 +184,10 @@ def inspect_claim(claim: dict, repo: Path, cfg: ScanConfig) -> dict:
                 "path": "src/agent",
                 "query": claim["literal"],
             },
+            observations,
+            request_fn=request_source,
+            only_if_matches=True,
         )
-        if anchors.get("matches"):
-            observations.append(
-                {
-                    "source_request": {
-                        "action": "search",
-                        "path": "src/agent",
-                        "query": claim["literal"],
-                    },
-                    "source_result": anchors,
-                }
-            )
         with httpx.Client() as client:
             action = read_evidence(
                 client,
@@ -330,25 +245,15 @@ def record_contract(
         literal = finding["literal"]
         if not literal or literal not in claim["prompt"]:
             raise ValueError("advertisement is not in the recorded prompt")
-        observed_files = {
-            o["source_request"].get("path")
-            for o in record["observations"]
-            if o["source_request"].get("action") == "read"
-            and not o["source_result"].get("error")
-        }
+        observed_files = read_observation_paths(record["observations"])
         providers = finding["provider_files"]
         if not providers or not set(providers) <= observed_files:
             raise ValueError("provider files were not read")
-        fingerprints = {
-            p: source_hash(str(repo.resolve()), claim["commit"], p) for p in providers
-        }
-        glob = finding["source_glob"]
-        key = (
-            hashlib.sha256(json.dumps([literal, glob]).encode())
-            .hexdigest()[:12]
-            .upper()
+        fingerprints = provider_hashes(
+            repo, claim["commit"], providers, hash_fn=source_hash
         )
-        issue_id = "HARNESS-SOURCE-" + key
+        glob = finding["source_glob"]
+        issue_id = hashed_issue_id("HARNESS-SOURCE", [literal, glob])
         data = {
             "id": issue_id,
             "title": "Advertised capability has no production assets",
@@ -406,19 +311,10 @@ def record_contract(
                 and s["pattern"] == re.escape(literal)
                 and s["source_glob"] == glob
             )
-            if fingerprints in versions:
+            if not merge_fingerprint(versions, fingerprints):
                 return {"written": None, "recorded_by": issue_id}
-            versions.append(fingerprints)
             issue = Issue(**data)
-        path = kb_dir / "issues" / f"{issue_id}.yaml"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            yaml.safe_dump(
-                issue.model_dump(by_alias=True, exclude_defaults=True),
-                sort_keys=False,
-                width=100,
-            )
-        )
+        write_issue_yaml(kb_dir, issue_id, issue, exclude_defaults=True)
         return {"written": issue_id, "provider_files": providers}
     except (KeyError, TypeError, ValueError) as exc:
         return {"written": None, "why": str(exc)}
@@ -439,83 +335,56 @@ def audit_contracts(
     claims = advertised_claims(trials)
     by_id = {t.trial_id: t for t in trials}
 
-    def covered(claim: dict) -> bool:
-        for issue in load_kb(kb_dir).issues:
-            if not in_scope(issue, by_id[claim["ref"].rpartition(":")[0]]):
-                continue
-            for sig in issue.detect:
-                if (
-                    sig.kind != "source_absence"
-                    or "prompt" not in sig.where
-                    or not sig.regex.search(claim["literal"])
-                ):
-                    continue
-                try:
-                    # A present asset also settles this absence check.
-                    source_absent(
-                        str(repo.resolve()),
-                        claim["commit"],
-                        sig.source_glob,
-                        tuple(
-                            tuple(sorted(f.items())) for f in sig.source_fingerprints
-                        ),
-                    )
-                    return True
-                except SourceUnavailable:
-                    pass
-        return False
-
-    todo = [c for c in claims if not covered(c)]
-    recorded = len(claims) - len(todo)
-    charged, written = [], []
-
-    def curate(result: dict) -> None:
-        result["curation"] = record_contract(
-            result, repo, load_kb(kb_dir), kb_dir, source=source, date=date
+    def check_covered(kb: KnowledgeBase, claim: dict) -> tuple[bool, None]:
+        issue, _ = find_covering_source_issue(
+            kb,
+            by_id[claim["ref"].rpartition(":")[0]],
+            claim["commit"],
+            repo,
+            kind="source_absence",
+            text=claim["literal"],
+            where="prompt",
         )
-        if result["curation"].get("written"):
-            written.append(result["curation"]["written"])
+        return issue is not None, None
 
-    if precomputed is not None:
-        results = precomputed
-        for result in results:
-            curate(result)
-    elif cfg is None:
-        results = []
-    else:
-        cached = json.loads(work.read_text()) if work.is_file() else {}
-        settings = [READER, VERIFIER, COMPILER, cfg.model, cfg.command, cfg.base_url]
+    def cache_key(
+        _kb: KnowledgeBase, claim: dict, _ctx: None, scan_cfg: ScanConfig
+    ) -> str:
+        settings = [
+            READER,
+            VERIFIER,
+            COMPILER,
+            scan_cfg.model,
+            scan_cfg.command,
+            scan_cfg.base_url,
+        ]
+        return sha256_json([settings, claim])
 
-        def key(claim: dict) -> str:
-            return hashlib.sha256(json.dumps([settings, claim]).encode()).hexdigest()
+    def inspect_one(
+        _kb: KnowledgeBase, claim: dict, _ctx: None, scan_cfg: ScanConfig
+    ) -> tuple[dict, list[dict], bool]:
+        result = inspect_claim(claim, repo, scan_cfg)
+        return result, list(result.get("calls", [])), not result.get("error")
 
-        results = []
-        for claim in todo:
-            # A preceding review can cover another commit with identical providers.
-            if covered(claim):
-                recorded += 1
-                continue
-            result = cached.get(key(claim))
-            if result is None:
-                result = inspect_claim(claim, repo, cfg)
-                charged += result.get("calls", [])
-                if not result.get("error"):
-                    cached[key(claim)] = result
-            curate(result)
-            results.append(result)
-            work.write_text(json.dumps(cached, indent=1) + "\n")
-    receipt = {
-        "claims": len(claims),
-        "recorded": recorded,
-        "reviewed": len(results),
-        "errors": sum(bool(r.get("error")) for r in results),
-        "written": sorted(set(written)),
-        "model_calls": len(charged),
-        "tokens": [
-            sum(c.get("prompt_tokens") or 0 for c in charged),
-            sum(c.get("completion_tokens") or 0 for c in charged),
-        ],
-        "results": results,
-    }
-    work.with_name("contracts.json").write_text(json.dumps(receipt, indent=1) + "\n")
-    return {k: v for k, v in receipt.items() if k != "results"}
+    return run_source_audit(
+        claims,
+        kb_dir,
+        work,
+        work.with_name("contracts.json"),
+        cfg,
+        item_key="claim",
+        check_covered=check_covered,
+        cache_key=cache_key,
+        is_valid_cached=lambda cached, claim: (
+            isinstance(cached, dict)
+            and not cached.get("error")
+            and cached.get("claim") == claim
+        ),
+        inspect_item=inspect_one,
+        curate_item=lambda kb, _claim, result: record_contract(
+            result, repo, kb, kb_dir, source=source, date=date
+        ),
+        precomputed=precomputed,
+        match_precomputed=False,
+        extra_summary=lambda _results: {"claims": len(claims)},
+    )

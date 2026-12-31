@@ -10,26 +10,28 @@ import pytest
 from typer.testing import CliRunner
 
 from nika.cli.main import app
+from nika.execution.env_start import start_net_env
+from nika.execution.fault_inject import PreparedFailure
+from nika.execution.presence import bound_injected_failure
+from nika.execution.session_close import close_session
+from nika.failures.context import init_failure
 from nika.mcp.session_context import SESSION_ID_ENV
 from nika.net_env.verify import verify_lab_with_retry
-from nika.problems.context import init_problem
 from nika.utils.session import Session
 from nika.utils.session_id import resolve_session_tag
 from nika.utils.session_store import SessionStore
-from nika.validation.presence import bound_injected_problem
-from nika.workflows.env.start import start_net_env
-from nika.workflows.failure.inject import PreparedFailure
-from nika.workflows.session.close import close_session
-from scripts.release_admission.agent_view import leak_scan_for
+from scripts.release_admission.leak_scan import leak_scan_for
 from scripts.release_admission.live import _oracle_stage, check_open_session
-from tests.support.prerequisites import docker_available
 
-pytestmark = [pytest.mark.integration, pytest.mark.nightly]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.nightly,
+    pytest.mark.usefixtures("docker_daemon"),
+]
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
 def test_oracle_rejects_a_recovered_fault(monkeypatch):
-    from nika.workflows.failure.inject import inject_failure
+    from nika.execution.fault_inject import inject_failure
 
     session_id = start_net_env(
         "simple_bgp", None, session_tag=resolve_session_tag(context="test")
@@ -57,7 +59,6 @@ def test_oracle_rejects_a_recovered_fault(monkeypatch):
         close_session(session_id=session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
 def test_healthy_admission_requires_live_oracle(monkeypatch):
     session_id = start_net_env(
         "simple_bgp",
@@ -69,7 +70,7 @@ def test_healthy_admission_requires_live_oracle(monkeypatch):
     try:
         case_result = check_open_session(
             session_id,
-            {"scenario": "simple_bgp", "problem": "healthy", "telemetry": ["pingmesh"]},
+            {"scenario": "simple_bgp", "failure": "healthy", "telemetry": ["pingmesh"]},
         )
         assert case_result.admission() == "pass", json.dumps(
             case_result.model_dump(), indent=2
@@ -84,7 +85,6 @@ def test_healthy_admission_requires_live_oracle(monkeypatch):
         close_session(session_id=session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
 @pytest.mark.parametrize(
     "scenario,backend,target,saved_config,oracle_solved",
     [
@@ -103,7 +103,7 @@ def test_admission_uses_recorded_injection_and_collects_time_leads(
     monkeypatch.setenv(SESSION_ID_ENV, session_id)
     try:
         session = Session().load_running_session(session_id=session_id)
-        env, runtime = init_problem(session.scenario_name, **session.scenario_params)
+        env, runtime = init_failure(session.scenario_name, **session.scenario_params)
         # A metadata-only mutation must be visible even when content is stable.
         scan = leak_scan_for(env, "bgp_asn_misconfig")
         scan.capture_before()
@@ -133,7 +133,7 @@ def test_admission_uses_recorded_injection_and_collects_time_leads(
         row = {
             "scenario": scenario,
             "backend": backend,
-            "problem": "bgp_asn_misconfig",
+            "failure": "bgp_asn_misconfig",
             "inject": {"host_name": target},
         }
         case_result = check_open_session(session_id, row)
@@ -168,27 +168,26 @@ def test_admission_uses_recorded_injection_and_collects_time_leads(
         assert {cause["fault_type"] for cause in gt["root_causes"]} == {
             "bgp_asn_misconfig"
         }
-        bound = bound_injected_problem(session_id)
+        bound = bound_injected_failure(session_id)
         assert bound is not None
-        problem, params = bound
+        failure, params = bound
         assert params.host_name == target
-        assert PreparedFailure(problem, params).recover()["verified"]
+        assert PreparedFailure(failure, params).recover()["verified"]
         env.align_saved_configs()
         assert verify_lab_with_retry(env, full=True)["verified"]
     finally:
         close_session(session_id=session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
 def test_asn_diagnosis_rejects_verified_acl_fault():
     from scripts.release_admission.live import fallback_check
 
     source = {
         "scenario": "simple_bgp",
-        "problem": "bgp_asn_misconfig",
+        "failure": "bgp_asn_misconfig",
         "inject": {"host_name": "router1"},
     }
-    stage = fallback_check(source, {**source, "problem": "bgp_acl_block"})
+    stage = fallback_check(source, {**source, "failure": "bgp_acl_block"})
     assert stage.status == "pass", stage.model_dump()
-    assert stage.evidence["faults"][0]["fault_type"] == source["problem"]
+    assert stage.evidence["faults"][0]["fault_type"] == source["failure"]
     assert stage.evidence["provenance"]["images"]

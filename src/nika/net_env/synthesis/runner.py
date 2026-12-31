@@ -6,12 +6,12 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
-import docker
-
 from nika.utils.docker_files import read_file, upload_paths
 
 
 def run_netcomplete(payload, directory: Path, *, image: str, timeout: float = 300):
+    import docker
+
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "input.json").write_text(json.dumps(payload, indent=2) + "\n")
@@ -33,7 +33,7 @@ def run_netcomplete(payload, directory: Path, *, image: str, timeout: float = 30
             upload_paths(
                 container,
                 {
-                    "/adapter.py": Path(__file__).with_name("netcomplete_adapter.py"),
+                    "/adapter.py": Path(__file__).with_name("netcomplete_adapter.py2"),
                     "/experiment": directory,
                 },
             )

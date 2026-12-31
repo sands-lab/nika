@@ -1,10 +1,10 @@
 # Installation
 
-Audience: someone setting up NIKA on a Linux host for the first time.
+Install NIKA on the Linux host that will run your network environments. To run an agent as well, [choose a sandbox runtime](agent-sandbox.md#choose-a-sandbox-runtime) before installing so you can include its setup flag.
 
 ## Default install
 
-Use a Linux host with the [`vrf` kernel module](troubleshooting.md#host-kernel-lacks-the-vrf-module-enterprise_branch). Install `curl`, `git`, `sudo`, `iptables` for Kathará bridges and [Docker Engine](https://docs.docker.com/engine/install/). NIKA uses Python 3.12 or later. If it is missing, uv can download it during installation.
+You need `git`, `curl`, `sudo`, `iptables` for Kathará bridges, a working [Docker Engine](https://docs.docker.com/engine/install/) and the [`vrf` kernel module](troubleshooting.md#host-kernel-lacks-the-vrf-module-enterprise_branch). The installer can download Python through uv. It checks Docker and the kernel module before changing the host and warns if `iptables` is missing.
 
 ```shell
 git clone https://github.com/sands-lab/nika.git
@@ -12,9 +12,22 @@ cd nika
 ./scripts/install.sh
 ```
 
-The installer checks Docker and the host `vrf` kernel module before changing anything and warns if `iptables` is missing. If your user cannot reach Docker yet, the installer adds it to the `docker` group and continues under that group.
+Open a new login shell if the installer changed your group membership. From the checkout, activate the environment and check which networks are available.
 
-The default installation keeps the following tools and files in the repository.
+```shell
+source .venv/bin/activate
+nika env list
+```
+
+Choose a [network environment](network-scenarios.md) to explore manually, or [configure credentials](agent-sandbox.md#authentication) to run an agent.
+
+---
+
+Use the sections below to check what the installer changes, add optional components or upgrade an existing installation.
+
+## Files and host settings
+
+The default install puts tools and settings in the checkout.
 
 | What | Where |
 | --- | --- |
@@ -25,14 +38,7 @@ The default installation keeps the following tools and files in the repository.
 | Runtime image caches and vendor downloads | `.nika_cache/` |
 | `.env` and `config/nika.yaml`, when missing | the repository root |
 
-NIKA puts its environment's `bin` directory first on `PATH` at startup, so it finds `clab` and `gnmic` in `.venv/bin` even when you call `.venv/bin/nika` without activating the environment. To keep everything inside the repository, activate the environment and run `nika` directly:
-
-```shell
-source .venv/bin/activate
-nika env run dc_clos -s s
-```
-
-`uv run nika ...` also works, but uv then checks the environment on every call and keeps its cache in `~/.cache/uv`. NIKA itself never calls uv. The installer points the uv cache and uv-managed Python at `.nika_cache/uv/` only while it runs, so re-run `./scripts/install.sh` after `git pull` to update dependencies without touching your home directory. It does not change uv settings for your other projects.
+NIKA looks for `clab` and `gnmic` in the active environment's `bin` directory. You can also run `.venv/bin/nika` directly or use `uv run nika`. The installer uses a checkout-local uv cache while it runs. To keep updates there too, rerun `./scripts/install.sh` after `git pull`.
 
 Worktrees of the same repository share `runtime/` and `.nika_cache/` in the main checkout; see [State directory](configuration.md#state-directory).
 
@@ -47,25 +53,21 @@ For faster Kathará setup and fault injection, NIKA uses the Docker host's `ip`,
 
 NIKA can compile eBPF classifiers locally with a BPF-capable `clang` and Linux headers. The `nika images prepare` command builds `nika/tc-bpf` for hosts without a local toolchain and `nika/skopeo` for fetching Kubernetes workload images. Skopeo uses the proxy variables and the inline `docker login` credentials from `~/.docker/config.json`. Credential helpers stay on the host.
 
-The installer also raises `fs.inotify.max_user_instances` and `fs.inotify.max_user_watches` to at least `64000` and persists them in `/etc/sysctl.d/99-nika-inotify.conf`. `k8s_lab`, `llmd_lab`, and `iosxr_simple_bgp` fail at the kernel default. If the installer cannot change them, follow [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
+The installer loads `vrf` and raises the [inotify](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd) and [neighbor table](troubleshooting.md#host-neighbor-table-overflows-large-or-concurrent-labs) limits. It persists those settings under `/etc/modules-load.d/` and `/etc/sysctl.d/`. If your user lacks access to Docker, the installer adds you to the `docker` group.
 
-It raises the IPv4 and IPv6 neighbor table limits (`net.ipv4.neigh.default.gc_thresh1/2/3` and the IPv6 keys) to at least `8192`, `16384`, and `32768` and persists them in `/etc/sysctl.d/99-nika-neigh.conf`. All container network namespaces share one kernel neighbor table, and large or concurrent labs overflow the kernel default of `1024` entries and drop packets. If the installer cannot change them, follow [Host neighbor table overflows](troubleshooting.md#host-neighbor-table-overflows-large-or-concurrent-labs).
-
-Scenarios with Linux VRF devices, such as `enterprise_branch`, need the host `vrf` kernel module, and the benchmark includes them. The installer loads the module and persists it in `/etc/modules-load.d/nika-vrf.conf`. When the module is missing, the installer stops before changing anything and prints the `linux-modules-extra` install command. See [Host kernel lacks the vrf module](troubleshooting.md#host-kernel-lacks-the-vrf-module-enterprise_branch).
-
-Check that no other route on the host, such as one from a VPN or the host network, overlaps a subnet Docker uses (by default `172.17.0.0/16`–`172.31.0.0/16` and `192.168.0.0/16`). Overlapping routes break container networking and the Kubernetes API of `k8s_lab` and `llmd_lab`. See [Host routes overlap Docker subnets](troubleshooting.md#host-routes-overlap-docker-subnets).
+Check that no other route on the host, such as one from a VPN or the host network, overlaps a subnet Docker uses (by default `172.17.0.0/16` to `172.31.0.0/16` and `192.168.0.0/16`). Overlapping routes break container networking and the Kubernetes API of `k8s_lab` and `llmd_lab`. See [Host routes overlap Docker subnets](troubleshooting.md#host-routes-overlap-docker-subnets).
 
 ## Runtime images
 
 The installer ends by running `uv run nika images prepare`. It builds the local `nika/*` images that current environments and failures use, pulls the upstream images that non-vendor scenarios deploy or build on (`kathara/*`, `rancher/k3s`, Nokia SR Linux, and others) by their pinned digests, downloads the pinned SONiC virtual switch build, and caches the `k8s_lab` and `llmd_lab` workload archives and Helm charts under `.nika_cache/`. Environments then start without image builds or registry pulls. Vendor router images still need `--with-vendor-images` (see [Prepare vendor images](#prepare-vendor-images)).
 
-A release that pins its own benchmark engine builds that engine on first use, and the engine builds or pulls the images an environment needs when it first deploys that environment. To build the engines in advance, run this and check that each release line reports `OK`:
+To build [pinned engines](../benchmarks/benchmark-configuration.md#release-runs-and-retries) ahead of a run, run the following command and check that each release reports `OK`.
 
 ```shell
 uv run nika benchmark releases --all
 ```
 
-The check can pull some missing upstream images. Keep registry and package repository access available for the first deployment. A pinned engine can require additional Docker network plugins, including VDE for benchmark release `0.2.0`.
+Each engine may still build or pull images on first deployment. Keep registry and package access available on the lab host. A pinned engine can require additional Docker network plugins, including VDE for benchmark release `0.2.0`.
 
 Allow about 16 GB of disk space for the initial images and caches. Installation time depends on registry access and local build speed. Pass `--skip-images` to defer runtime images and network plugins to the first deployment that needs them.
 
@@ -82,9 +84,9 @@ If your previous checkout used VDE for Kathará links, close its active sessions
 Re-run `./scripts/install.sh` after `git pull` or on a host with an older or partial install. Each run brings the host to what the current checkout needs and prints one line per change:
 
 - Rebuilds a `nika/*` image when its Dockerfile, the files the Dockerfile copies, or a parent image changed. Builds carry an `io.nika.build-hash` label that records these inputs. Images built by older installers have no label, so they rebuild once.
-- Tags `nika/*` images with the benchmark version (for example `nika/base:0.2.0` for nika-bench 0.2.0). When the current tag is missing but a build from another version (such as `nika/base:latest`) has the same build hash, the installer renames that tag instead of rebuilding. Otherwise it removes the old tag and rebuilds.
-- Removes image tags that the current release no longer references, from repositories only NIKA uses (`nika/*`, legacy `kathara/nika-*`, `rancher/k3s`, MetalLB, llm-d, agentgateway, Routinator, Batfish, SR Linux, SONiC, and the vendor router images). It also removes the Docker copies of Kubernetes workload images that older releases pulled; those images now live only in `.nika_cache/k8s-images/`. Images used by any container are kept. Generic images such as `postgres` or `debian` are never pruned.
-- Removes stale `.nika_cache/` entries: workload archives the labs no longer use, other Helm versions and charts, and RouterOS CHR downloads for other versions. User-supplied XRd tarballs and SNDlib traffic are kept.
+- Tags `nika/*` images with the benchmark version (for example `nika/base:0.2.0` for nika-bench 0.2.0). When the current tag is missing but a build from another version (such as `nika/base:latest`) has the same build hash, the installer adds the current tag to that build. Otherwise it rebuilds the image.
+- Removes image tags that the current release no longer references, from dedicated dependency repositories (`rancher/k3s`, MetalLB, llm-d, agentgateway, Routinator, Batfish, SR Linux, SONiC, and the vendor router images). It also removes the Docker copies of Kubernetes workload images that older releases pulled; those images now live only in `.nika_cache/k8s-images/`. The installer keeps tagged `nika/*` builds and images used by any container. Generic images such as `postgres` or `debian` are never pruned.
+- Removes stale `.nika_cache/` entries: workload archives the environments no longer use, other Helm versions and charts, and RouterOS CHR downloads for other versions. User-supplied XRd tarballs and SNDlib traffic are kept.
 - Reinstalls gnmic into `.venv/bin` when the `gnmic` on `PATH` differs from the pinned version, and installs Containerlab there when the `clab` on `PATH` is older than the minimum version. A newer Containerlab is kept, including one installed from a package by an older installer.
 - Rewrites an inotify sysctl file from an older installer into the current format.
 
@@ -107,7 +109,7 @@ Most users can skip this section. If you already cloned a branch, leave it alone
 
 `--track` fails if you have uncommitted changes. Commit or stash first.
 
-After `--track stable`, run cases with a frozen release, for example:
+After `--track stable`, select a benchmark release and split.
 
 ```shell
 uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
@@ -115,42 +117,24 @@ uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-r
 
 ## Install a sandbox runtime
 
-NIKA runs every agent in a sandbox, so agent runs need a sandbox runtime. On a host with KVM, the installer can set one up. See [Choose a sandbox runtime](agent-sandbox.md#choose-a-sandbox-runtime) to compare them.
+To run an agent, [compare sandbox runtimes](agent-sandbox.md#choose-a-sandbox-runtime) and follow the setup guide for your host.
 
-**AgentENV in Docker (default).** An open-source, E2B-compatible sandbox service that runs on this host and needs no account. It requires `/dev/kvm` and kernel 6.8 or later. The host must allow loading `ublk_drv` and running a privileged Docker container with access to `/dev`.
-
-```shell
-./scripts/install.sh --with-agentenv
-```
-
-The installer loads the `ublk_drv` kernel module and persists it in `/etc/modules-load.d/`, starts the privileged `nika-agentenv` container on `127.0.0.1:8800`, writes its key to `.env`, and points `config/nika.yaml` at it.
-
-**Docker Sandboxes (sbx).** Docker's microVM sandboxes; they need a Docker account:
-
-```shell
-./scripts/install.sh --with-sbx
-sbx login
-.venv/bin/nika config set nika.sandbox.backend=sbx
-```
-
-If you set `UV_PROJECT_ENVIRONMENT`, use that directory's `bin/nika` for the configuration command.
-
-The flag installs `docker-sbx` from Docker's apt repo, or runs `get.docker.com` with `SBX=1` when that package is unavailable. sbx ships only as a package, so this opt-in step uses apt. It skips the install when `sbx` is already on `PATH`.
-
-sbx runs each sandbox as a KVM microVM, so your user needs read/write on `/dev/kvm`. When it lacks access, the installer adds you to the group that owns the device (usually `kvm`). Open a new login shell (or run `newgrp kvm`), then run `sbx daemon stop` so the next NIKA run starts the daemon with the new group. Without this, `sbx create` fails with `KVM error: Permission denied`. If `/dev/kvm` is missing, enable hardware virtualization (or nested virtualization on a VM).
-
-**Without KVM**, use [E2B cloud](agent-sandbox.md#connect-to-e2b-cloud-or-another-e2b-compatible-service). See [Agent sandboxing](agent-sandbox.md) for credentials and runtime settings.
+| Runtime | Installer option | Host requirements |
+| --- | --- | --- |
+| [AgentENV in Docker](agent-sandbox.md#run-agentenv-in-docker) | `--with-agentenv` | KVM, kernel 6.8+, `ublk_drv` and permission to run a privileged container. |
+| [Docker Sandboxes](agent-sandbox.md#install-docker-sandboxes) | `--with-sbx` | KVM and a Docker account. The installer uses Docker's apt repository or the Docker install script. |
+| [E2B cloud](agent-sandbox.md#connect-to-e2b-cloud-or-another-e2b-compatible-service) | None | Network access and an E2B account. Works without KVM. |
 
 ## Prepare vendor images
 
-Skip this unless you need a lab that depends on a third-party router image (for example [`iosxr_simple_bgp`](network-scenarios.md#ios-xr-simple-bgp-scenario) or [`routeros_simple_bgp`](network-scenarios.md#routeros-simple-bgp-scenario)). Ordinary FRR and Containerlab labs do not need it.
+Skip this unless you need an environment that depends on a third-party router image (for example [`iosxr_simple_bgp`](scenarios/isp-wan-vendor.md#ios-xr-simple-bgp-scenario) or [`routeros_simple_bgp`](scenarios/isp-wan-vendor.md#routeros-simple-bgp-scenario)). Ordinary FRR and Containerlab environments do not need it.
 
 Pass `--with-vendor-images` so the installer builds or loads those Docker images. Without the flag, nothing vendor-related is downloaded. Today's supported images:
 
 | Scenario | Docker image | What you provide |
 | --- | --- | --- |
 | RouterOS | `vrnetlab/mikrotik_routeros:7.21.5` | Nothing. The script downloads CHR from MikroTik and builds the image. Needs `/dev/kvm`. |
-| IOS-XR (XRd) | `ios-xr/xrd-control-plane:26.2.1` | A local Cisco `.tgz` (CCO / Modeling Labs). There is no public download URL. The installer accepts the CCO bundle as downloaded and loads the `*.dockerv1.tgz` image inside it. |
+| IOS XR (XRd) | `ios-xr/xrd-control-plane:26.2.1` | A local Cisco `.tgz` (CCO / Modeling Labs). There is no public download URL. The installer accepts the CCO bundle as downloaded and loads the `*.dockerv1.tgz` image inside it. |
 
 ```shell
 ./scripts/install.sh --with-vendor-images
@@ -160,7 +144,7 @@ That prepares both images when possible: RouterOS always (CHR download + build),
 
 Vendor artifacts land under `.nika_cache/vendor/` (gitignored): XRd tarballs as `xrd-*.tgz`, CHR zip downloads, and the `hellt/vrnetlab` clone at `vrnetlab/`. Provide XRd via `--xrd-tarball`, `NIKA_XRD_TARBALL`, or a file in that directory. Override the cache root with `NIKA_VENDOR_CACHE`. If the target Docker image tag already exists, the step is skipped.
 
-Manual fallback for each lab: [IOS-XR](network-scenarios.md#ios-xr-simple-bgp-scenario), [RouterOS](network-scenarios.md#routeros-simple-bgp-scenario).
+Manual fallback for each environment: [IOS XR](scenarios/isp-wan-vendor.md#install-the-xrd-image), [RouterOS](scenarios/isp-wan-vendor.md#install-the-routeros-image).
 
 ## Set up Firecracker execution
 
@@ -212,8 +196,8 @@ The last command now prints the loopback qdisc without a password prompt.
 
 | Removed | Kept |
 | --- | --- |
-| Running sessions, Kathará and Containerlab labs, the Batfish container, the AgentENV container | Docker and your docker group membership; sbx and your kvm group membership |
-| Docker images NIKA built or pulled, including vendor router images, build parents such as `debian:bookworm-slim`, and legacy tags | A uv installed outside the repository |
+| Running sessions, Kathará and Containerlab environments, the Batfish container, the AgentENV container | Docker and your docker group membership; sbx and your kvm group membership |
+| Docker images NIKA built or pulled, including vendor router images and build parents such as `debian:bookworm-slim` | A uv installed outside the repository |
 | The Kathará Docker network plugins and `~/.config/kathara.conf` | apt packages that installers added: btrfs-progs, and clang and skopeo from older ones |
 | `/etc/sysctl.d/99-nika-inotify.conf` and `/etc/sysctl.d/99-nika-neigh.conf`, with the original limits restored | The source tree |
 | `/etc/sudoers.d/nika-host-tc` | `.env` and `config/` |

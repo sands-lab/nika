@@ -64,6 +64,15 @@ def test_timeout_closes_open_stage_once(tmp_path: Path) -> None:
     worker = _trace(tmp_path)
     worker.start("agent")
 
+    with (tmp_path / "nika.jsonl").open("a") as log:
+        log.write(
+            '{"event":"stage_start","data":"malformed"}\n{"event":"stage_start","data":{"span_id":[]}}\n'
+        )
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / "nika.jsonl").symlink_to(tmp_path / "nika.jsonl")
+    assert close_open_stages(linked, "timeout") == 0
+
     # The batch runner ends the stage before it stops the worker ...
     assert close_open_stages(tmp_path, "timeout", error="case timeout") == 1
     # ... so the worker's own end on SIGTERM adds no second row.

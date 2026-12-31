@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlparse
 
 import typer
@@ -21,7 +21,7 @@ observability_app = typer.Typer(
 _console = Console()
 
 
-def _fail(exc: Exception) -> None:
+def _fail(exc: Exception) -> NoReturn:
     _console.print(f"❌ [bold red]Error:[/] {exc}")
     raise typer.Exit(code=1) from exc
 
@@ -39,7 +39,7 @@ def _time_left(expires_at: str | None) -> str:
     if not expires_at:
         return "?"
     try:
-        left = datetime.fromisoformat(expires_at) - datetime.now(timezone.utc)
+        left = datetime.fromisoformat(expires_at) - datetime.now(UTC)
     except ValueError:
         return "?"
     seconds = int(left.total_seconds())

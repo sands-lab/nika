@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal
+
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     nika_image,
 )
 
 TopoSize = Literal["s", "m", "l"]
 
-SWITCH_IMAGE = nika_image("p4")
 BASE_IMAGE = nika_image("base")
 NGINX_IMAGE = nika_image("nginx")
 CONTROLLER_IMAGE = nika_image("fabric-controller")
@@ -39,7 +39,6 @@ LB_AGENT_CONFIG = "/etc/lb-agent/config.json"
 LB_AGENT_STATUS = "/var/lib/lb-agent/status.json"
 # INT collector output, read by the telemetry API and the verification probes.
 INT_MIRROR_PORT = 64
-INT_REPORTS = "/var/lib/int-collector/int_reports.jsonl"
 
 # gateways, spines, leaves, external clients, HTTP services
 SIZE_TABLE: dict[TopoSize, tuple[int, int, int, int, int]] = {
@@ -174,12 +173,6 @@ class GatewayFabricModel:
     def client_on_gateway(self, gateway: str) -> Endpoint:
         return next(item for item in self.clients if item.attached_switch == gateway)
 
-    def expected_gateway_spine_link_count(self) -> int:
-        return self.gateway_count * self.spine_count
-
-    def expected_spine_leaf_link_count(self) -> int:
-        return self.spine_count * self.leaf_count
-
 
 def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
     ng, ns, nl, nc, nsvc = gateway_dimensions(topo_size)
@@ -232,7 +225,11 @@ def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
                 )
             )
 
-    def add_port(switch: str, peer: str, peer_role: str) -> None:
+    def add_port(
+        switch: str,
+        peer: str,
+        peer_role: Literal["client", "gateway", "spine", "leaf", "service"],
+    ) -> None:
         info = model.switch_info[switch]
         eth_index = len(model.ports.setdefault(switch, []))
         model.ports[switch].append(
@@ -243,7 +240,7 @@ def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
                 port_mac(info.role, info.index, eth_index),
                 eth_index + 1,
             )
-        )  # type: ignore[arg-type]
+        )
 
     for client in model.clients:
         add_port(client.attached_switch, client.name, "client")

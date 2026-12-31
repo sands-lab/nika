@@ -12,31 +12,33 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
-from nika.problems.compat import is_task_release
-from nika.workflows.benchmark.official_release import (
+from nika.incident import HEALTHY_FAILURE, join_failure_label
+from nika.release.catalog import (
+    BenchmarkRelease,
+    ReleaseError,
+)
+from nika.release.official import (
+    OFFICIAL_REPO,
+    PUBLISHED_COMMITS,
     OfficialReleaseUnavailable,
     ReleaseReference,
     ReleaseSource,
+    approved_engine_commits,
     load_reference_release,
     load_release_at,
     release_drift,
     release_tag,
 )
-from nika.workflows.benchmark.release import (
-    BenchmarkRelease,
-    ReleaseError,
-    pinned_release_tasks,
-)
-from nika.workflows.benchmark.trials import (
-    Trial,
-    expand_task_trials,
-    expand_trials,
-    parse_task_selector,
-)
+from nika.release.provenance import pinned_run_engine
+from nika.task_identity import parse_task_selector
+from nika.workflows.benchmark.run_settings import pinned_release_tasks
+from nika.workflows.benchmark.trials import Trial, expand_task_trials, expand_trials
+from nika.workflows.leaderboard.aggregate import aggregate_trial_results
 from nika.workflows.leaderboard.issues import IssueCollector, ValidationIssue
+from nika.workflows.leaderboard.schema import AggregatedMetrics, TrialResult
 
 _HASH_SUFFIX_RE = re.compile(r"__h[0-9a-f]{12}$")
-# ``case_key_for_row`` keeps this many readable characters before the hash.
+# ``task_id_for_row`` keeps this many readable characters before the hash.
 _STEM_CHARS = 28
 
 
@@ -47,7 +49,7 @@ def release_trials(release: BenchmarkRelease) -> list[Trial]:
 
 
 def task_stem(task_id: str) -> str:
-    """Readable scenario/problem prefix shared by every version of a task id."""
+    """Readable scenario/failure prefix shared by every version of a task id."""
     return _HASH_SUFFIX_RE.sub("", task_id)[:_STEM_CHARS].rstrip("_-")
 
 
@@ -59,18 +61,16 @@ class TrialCoverage:
 
 
 def _trial_field(trial: Trial, field: str):
-    return getattr(trial.task, field) if trial.task else trial.row.get(field)
+    return getattr(trial.task, field) if trial.task else (trial.row or {}).get(field)
 
 
-def submission_trials(release, trials, present_ids):
+def submission_trials(trials, present_ids):
     """Include all required trials and every twin of each submitted vendor.
 
     Vendor twins are optional per vendor, since each needs licensed images.
     Submitting any twin of a vendor requires every twin the release defines for
     that vendor, so a package cannot choose which twins count.
     """
-    if not is_task_release(release.version):
-        return trials
     submitted = {parse_task_selector(value)[0] for value in present_ids}
     vendors = {
         _trial_field(trial, "router_platform")
@@ -85,55 +85,62 @@ def submission_trials(release, trials, present_ids):
     ]
 
 
-def result_identity_mismatches(release, expected: list[Trial], results) -> list[str]:
+def trial_row(trial: Trial) -> dict:
+    """Project engine metadata and local trials onto the same catalog fields."""
+    if trial.task is None:
+        assert trial.row is not None
+        return trial.row
+    return {
+        **trial.task.model_dump(exclude_none=True, exclude={"faults"}),
+        "failures": trial.task.faults,
+        "failure": join_failure_label(trial.task.faults) or HEALTHY_FAILURE,
+    }
+
+
+def result_identity_mismatches(expected: list[Trial], results) -> list[str]:
     """Describe submitted results whose task fields disagree with the release.
 
-    Published releases keep their original validation, so they are not checked.
     Results with an unknown ``trial_id`` are left to the coverage check.
     """
-    if not is_task_release(release.version):
-        return []
     by_id = {trial.trial_id: trial for trial in expected}
     issues = []
     for result in results:
         trial = by_id.get(result.trial_id)
         if trial is None:
             continue
+        row = trial_row(trial)
         want = {
             "case_key": trial.case_key,
             "trial_index": trial.trial_index,
-            "scenario": trial.task.scenario if trial.task else trial.row["scenario"],
-            "problem": ("+".join(trial.task.faults) or "healthy")
-            if trial.task
-            else str(trial.row["problem"]),
+            "scenario": row["scenario"],
+            "problem": str(row["failure"]),
         }
+        actual = result.model_dump(by_alias=True)
         for field, value in want.items():
-            if getattr(result, field) != value:
+            if actual[field] != value:
                 issues.append(
-                    f"{result.trial_id}: {field} {getattr(result, field)!r} "
-                    f"!= release {value!r}"
+                    f"{result.trial_id}: {field} {actual[field]!r} != release {value!r}"
                 )
     return issues
 
 
-def aggregation_rows(release, trials):
-    if not is_task_release(release.version):
+def aggregation_rows(scoring: dict, trials: list[Trial]) -> list[dict] | None:
+    if scoring.get("aggregation", "trial") == "trial":
         return None
-    rows = []
-    for trial in trials:
-        if trial.trial_index != 1:
-            continue
-        if trial.task is None:
-            rows.append(trial.row)
-        else:
-            task = trial.task
-            rows.append(
-                {
-                    **task.model_dump(exclude_none=True),
-                    "problem": "+".join(task.faults) or "healthy",
-                }
-            )
-    return rows
+    return [trial_row(trial) for trial in trials if trial.trial_index == 1]
+
+
+def aggregate_release_trials(
+    release: BenchmarkRelease, expected: list[Trial], results: list[TrialResult]
+) -> AggregatedMetrics:
+    """Use identical task weights, objectives and slices for packing and both score checks."""
+    return aggregate_trial_results(
+        results,
+        n_trials_expected=len(expected),
+        primary_metric=release.primary_metric,
+        task_rows=aggregation_rows(release.scoring, expected),
+        trials_per_task=release.n_trials,
+    )
 
 
 def compare_trial_ids(
@@ -205,21 +212,98 @@ def load_reference(
     return release, reference, trials
 
 
+def check_trial_engine(
+    record: dict, run: dict, trial_id: str, issues: IssueCollector
+) -> None:
+    """Trial evidence, when present, must agree with the verified run."""
+    if "engine" not in record:
+        return
+    engine = record["engine"]
+    provenance = run.get("provenance")
+    current = provenance.get("engine") if isinstance(provenance, dict) else None
+    expected = (
+        current.get("commit")
+        if isinstance(current, dict)
+        else run.get("nika_git_commit")
+    )
+    if (
+        not isinstance(engine, dict)
+        or not expected
+        or engine.get("engine_commit", engine.get("commit")) != expected
+    ):
+        issues.add(
+            "ERROR_BENCHMARK_MISMATCH",
+            f"{trial_id}: engine commit differs from the run",
+        )
+
+
+def _check_pinned_run(
+    release: BenchmarkRelease,
+    reference: ReleaseReference,
+    run: dict,
+    issues: IssueCollector,
+) -> None:
+    """Only pre-provenance 0.1/0.2 runs at a published commit may use frontend evidence."""
+    approved = approved_engine_commits(release, reference)
+    if run.get("provenance") is None and not run.get("provenance_history"):
+        if (
+            release.version in PUBLISHED_COMMITS
+            and run.get("nika_git_commit") in approved
+        ):
+            issues.add(
+                "WARNING_RUN_COMMIT_UNVERIFIED",
+                "Legacy run has no separate engine provenance",
+            )
+            return
+        issues.add(
+            "ERROR_BENCHMARK_MISMATCH", "Missing approved engine commit provenance"
+        )
+        return
+    try:
+        pinned_run_engine(run)
+    except ValueError as exc:
+        issues.add("ERROR_BENCHMARK_MISMATCH", str(exc))
+        return
+    commit = run["provenance"]["engine"].get("commit")
+    for snapshot in [*run.get("provenance_history", []), run["provenance"]]:
+        engine = snapshot["engine"]
+        if (
+            commit not in approved
+            or engine.get("commit") != commit
+            or engine.get("dirty")
+            or engine.get("release") not in (None, release.version)
+        ):
+            issues.add(
+                "ERROR_BENCHMARK_MISMATCH",
+                f"Unapproved or inconsistent engine commit for {release.ref}: {engine.get('commit')!r}",
+            )
+            return
+
+
 def run_commit_changes(
     release: BenchmarkRelease,
     reference: ReleaseReference,
-    commit: str | None,
+    run: dict,
     issues: IssueCollector,
 ) -> list[str]:
     """Check release settings and return task ids changed at the run's commit.
 
     This catches changes that keep a task id, such as edited ground truth.
     """
+    if release.manifest.get("engine") and (
+        reference.source == "official" or release.version in PUBLISHED_COMMITS
+    ):
+        _check_pinned_run(release, reference, run, issues)
+        return []
+    commit = run.get("nika_git_commit")
     if reference.source != "official" or not commit or commit == reference.commit:
         return []
     try:
         at_commit = load_release_at(
-            reference.version, commit, split=release.split, repo=reference.repo
+            reference.version,
+            commit,
+            split=release.split,
+            repo=reference.repo or OFFICIAL_REPO,
         )
     except (OfficialReleaseUnavailable, ReleaseError) as exc:
         issues.append(

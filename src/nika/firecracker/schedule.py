@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+from collections.abc import Callable, Iterable
 from concurrent.futures import (
     FIRST_COMPLETED,
     Future,
@@ -22,7 +23,7 @@ from concurrent.futures import (
     wait,
 )
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 from nika.firecracker.base import ensure_base
 from nika.firecracker.case import (
@@ -35,7 +36,6 @@ from nika.firecracker.case import (
     wants_case_image,
 )
 from nika.firecracker.config import firecracker_settings
-from nika.firecracker.vmm import kill_pid_file
 from nika.firecracker.image import (
     META,
     build_space_mib,
@@ -48,7 +48,7 @@ from nika.firecracker.image import (
     variant_for_row,
     vm_memory_mib,
 )
-
+from nika.firecracker.vmm import kill_pid_file
 
 # Huge pages kept free beyond the admitted copies.
 HUGEPAGE_MARGIN_MIB = 512
@@ -78,13 +78,6 @@ def build_parallelism(max_parallel: int) -> int:
     """Builds to run at once, by vCPUs (huge pages and disk: see _build_admitted)."""
     by_cpu = max(1, (os.cpu_count() or 1) // firecracker_settings().vm_cpus)
     return max(1, min(max_parallel, by_cpu))
-
-
-def _build_mib(params: dict[str, Any]) -> int:
-    """Huge pages a build holds: writing the lab image touches all VM memory."""
-    if not firecracker_settings().huge_pages:
-        return 0
-    return vm_memory_mib(params)
 
 
 def _disk_mib(params: dict[str, Any]) -> int:
@@ -164,7 +157,7 @@ def prebuild_images(trials: Iterable[Any], *, max_parallel: int) -> None:
             try:
                 _build_admitted(
                     missing,
-                    mib=_build_mib,
+                    mib=hugepage_need_mib,
                     disk=_disk_mib,
                     submit=lambda p: pool.submit(ensure_image, p),
                     workers=workers,
@@ -214,12 +207,12 @@ def prebuild_cases(trials: Iterable[Any], *, max_parallel: int) -> None:
     with ProcessPoolExecutor(max_workers=workers, mp_context=context) as pool:
         _build_admitted(
             missing,
-            mib=lambda row: _build_mib(variant_for_row(row)),
+            mib=lambda row: hugepage_need_mib(variant_for_row(row)),
             disk=lambda row: _disk_mib(variant_for_row(row)),
             submit=lambda row: pool.submit(build_case_worker, row),
             workers=workers,
             label=lambda row: (
-                f"case image for {row['problem']} ({variant_for_row(row)})"
+                f"case image for {row['failure']} ({variant_for_row(row)})"
             ),
         )
 

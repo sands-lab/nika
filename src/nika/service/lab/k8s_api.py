@@ -8,13 +8,14 @@ import json
 import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
-from nika.service.lab.protocols import SupportsExec
+from nika.runtime.shared.execution import EXEC_TIMEOUT_MARKER
+from nika.service.lab.protocols import CommandExecutor
+from nika.utils.errors import NikaRuntimeError
 
 KUBECONFIG_PATH: str = "/etc/rancher/k3s/k3s.yaml"
 DEFAULT_SERVICE_CIDR: str = "10.43.0.0/16"
-DEFAULT_SERVICE_CIDR_PREFIX: int = 16
 KUBECTL_TIMEOUT_SEC: float = 60
 KUBECTL_EXEC_MARGIN_SEC: float = 15.0
 
@@ -22,7 +23,6 @@ KUBECTL_EXEC_MARGIN_SEC: float = 15.0
 # node's process list and the file would outlive the call.
 _RC_MARK = "__RC="
 _ERR_MARK = "__ERR="
-_TIMEOUT_SENTINEL = "[TIMEOUT]"
 
 
 def _ns(namespace: str | None) -> str:
@@ -39,7 +39,7 @@ def _as_int(value: str, default: int = 0) -> int:
         return default
 
 
-class K8sCommandError(RuntimeError):
+class K8sCommandError(NikaRuntimeError, RuntimeError):
     """Raised when a ``kubectl`` invocation fails or returns unusable output."""
 
 
@@ -71,9 +71,14 @@ class KubectlResult:
             ) from exc
 
 
-class K8sAPIMixin:
+class _KubernetesHost(CommandExecutor, Protocol):
+    def get_host_ip(self, node: str, /) -> str | None: ...
+    def write_file(self, node: str, path: str, content: str) -> str: ...
+
+
+class K8sAPIMixin(_KubernetesHost):
     def kubectl(
-        self: SupportsExec,
+        self,
         node: str,
         args: str,
         *,
@@ -88,7 +93,7 @@ class K8sAPIMixin:
             f"printf '\\n{_RC_MARK}%s\\n{_ERR_MARK}\\n' $?; cat $e; rm -f $e"
         )
         raw = self.exec_cmd(node, command, timeout=timeout + KUBECTL_EXEC_MARGIN_SEC)
-        if raw.startswith(_TIMEOUT_SENTINEL) or _RC_MARK not in raw:
+        if raw.startswith(EXEC_TIMEOUT_MARKER) or _RC_MARK not in raw:
             raise K8sTimeoutError(
                 f"kubectl {args!r} on {node!r} produced no exit-code marker "
                 f"(timed out or shell unavailable): {raw[:200]!r}"
@@ -110,12 +115,12 @@ class K8sAPIMixin:
         return result
 
     def kubectl_json(
-        self: SupportsExec, node: str, args: str, *, timeout: float | None = None
+        self, node: str, args: str, *, timeout: float | None = None
     ) -> Any:
         return self.kubectl(node, f"{args} -o json", timeout=timeout).json()
 
     def kubectl_jsonpath(
-        self: SupportsExec,
+        self,
         node: str,
         target: str,
         jsonpath: str,
@@ -127,7 +132,7 @@ class K8sAPIMixin:
         return self.kubectl(node, args, timeout=timeout).stdout
 
     def k8s_write_manifest(
-        self: SupportsExec, node: str, content: str, *, suffix: str = "yaml"
+        self, node: str, content: str, *, suffix: str = "yaml"
     ) -> str:
         digest = hashlib.sha1(content.encode()).hexdigest()[:10]
         path = f"/tmp/k8s-{digest}.{suffix}"
@@ -135,7 +140,7 @@ class K8sAPIMixin:
         return path
 
     def kubectl_apply_manifest(
-        self: SupportsExec, node: str, manifest: str, *, timeout: float | None = None
+        self, node: str, manifest: str, *, timeout: float | None = None
     ) -> KubectlResult:
         # The applied manifest is removed: a copy left in /tmp spells out the
         # object an injection created.
@@ -146,7 +151,7 @@ class K8sAPIMixin:
             self.exec_cmd(node, f"rm -f {shlex.quote(path)}")
 
     def k8s_object_exists(
-        self: SupportsExec,
+        self,
         node: str,
         kind: str,
         name: str,
@@ -158,7 +163,7 @@ class K8sAPIMixin:
         )
         return result.ok
 
-    def k8s_nodes(self: SupportsExec, node: str) -> list[dict[str, Any]]:
+    def k8s_nodes(self, node: str) -> list[dict[str, Any]]:
         payload = self.kubectl_json(node, "get nodes")
         nodes: list[dict[str, Any]] = []
         for item in payload.get("items", []):
@@ -185,11 +190,11 @@ class K8sAPIMixin:
             )
         return nodes
 
-    def k8s_node_names(self: SupportsExec, node: str) -> list[str]:
+    def k8s_node_names(self, node: str) -> list[str]:
         return [entry["name"] for entry in self.k8s_nodes(node) if entry["name"]]
 
     def k8s_get_object(
-        self: SupportsExec,
+        self,
         node: str,
         kind: str,
         name: str,
@@ -199,7 +204,7 @@ class K8sAPIMixin:
         return self.kubectl_json(node, f"get {kind} {name}{_ns(namespace)}")
 
     def k8s_pods(
-        self: SupportsExec,
+        self,
         node: str,
         *,
         namespace: str | None = None,
@@ -236,7 +241,7 @@ class K8sAPIMixin:
         return pods
 
     def k8s_service_endpoint_addresses(
-        self: SupportsExec, node: str, service: str, *, namespace: str
+        self, node: str, service: str, *, namespace: str
     ) -> list[str]:
         args = (
             f"get endpointslice{_ns(namespace)} "
@@ -254,15 +259,13 @@ class K8sAPIMixin:
                         addresses.append(address)
         return addresses
 
-    def k8s_service_cluster_ip(
-        self: SupportsExec, node: str, service: str, *, namespace: str
-    ) -> str:
+    def k8s_service_cluster_ip(self, node: str, service: str, *, namespace: str) -> str:
         cluster_ip = self.kubectl_jsonpath(
             node, f"service/{service}", "{.spec.clusterIP}", namespace=namespace
         ).strip()
         return "" if cluster_ip in ("", "None") else cluster_ip
 
-    def k8s_service_cidr(self: SupportsExec, node: str) -> str:
+    def k8s_service_cidr(self, node: str) -> str:
         """Return the cluster Service CIDR (k3s default ``10.43.0.0/16``)."""
         # Prefer an explicit override written by lab startup when present.
         raw = self.exec_cmd(
@@ -276,11 +279,12 @@ class K8sAPIMixin:
                 if cidr:
                     return str(cidr)
             except json.JSONDecodeError:
+                # A partial file during startup cannot supply a CIDR override.
                 pass
         return DEFAULT_SERVICE_CIDR
 
     def k8s_service_ports(
-        self: SupportsExec, node: str, service: str, *, namespace: str
+        self, node: str, service: str, *, namespace: str
     ) -> list[dict[str, Any]]:
         payload = self.k8s_get_object(node, "service", service, namespace=namespace)
         ports: list[dict[str, Any]] = []
@@ -296,7 +300,7 @@ class K8sAPIMixin:
         return ports
 
     def k8s_node_map(
-        self: SupportsExec,
+        self,
         node: str,
         *,
         devices: Iterable[str] | None = None,
@@ -331,7 +335,7 @@ class K8sAPIMixin:
         return mapping
 
     def k8s_node_for_device(
-        self: SupportsExec,
+        self,
         node: str,
         device: str,
         *,
@@ -346,7 +350,7 @@ class K8sAPIMixin:
         return mapping[device]
 
     def k8s_device_for_node(
-        self: SupportsExec,
+        self,
         node: str,
         k8s_node: str,
         *,
@@ -358,7 +362,7 @@ class K8sAPIMixin:
                 return device
         return k8s_node
 
-    def k8s_pick_workload_pod(self: SupportsExec, node: str) -> tuple[str, str] | None:
+    def k8s_pick_workload_pod(self, node: str) -> tuple[str, str] | None:
         """Pick a Running application pod (not CoreDNS / system add-ons)."""
         skip_ns = {
             "kube-system",
@@ -388,7 +392,7 @@ class K8sAPIMixin:
         return ranked[0] if ranked else None
 
     def k8s_pod_dns_ok(
-        self: SupportsExec,
+        self,
         node: str,
         query: str = "kubernetes.default.svc.cluster.local",
     ) -> bool | None:
@@ -448,7 +452,7 @@ class K8sAPIMixin:
         return None
 
     def k8s_host_dns_ok(
-        self: SupportsExec,
+        self,
         node: str,
         server: str,
         query: str = "kubernetes.default.svc.cluster.local",
@@ -460,7 +464,7 @@ class K8sAPIMixin:
             "2>/dev/null || true"
         )
         raw = self.exec_cmd(node, cmd, timeout=12) or ""
-        if raw.startswith(_TIMEOUT_SENTINEL):
+        if raw.startswith(EXEC_TIMEOUT_MARKER):
             return False
         return bool(_dns_lookup_ok(raw, query))
 

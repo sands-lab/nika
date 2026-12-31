@@ -2,7 +2,7 @@
 
 import pytest
 
-from nika.validation.symptom.corruption_probes import _egress_device
+from nika.failures.support.data_plane_probes import egress_device as _egress_device
 
 pytestmark = pytest.mark.unit
 

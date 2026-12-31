@@ -9,7 +9,7 @@ def attach_customer_site(env, host_opts: dict) -> str | None:
     if site is None:
         return None
     node = next(n for n in env.plan.nodes if n.device_name == site.provider)
-    interface = env.bgp_plan.customer_interface(node)
+    interface = site.provider_interface(node)
     collision = f"cd_{site.host_name}"
     env.lab.new_machine(site.host_name, **host_opts)
     env.declare_machine(

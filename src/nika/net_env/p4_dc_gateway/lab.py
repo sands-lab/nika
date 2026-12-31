@@ -6,34 +6,26 @@ import json
 import os
 import textwrap
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
-from Kathara.manager.Kathara import Kathara
 from Kathara.model.Lab import Lab
 
-from nika.net_env.base import NetworkEnvBase, ProbePath
-from nika.net_env.probe_intent import ProbeIntent
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER, MANAGER_DIR
-from nika.net_env.p4_dc_fabric.lab import _switch_startup
-from nika.telemetry import PROMETHEUS
-from nika.telemetry.prometheus import TEXTFILE_DIR
+from nika.net_env.base import LinkTargets, NetworkEnvBase, ProbePath
 from nika.net_env.p4_dc_gateway.topology_model import (
     BASE_IMAGE,
     CLIENT_ACCESS_MTU,
-    INT_MIRROR_PORT,
     COLLECTOR_IMAGE,
     COLLECTOR_TELEMETRY_IP,
-    CONTROLLER_IMAGE,
     CONN_TABLE_CAPACITY,
     CONNECTION_LEARNING_DELAY_MS,
-    POOL_UPDATE_INTERVAL_SEC,
+    CONTROLLER_IMAGE,
     CONTROLLER_OOB_IP,
+    INT_MIRROR_PORT,
     LB_AGENT,
-    INT_REPORTS,
     LB_AGENT_CONFIG,
     LB_AGENT_STATUS,
     NGINX_IMAGE,
-    SWITCH_IMAGE,
+    POOL_UPDATE_INTERVAL_SEC,
     VIP_IP,
     VIP_PORT,
     VIRTUAL_ROUTER_MAC,
@@ -42,7 +34,14 @@ from nika.net_env.p4_dc_gateway.topology_model import (
     build_gateway_fabric_model,
     service_gateway,
 )
-from nika.runtime.spec import NodeRole
+from nika.net_env.probe_intent import ProbeIntent
+from nika.net_env.utils.kathara.p4_fabric import (
+    INT_REPORTS,
+    MANAGER,
+    MANAGER_DIR,
+    SWITCH_IMAGE,
+    switch_startup,
+)
 from nika.net_env.utils.rack_workload import (
     FANOUT_PORT,
     bulk_downloads,
@@ -50,6 +49,9 @@ from nika.net_env.utils.rack_workload import (
     seed_for,
     web_content_commands,
 )
+from nika.runtime.spec import NodeRole
+from nika.telemetry import PROMETHEUS
+from nika.telemetry.prometheus import TEXTFILE_DIR
 from nika.traffic.workload import (
     FAN_IN_BURSTS,
     VIP_KEEPALIVE_SESSIONS,
@@ -60,6 +62,7 @@ from nika.traffic.workload import (
 
 _PKG = Path(__file__).resolve().parent
 _MANAGER = Path(__file__).resolve().parents[1] / "utils" / "kathara" / "p4rt_manager.py"
+_CLIENT = Path(__file__).resolve().parents[1] / "utils" / "kathara" / "p4rt_client.py"
 # BMv2 paths carry about 5 Mbit/s of TCP, so a 2 MB object takes a few seconds.
 LARGE_OBJECT_MB = 2
 # Every site agent answers a status poll with a block of datagrams sent back to
@@ -68,10 +71,22 @@ LARGE_OBJECT_MB = 2
 # buffer absorbs them; a 16 KB queue draining at 20 Mbit/s (5.7 ms) cannot.
 STATUS_ANSWER_DATAGRAMS = 24
 STATUS_DATAGRAM_BYTES = 1400
+# The VIP pool and the status collector share leaf_1, whose BMv2 capacity does
+# not grow with the topology. Hold the offered VIP and fan-in load at the
+# levels that every size carries without loss: VIP browsing users and VIP bulk
+# downloaders in total, and status-reporting sites.
+VIP_USERS_TOTAL = 8
+VIP_DOWNLOAD_CLIENTS = 2
+STATUS_WORKERS = 4
 
 
 class P4DcGateway(NetworkEnvBase):
-    LAB_NAME = "p4_dc_gateway"
+    LAB_NAME: ClassVar[str] = "p4_dc_gateway"
+    LINK_TARGETS = LinkTargets(corruption_percentage="10")
+    PROBE_PEERS = {
+        "client_1": "client_2",
+        "client_2": "client_1",
+    }
     TOPO_LEVEL = "medium"
     VERIFY_MAX_WAIT_SEC = 600
 
@@ -79,7 +94,6 @@ class P4DcGateway(NetworkEnvBase):
         super().__init__(**kwargs)
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.topo_size: TopoSize = topo_size
         self.model: GatewayFabricModel = build_gateway_fabric_model(topo_size)
         self.web_urls = self.model.web_urls
@@ -181,7 +195,7 @@ class P4DcGateway(NetworkEnvBase):
         for name, machine in switches.items():
             info = self.model.switch_info[name]
             ports = self.model.ports[name]
-            cmds = _switch_startup(
+            cmds = switch_startup(
                 ports,
                 info.device_id,
                 len(ports),
@@ -250,12 +264,15 @@ class P4DcGateway(NetworkEnvBase):
             self.lab.create_file_from_list(commands, f"{item.name}.startup")
 
         controller.create_file_from_path(str(_MANAGER), "p4rt_manager.py")
+        controller.create_file_from_path(str(_CLIENT), "p4rt_client.py")
         self.lab.create_file_from_list(
             [
                 f"ip addr add {CONTROLLER_OOB_IP}/24 dev eth0",
                 "ip link set eth0 up",
                 f"mkdir -p /tmp/p4_fabric {MANAGER_DIR}",
                 f"cp p4rt_manager.py {MANAGER} 2>/dev/null || cp /p4rt_manager.py {MANAGER}",
+                f"cp p4rt_client.py {MANAGER_DIR}/p4rt_client.py 2>/dev/null || "
+                f"cp /p4rt_client.py {MANAGER_DIR}/p4rt_client.py",
                 f"chmod +x {MANAGER}",
             ],
             "fabric_mgr.startup",
@@ -277,7 +294,7 @@ class P4DcGateway(NetworkEnvBase):
         super().deploy()
         from .apply import reconcile_gateway
 
-        reconcile_gateway(self._build_runtime(), self.model)
+        reconcile_gateway(self.get_runtime(), self.model)
 
     def _collector(self):
         return self.model.backend_pool[0]
@@ -286,8 +303,10 @@ class P4DcGateway(NetworkEnvBase):
         vip = f"http://{VIP_IP}"
         services = [f"http://{item.ip}" for item in self.model.services]
         processes: list[WorkloadProcess] = []
-        for client in self.model.clients:
+        users = str(max(1, VIP_USERS_TOTAL // len(self.model.clients)))
+        for index, client in enumerate(self.model.clients):
             seed = seed_for(client.name)
+            bulk = [vip, *services] if index < VIP_DOWNLOAD_CLIENTS else services
             processes += [
                 WorkloadProcess(
                     node=client.name,
@@ -298,7 +317,7 @@ class P4DcGateway(NetworkEnvBase):
                         f"{vip}/small.bin",
                         "--keepalive",
                         "--users",
-                        "4",
+                        users,
                         "--pause",
                         "2-6",
                         "--seed",
@@ -315,7 +334,7 @@ class P4DcGateway(NetworkEnvBase):
                         f"{vip}/",
                         "--keepalive",
                         "--users",
-                        "4",
+                        users,
                         "--pause",
                         "2-6",
                         "--lifetime",
@@ -341,7 +360,7 @@ class P4DcGateway(NetworkEnvBase):
                     app="browser",
                     command="downloader",
                     args=(
-                        *(f"{site}/large.bin" for site in [vip, *services]),
+                        *(f"{site}/large.bin" for site in bulk),
                         "--pause",
                         "120-300",
                         "--seed",
@@ -352,7 +371,7 @@ class P4DcGateway(NetworkEnvBase):
         collector = self._collector()
         processes += fanout_processes(
             collector.name,
-            {client.name: client.ip for client in self.model.clients},
+            {client.name: client.ip for client in self.model.clients[:STATUS_WORKERS]},
             count=STATUS_ANSWER_DATAGRAMS,
             size=STATUS_DATAGRAM_BYTES,
             period="2-4",
@@ -381,6 +400,22 @@ class P4DcGateway(NetworkEnvBase):
             ],
         )
 
+    def link_probe_target(self, ctx):
+        observer = ctx.rng.choice(self.model.clients)
+        victim = ctx.rng.choice(self.model.backend_pool)
+        return {
+            "host_name": observer.name,
+            "intf_name": "eth0",
+            "probe_dst_ip": victim.ip,
+            "observer_device": observer.name,
+        }
+
+    def p4_client_ingresses(self):
+        return [
+            {"host_name": client.attached_switch, "observer_device": client.name}
+            for client in self.model.clients
+        ]
+
     def target_roles(self) -> dict[str, list[str]]:
         roles = super().target_roles()
         clients = [h for h in roles["hosts"] if "client" in h] or roles["hosts"]
@@ -396,7 +431,7 @@ class P4DcGateway(NetworkEnvBase):
     @classmethod
     def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs) -> ProbePath:
         model = build_gateway_fabric_model(
-            topo_size if topo_size in {"s", "m", "l"} else "s"
+            topo_size if topo_size in ("s", "m", "l") else "s"
         )
         return ProbePath(
             src_host=model.clients[0].name,
@@ -404,20 +439,31 @@ class P4DcGateway(NetworkEnvBase):
             http_url=f"http://{VIP_IP}/",
             control_plane_host=model.clients[0].attached_switch,
             peer_host=model.clients[1].name,
-            # The VIP answers TCP only; its first backend answers ICMP.
-            icmp_ip=model.backend_pool[0].ip,
+            # The VIP answers TCP only. Ping a service off leaf_1, where VIP
+            # and fan-in bursts would mix into the reachability reading.
+            icmp_ip=model.services[-1].ip,
         )
+
+    def forwarding_frontend(self):
+        from nika.net_env.p4_dc_gateway.apply import PIPELINE_SOURCE
+        from nika.net_env.p4_dc_gateway.control import build_gateway_intent
+        from nika.validation.netkat.frontend import p4_frontend
+
+        return p4_frontend(self.model, build_gateway_intent, PIPELINE_SOURCE)
 
     def startup_verify_lab(self) -> dict:
         from .verify import verify_p4_dc_gateway_lab_startup
 
         return verify_p4_dc_gateway_lab_startup(
-            self._build_runtime(), self.LAB_NAME, self.model
+            self.get_runtime(), self.LAB_NAME, self.model
         )
+
+    def p4_gateway_capability(self):
+        from nika.net_env.p4_dc_gateway.capabilities import P4GatewayAdapter
+
+        return P4GatewayAdapter(self)
 
     def verify_lab(self) -> dict:
         from .verify import verify_p4_dc_gateway_lab
 
-        return verify_p4_dc_gateway_lab(
-            self._build_runtime(), self.LAB_NAME, self.model
-        )
+        return verify_p4_dc_gateway_lab(self.get_runtime(), self.LAB_NAME, self.model)

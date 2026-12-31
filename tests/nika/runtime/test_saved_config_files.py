@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from nika.runtime.shared.config_files import rewrite_saved_config_files
+from nika.platforms.exec_helpers import rewrite_saved_config_files
 
 pytestmark = pytest.mark.unit
 

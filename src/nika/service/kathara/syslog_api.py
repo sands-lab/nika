@@ -1,9 +1,10 @@
 import time
 from datetime import datetime
 
-from nika.service.lab.checked_exec import checked_exec
-from nika.service.kathara.base_api import KatharaBaseAPI, _SupportsBase
 from nika.service.kathara.telemetry_api import time_bound_seconds
+from nika.service.lab.adapters import BoundCommands
+from nika.service.lab.checked_exec import checked_exec
+from nika.service.lab.protocols import CommandExecutor
 from nika.telemetry.management import TELEMETRY_COLLECTOR
 from nika.telemetry.syslog import SYSLOG_DIR, SYSLOG_HOSTS, parse_log_line
 
@@ -17,10 +18,10 @@ def _line_seconds(value: str) -> float | None:
         return None
 
 
-class SyslogAPIMixin:
+class SyslogAPIMixin(CommandExecutor):
     """Query syslog records stored by the lab telemetry collector."""
 
-    def _syslog_hosts(self: _SupportsBase) -> dict[str, str]:
+    def _syslog_hosts(self) -> dict[str, str]:
         raw = checked_exec(self.exec_cmd, TELEMETRY_COLLECTOR, f"cat {SYSLOG_HOSTS}")
         hosts: dict[str, str] = {}
         for line in raw.splitlines():
@@ -30,7 +31,7 @@ class SyslogAPIMixin:
         return hosts
 
     def syslog_query(
-        self: _SupportsBase,
+        self,
         start_time: str,
         end_time: str | None = None,
         host: str | None = None,
@@ -90,22 +91,10 @@ class SyslogAPIMixin:
         return rows[-int(limit) :]
 
 
-class _ExecSyslog(SyslogAPIMixin):
-    """Bind ``SyslogAPIMixin`` to any lab API that implements ``exec_cmd``."""
-
-    def __init__(self, api) -> None:
-        self._api = api
-
-    def exec_cmd(self, host_name: str, command: str, timeout: float = 10) -> str:
-        return self._api.exec_cmd(host_name, command, timeout=timeout)
+class _ExecSyslog(BoundCommands, SyslogAPIMixin):
+    pass
 
 
-def syslog_query_for(api, **kwargs) -> list[dict]:
+def syslog_query_for(api: CommandExecutor, **kwargs) -> list[dict]:
     """Query syslog records through ``api.exec_cmd``."""
     return _ExecSyslog(api).syslog_query(**kwargs)
-
-
-class KatharaSyslogAPI(KatharaBaseAPI, SyslogAPIMixin):
-    """Kathara API for syslog records."""
-
-    pass

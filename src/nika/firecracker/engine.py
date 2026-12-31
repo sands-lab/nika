@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import shlex
 import secrets
-from typing import Any
+import shlex
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
+from nika.engine_protocol import API_VERSION, negotiate_api_version
 from nika.firecracker.base import (
     PROXY_PORT,
     _load_image,
@@ -20,7 +21,13 @@ from nika.firecracker.vmm import HostProxy, VsockForwarder, guest_exec, wait_htt
 
 
 def engine_variant(
-    image: str, release: str, split: str, images: list[str], scenario: str | None = None
+    image: str,
+    release: str,
+    split: str,
+    images: list[str],
+    scenario: str | None = None,
+    *,
+    api_version: int = API_VERSION,
 ) -> dict[str, Any]:
     """Tasks with the same engine and VM size share a network-free snapshot."""
     from nika.firecracker.image import vm_cpus, vm_memory_mib
@@ -32,6 +39,8 @@ def engine_variant(
             "release": release,
             "split": split,
             "images": images,
+            # Preserve existing snapshot keys for the default protocol.
+            **({"api_version": api_version} if api_version != API_VERSION else {}),
         },
         "memory_mib": vm_memory_mib(size, pinned_engine=True),
         "cpus": vm_cpus(size),
@@ -39,31 +48,35 @@ def engine_variant(
 
 
 def preflight_vm(
-    pinned: dict[str, Any],
+    image: str,
     release: str,
     split: str,
     images: list[str],
     results_root: Path,
+    *,
+    api_version: int = API_VERSION,
 ):
     """List tasks on a disposable copy, so the engine checks only guest Docker."""
-    from nika.benchmark_engine.container import image_id, resolve_engine_image
-    from nika.benchmark_engine import EngineUnsupported
     from nika.firecracker.base import ensure_base
     from nika.firecracker.trial import TrialLab
 
-    image = image_id(resolve_engine_image(pinned))
-    if not image:
-        raise EngineUnsupported("Cannot resolve the pinned engine image")
     ensure_base(system_only=True)
+    variant = engine_variant(image, release, split, images, api_version=api_version)
     return TrialLab(
-        engine_variant(image, release, split, images),
+        variant,
         trial_key=f"preflight-{secrets.token_hex(8)}",
         owner=str(results_root),
     )
 
 
 def prepare_engine(
-    uds: Path, *, image: str, release: str, images: list[str], split: str
+    uds: Path,
+    *,
+    image: str,
+    release: str,
+    images: list[str],
+    split: str,
+    api_version: int = API_VERSION,
 ) -> None:
     """Run the pinned image's own image builder while the VM has a build proxy."""
     from nika.benchmark_engine.lab_host import lab_host_engine
@@ -71,6 +84,7 @@ def prepare_engine(
     from nika.remote.client import RemoteClient
     from nika.remote.config import RemoteConfig
 
+    api_version = negotiate_api_version([api_version])
     print(f"[firecracker] loading engine {image}", flush=True)
     _load_image(uds, image)
     with closing(HostProxy(uds.parent, PROXY_PORT)):
@@ -88,7 +102,7 @@ def prepare_engine(
                 )
             )
             with lab_host_engine(
-                {"image": image},
+                {"image": image, "api": {"version": api_version}},
                 release=release,
                 results_root=Path("/home/ubuntu/results"),
                 remote=remote,
@@ -97,6 +111,7 @@ def prepare_engine(
                     raise RuntimeError(
                         f"Guest loaded engine {actual}, expected {image}"
                     )
+                client.api_version = api_version
                 client.list_tasks(release, split)
         print("[firecracker] preparing the engine's runtime images", flush=True)
         proxy = f"http://127.0.0.1:{PROXY_PORT}"

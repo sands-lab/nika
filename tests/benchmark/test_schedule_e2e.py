@@ -6,19 +6,17 @@ import subprocess
 import pytest
 import yaml
 
-from tests.support.prerequisites import docker_available
 from tests.support.schedule_assertions import assert_schedule_timing
 
 pytestmark = pytest.mark.e2e
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
+@pytest.mark.usefixtures("docker_daemon")
 def test_benchmark_timing_for_complete_task_files_and_execution_defaults(tmp_path):
-    from nika.runtime.factory import runtime_for_session
     from nika.evaluator.validity import detect_trial_validity
-    from nika.workflows.session.close import close_session
-
+    from nika.execution.session_close import close_session
     from nika.net_env.net_env_pool import get_net_env_instance
+    from nika.runtime.factory import runtime_for_session
     from nika.workflows.benchmark.inject_resolve import resolve_inject_params
 
     env = get_net_env_instance("dc_clos", topo_size="s", rendered=False)
@@ -36,18 +34,18 @@ def test_benchmark_timing_for_complete_task_files_and_execution_defaults(tmp_pat
         "rate": "100K",
     }
     cases = {
-        "healthy": {"problem": "healthy"},
-        "initial-link": {"problem": "link_down", "inject": link},
+        "healthy": {"failure": "healthy"},
+        "initial-link": {"failure": "link_down", "inject": link},
         "initial-multiple": {
-            "problems": ["link_down", "dns_record_error"],
+            "failures": ["link_down", "dns_record_error"],
             "inject": {"link_down": link, "dns_record_error": dns},
         },
         "same-failure-targets": {
             "schedule": {
                 "events": [
-                    {"problem": "link_down", "inject": link},
+                    {"failure": "link_down", "inject": link},
                     {
-                        "problem": "link_down",
+                        "failure": "link_down",
                         "inject": {"host_name": dns["host_name"], "intf_name": "eth0"},
                     },
                 ]
@@ -67,13 +65,13 @@ def test_benchmark_timing_for_complete_task_files_and_execution_defaults(tmp_pat
                         "repeat": {"every": 8, "count": 2},
                     },
                     {
-                        "problem": "link_down",
+                        "failure": "link_down",
                         "inject": link,
                         "at": 9,
                         "duration": 4,
                         "repeat": {"every": 12, "count": 2},
                     },
-                    {"problem": "dns_record_error", "inject": dns, "at": 12},
+                    {"failure": "dns_record_error", "inject": dns, "at": 12},
                 ],
             },
         },
@@ -81,9 +79,9 @@ def test_benchmark_timing_for_complete_task_files_and_execution_defaults(tmp_pat
             "schedule": {
                 "agent_start": 10,
                 "events": [
-                    {"problem": "link_down", "inject": link, "at": 1, "duration": 12},
+                    {"failure": "link_down", "inject": link, "at": 1, "duration": 12},
                     {
-                        "problem": "dns_record_error",
+                        "failure": "dns_record_error",
                         "inject": dns,
                         "at": 9,
                         "duration": 6,
@@ -95,8 +93,8 @@ def test_benchmark_timing_for_complete_task_files_and_execution_defaults(tmp_pat
         "initial-schedule": {
             "schedule": {
                 "events": [
-                    {"problem": "link_down", "inject": link},
-                    {"problem": "dns_record_error", "inject": dns},
+                    {"failure": "link_down", "inject": link},
+                    {"failure": "dns_record_error", "inject": dns},
                     {"traffic": {**burst, "protocol": "tcp"}, "at": 8, "duration": 3},
                 ],
             }

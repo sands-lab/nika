@@ -336,7 +336,7 @@
   "failure_checks": [
     {
       "name": "business-withdrawal",
-      "problem": "bgp_missing_route_advertisement",
+      "failure": "bgp_missing_route_advertisement",
       "params": {
         "host_name": "br1_edge"
       },

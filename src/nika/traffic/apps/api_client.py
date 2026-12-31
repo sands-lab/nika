@@ -25,6 +25,8 @@ def seconds_range(text: str) -> tuple[float, float]:
 
 def call(url: str, body: str | None, timeout: float) -> None:
     parts = urlsplit(url)
+    if not parts.hostname:
+        raise ValueError("HTTP URL requires a host")
     conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
     path = parts.path or "/"
     if parts.query:

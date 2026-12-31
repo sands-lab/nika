@@ -9,209 +9,55 @@ Without a native profile the environment is built exactly as before.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from importlib import import_module
-from types import MappingProxyType
-from typing import ClassVar
-
-
-@dataclass(frozen=True)
-class NativeConversion:
-    """Native configuration per converted router, plus Linux commands (such as
-    egress shaping) that the native image cannot run itself."""
-
-    configs: dict[str, str]
-    netns_commands: dict[str, tuple[str, ...]]
-
-
-@dataclass(frozen=True)
-class NativeInterface:
-    """A native router interface under its Kathara (Linux) name."""
-
-    name: str
-    address: str
-    ospf_area: str | None = None
-    # The platform's port name when it does not follow from ``name``.
-    port: str | None = None
-
-
-@dataclass(frozen=True)
-class NativeRouterNode:
-    device_name: str
-    interfaces: tuple[NativeInterface, ...]
-    loopback: str | None = None
-    # (contract VRF, native routing table) where the platform names the
-    # table that holds the design's routes differently.
-    route_tables: tuple[tuple[str, str], ...] = ()
-
-
-@dataclass(frozen=True)
-class NativeRouterPlan:
-    """Concrete native routers, as the vendor runtime verifiers address them."""
-
-    nodes: tuple[NativeRouterNode, ...]
-
-
-@dataclass(frozen=True)
-class NativeRouterValidation:
-    """Vendor projection used by specification-driven validation."""
-
-    # Linux interface name -> interface name in the Batfish snapshot (the
-    # native name, or the Linux name when the design is analyzed as FRR).
-    interface: Callable[[str], str]
-    # (config, snapshot interfaces shut down) -> Batfish snapshot file content.
-    # None when Batfish has no parser for the platform: static analysis then
-    # reads the router's routing design rendered by netlab as FRR.
-    batfish_config: Callable[[str, Sequence[str]], str] | None
-    # (node, config) -> concrete interfaces for the runtime verifier.
-    node: Callable[[str, str], NativeRouterNode]
-    # (runtime, contract, plan) -> ValidationReport for native observations.
-    verify_contract: Callable[..., object]
-    # Shell command that applies configuration lines (runtime negative controls).
-    config_command: Callable[[Sequence[str]], str]
-    route_inspection_command: str
-    # Where a deployable native configuration is installed on the Kathara
-    # machine, and the netlab device that generates it (if any).
-    config_file: str | None = None
-    netlab_device: str | None = None
-    # (router design, bound (peer, direction) policies) -> native statements
-    # NIKA appends to netlab output for capabilities netlab does not emit.
-    netlab_retained: Callable[[object, set[tuple[str, str]]], str] | None = None
-    # Capability and netlab limitation that the retained statements cover.
-    netlab_retained_capability: tuple[str, str] | None = None
-
-
-@dataclass(frozen=True)
-class NativeRouterPlatform:
-    """How a vendor module converts declared FRR routers and admits the lab."""
-
-    convert: Callable[[object, Sequence[str]], NativeConversion]
-    # Raises before any container is created (image, memory admission).
-    check_deployable: Callable[[object], None]
-    verify_max_wait_sec: int
-    validation: NativeRouterValidation | None = None
-    # (runtime, node) -> provider of failure operations; see
-    # ``nika.problems.support.router_ops``. None when no failure is supported.
-    fault_ops: Callable[[object, str], object] | None = None
-    # Most kbit/s an interface of this platform sends, when the image caps it.
-    interface_rate_kbps: int | None = None
-    # Memory one router reserves in the admission estimate (bytes).
-    memory_per_router: int = 1024**3
-
-
-# Vendor modules exposing ``PLATFORM``; add a profile here to support it.
-_PLATFORMS = {
-    "iosxr": "nika.net_env.utils.iosxr.platform",
-    "routeros": "nika.net_env.utils.routeros.platform",
-}
+from nika.net_env.contract import ValidationReport
+from nika.net_env.native_types import (
+    NativeConversion as NativeConversion,
+)
+from nika.net_env.native_types import (
+    NativeInterface as NativeInterface,
+)
+from nika.net_env.native_types import (
+    NativeRouterNode as NativeRouterNode,
+)
+from nika.net_env.native_types import (
+    NativeRouterPlan as NativeRouterPlan,
+)
+from nika.net_env.native_types import (
+    NativeRouterPlatform as NativeRouterPlatform,
+)
+from nika.net_env.native_types import (
+    NativeRouterValidation as NativeRouterValidation,
+)
+from nika.net_env.native_types import (
+    router_sketches as router_sketches,
+)
+from nika.platforms.registry import get_platform
+from nika.platforms.spec import DeviceProfile
 
 
 def platform_rate_limit_kbps(profile: str | None) -> int | None:
     """Per-interface send cap of native ``profile``'s routers, or ``None``."""
-    if profile not in _PLATFORMS:
-        return None
-    return native_platform(profile).interface_rate_kbps
-
-
-def native_profiles() -> frozenset[str]:
-    """Return the device profiles that run native router images."""
-    return frozenset(_PLATFORMS)
+    platform = get_platform(profile)
+    return platform.interface_rate_kbps if platform is not None else None
 
 
 def native_platform(profile: str) -> NativeRouterPlatform:
-    if profile not in _PLATFORMS:
-        raise ValueError(f"No native router platform for device_profile={profile!r}")
-    return import_module(_PLATFORMS[profile]).PLATFORM
+    if profile == DeviceProfile.IOSXR:
+        from nika.net_env.utils.iosxr.platform import PLATFORM
+
+        return PLATFORM
+    if profile == DeviceProfile.ROUTEROS:
+        from nika.net_env.utils.routeros.platform import PLATFORM
+
+        return PLATFORM
+    raise ValueError(f"No native router platform for device_profile={profile!r}")
 
 
-class NativeRouterEnv:
-    """Mixin for environments whose routers may run native router profiles."""
-
-    # profile -> roles whose routers that profile may replace
-    NATIVE_PROFILE_ROLES: ClassVar[Mapping[str, frozenset[str]]] = MappingProxyType({})
-    # profile -> supported topology sizes (all sizes when absent)
-    NATIVE_PROFILE_SIZES: ClassVar[Mapping[str, tuple[str, ...]]] = MappingProxyType({})
-    device_profile: str = "frr"
-    native_routers: Mapping[str, str] = MappingProxyType({})
-    native_netns_commands: Mapping[str, tuple[str, ...]] = MappingProxyType({})
-    # router -> (FRR configuration, Linux startup) it was converted from
-    native_sources: Mapping[str, tuple[str, str]] = MappingProxyType({})
-
-    def router_roles(self) -> Mapping[str, Sequence[str]]:
-        """Return router names by role for profile eligibility."""
-        raise NotImplementedError
-
-    def apply_device_profile(self, profile: str | None) -> None:
-        """Convert the routers of the eligible roles to ``profile``."""
-        if profile in (None, "frr"):
-            return
-        roles = self.NATIVE_PROFILE_ROLES.get(profile)
-        if not roles:
-            raise ValueError(
-                f"{self.LAB_NAME} does not support device_profile={profile!r}"
-            )
-        sizes = self.NATIVE_PROFILE_SIZES.get(profile)
-        size = getattr(self, "topo_size", None)
-        if sizes and size not in sizes:
-            raise ValueError(
-                f"{self.LAB_NAME} with device_profile={profile} supports size "
-                f"{', '.join(sizes)} only; size {size!r} has "
-                f"{len(self._eligible(roles))} eligible routers."
-            )
-        # Solved parameters are already bound into the FRR sketch; the
-        # platform translates them with the rest of each router's design.
-        platform = native_platform(profile)
-        names = self._eligible(roles)
-        # Keep each converted router's FRR design: completion, configuration
-        # generators and comparisons read the same sketch as the FRR deployment.
-        self.native_sources = MappingProxyType(
-            {
-                name: (
-                    self.lab.machines[name].fs.readtext("etc/frr/frr.conf"),
-                    self.lab.fs.readtext(f"{name}.startup"),
-                )
-                for name in names
-            }
-        )
-        conversion = platform.convert(self, names)
-        self.deployment_configs = conversion.configs
-        self.native_netns_commands = MappingProxyType(conversion.netns_commands)
-        self.device_profile = profile
-        self.native_routers = MappingProxyType(dict.fromkeys(names, profile))
-        # Native routers boot and apply configuration in minutes.
-        self.VERIFY_MAX_WAIT_SEC = max(
-            getattr(self, "VERIFY_MAX_WAIT_SEC", 0), platform.verify_max_wait_sec
-        )
-        self.VERIFY_RETRY_DELAY_SEC = 10
-        self.desc = (
-            f"{self.desc} Routers in roles {', '.join(sorted(roles))} run "
-            f"{profile}; other nodes run FRR/Linux."
-        )
-
-    def _eligible(self, roles) -> tuple[str, ...]:
-        by_role = self.router_roles()
-        return tuple(sorted({name for role in roles for name in by_role.get(role, ())}))
-
-    def native_lab_memory(self) -> int | None:
-        """Estimated bytes the lab needs; ``None`` without native routers."""
-        if not self.native_routers:
-            return None
-        from nika.net_env.utils.native_admission import native_lab_memory
-
-        routers = len(self.native_routers)
-        return native_lab_memory(
-            routers=routers,
-            per_router=native_platform(self.device_profile).memory_per_router,
-            hosts=len(self.lab.machines) - routers,
-        )
-
-    def deploy(self):
-        if self.native_routers:
-            native_platform(self.device_profile).check_deployable(self)
-        super().deploy()
-        for node, commands in self.native_netns_commands.items():
-            run_in_network_namespace(self, node, commands)
+def native_validation(profile: str) -> NativeRouterValidation:
+    validation = native_platform(profile).validation
+    if validation is None:
+        raise ValueError(f"Native platform {profile} has no validation projection")
+    return validation
 
 
 def design_analyzed_routers(env) -> dict[str, str]:
@@ -233,27 +79,11 @@ def require_native_validation(env) -> None:
             )
 
 
-def router_sketches(env) -> dict[str, tuple[str, str]]:
-    """Return each router's FRR design and startup, including converted routers."""
-
-    def startup(name):
-        path = f"{name}.startup"
-        return env.lab.fs.readtext(path) if env.lab.fs.exists(path) else ""
-
-    sketches = {
-        name: (machine.fs.readtext("etc/frr/frr.conf"), startup(name))
-        for name, machine in env.lab.machines.items()
-        if machine.fs and machine.fs.exists("etc/frr/frr.conf")
-    }
-    sketches.update(getattr(env, "native_sources", {}))
-    return sketches
-
-
 def native_router_plan(env) -> NativeRouterPlan:
     """Describe the environment's native routers from their concrete configs."""
     nodes = []
     for name, profile in sorted(env.native_routers.items()):
-        validation = native_platform(profile).validation
+        validation = native_validation(profile)
         nodes.append(validation.node(name, env.deployment_configs[name]))
     return NativeRouterPlan(tuple(nodes))
 
@@ -266,8 +96,6 @@ def verify_native_router_contract(env, fallback):
     use ``fallback``, the environment's FRR/Linux verifier. Results keep the
     contract's order, so reports compare across vendors.
     """
-    from nika.net_env.contract import ValidationReport
-
     routers = native_router_plan(env)
 
     def observer(intent):
@@ -287,7 +115,7 @@ def verify_native_router_contract(env, fallback):
             if profile is None:
                 report = fallback(runtime, contract=part, plan=None)
             else:
-                report = native_platform(profile).validation.verify_contract(
+                report = native_validation(profile).verify_contract(
                     runtime, part, routers
                 )
             rows.update({row.intent: row for row in report.results})
@@ -311,22 +139,3 @@ def verify_native_router_contract(env, fallback):
         )
 
     return verify
-
-
-def run_in_network_namespace(env, node: str, commands: Sequence[str]) -> None:
-    """Run Linux commands in a Kathara node's network namespace.
-
-    A short-lived NIKA helper container joins the node's namespace, so images
-    without these tools (for example ``tc`` in XRd) keep their link setup.
-    """
-    from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
-    from nika.runtime.shared.containers import docker_client
-
-    container = env._build_runtime().get_container(node)
-    docker_client().containers.run(
-        nika_image("base"),
-        ["/bin/sh", "-ec", "\n".join(commands)],
-        network_mode=f"container:{container.id}",
-        cap_add=["NET_ADMIN"],
-        remove=True,
-    )

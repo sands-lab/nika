@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from nika.utils.errors import NikaScenarioError
 
-class SndlibError(Exception):
+
+class SndlibError(NikaScenarioError):
     """Base error for SNDlib import failures."""
 
     def __init__(self, message: str, *, topology: str | None = None) -> None:

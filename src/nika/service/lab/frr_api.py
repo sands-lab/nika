@@ -8,7 +8,7 @@ import shlex
 import time
 
 from nika.service.lab.checked_exec import checked_exec
-from nika.service.lab.protocols import SupportsExec
+from nika.service.lab.protocols import CommandExecutor
 
 _BGP_ASN_ATTEMPTS = 5
 _BGP_ASN_RETRY_DELAY_SEC = 2.0
@@ -19,34 +19,19 @@ _BGP_ASN_FILE_CMD = (
 )
 
 
-class FRRAPIMixin:
+class FRRAPIMixin(CommandExecutor):
     """FRR routing daemon operations via ``exec_cmd``."""
 
-    def frr_show_route(self: SupportsExec, device_name: str) -> str:
+    def frr_show_route(self, device_name: str) -> str:
         return self.exec_cmd(device_name, "vtysh -c 'show ip route'")
 
-    def frr_exec(self: SupportsExec, device_name: str, command: str) -> str:
-        return self.exec_cmd(device_name, f"vtysh -c '{command}'")
-
-    def frr_show_running_config(self: SupportsExec, device_name: str) -> str:
+    def frr_show_running_config(self, device_name: str) -> str:
         return self.exec_cmd(device_name, "vtysh -c 'show running-config'")
 
-    def frr_get_ospf_conf(self: SupportsExec, device_name: str) -> str:
-        return self.exec_cmd(device_name, "vtysh -c 'show ip ospf'")
-
-    def frr_get_ospf_neighbors(self: SupportsExec, device_name: str) -> str:
-        return self.exec_cmd(device_name, "vtysh -c 'show ip ospf neighbor'")
-
-    def frr_get_ospf_routes(self: SupportsExec, device_name: str) -> str:
-        return self.exec_cmd(device_name, "vtysh -c 'show ip route ospf'")
-
-    def frr_get_ospf_interfaces(self: SupportsExec, device_name: str) -> str:
-        return self.exec_cmd(device_name, "vtysh -c 'show ip ospf interface'")
-
-    def frr_get_bgp_conf(self: SupportsExec, device_name: str) -> str:
+    def frr_get_bgp_conf(self, device_name: str) -> str:
         return self.exec_cmd(device_name, "vtysh -c 'show ip bgp'")
 
-    def frr_get_bgp_asn_number(self: SupportsExec, node: str) -> int:
+    def frr_get_bgp_asn_number(self, node: str) -> int:
         """Resolve local BGP ASN from live FRR state, then on-disk config.
 
         Large ISP labs can leave ``vtysh`` briefly unable to talk to bgpd even
@@ -92,18 +77,16 @@ class FRRAPIMixin:
             f"file_asn={last_file!r}"
         )
 
-    def frr_get_bgp_summary(self: SupportsExec, router_name: str) -> str:
+    def frr_get_bgp_summary(self, router_name: str) -> str:
         return self.exec_cmd(router_name, "vtysh -c 'show bgp summary'")
 
-    def frr_get_bgp_routes(
-        self: SupportsExec, router_name: str, prefix: str | None = None
-    ) -> str:
+    def frr_get_bgp_routes(self, router_name: str, prefix: str | None = None) -> str:
         if prefix:
             return self.exec_cmd(router_name, f"vtysh -c 'show ip bgp {prefix}'")
         return self.exec_cmd(router_name, "vtysh -c 'show ip bgp'")
 
     def frr_get_bgp_neighbor_stats(
-        self: SupportsExec, router_name: str, neighbor: str | None = None
+        self, router_name: str, neighbor: str | None = None
     ) -> str:
         if neighbor:
             return self.exec_cmd(
@@ -112,7 +95,7 @@ class FRRAPIMixin:
         return self.exec_cmd(router_name, "vtysh -c 'show bgp neighbors'")
 
     def frr_get_routing_state(
-        self: SupportsExec,
+        self,
         device: str,
         *,
         neighbor: str | None = None,
@@ -157,9 +140,7 @@ class FRRAPIMixin:
         )
         return "\n".join(chunks)
 
-    def frr_get_rpki_status(
-        self: SupportsExec, device: str, prefix: str | None = None
-    ) -> str:
+    def frr_get_rpki_status(self, device: str, prefix: str | None = None) -> str:
         """Return RTR connection / validation summary, optionally for one prefix."""
         chunks: list[str] = []
         chunks.append(

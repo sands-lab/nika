@@ -11,18 +11,26 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Protocol, TypedDict
 
 from nika.agents.sandbox.config import SandboxConfig
 from nika.agents.sandbox.model_calls import ModelCallLog
 
 
+class SandboxLocation(TypedDict, total=False):
+    """Service address recorded for cleanup after the host process has exited."""
+
+    sandbox_url: str | None
+    sandbox_domain: str | None
+
+
 class StreamedProcess(Protocol):
     """Command running in a sandbox, with stdout and stderr merged."""
 
-    stdout: Iterable[str] | None
+    @property
+    def stdout(self) -> Iterable[str] | None: ...
 
     def wait(self) -> int: ...
 
@@ -33,7 +41,7 @@ class StreamedProcess(Protocol):
 class SandboxCleanupResult:
     sandbox_name: str
     removed_sandbox: bool
-    removed_workspace: bool
+    removed_workspace: bool = False
 
     @property
     def did_work(self) -> bool:
@@ -154,7 +162,7 @@ class SandboxBackend(ABC):
         return {}
 
     @classmethod
-    def session_fields(cls, config: SandboxConfig) -> dict[str, str]:
+    def session_fields(cls, config: SandboxConfig) -> SandboxLocation:
         """Session record fields :meth:`cleanup_session` needs under *config*."""
         return {}
 
@@ -222,7 +230,63 @@ def cleanup_sandbox_for_session(
     Sessions record ``sandbox_backend`` before a sandboxed agent creates its
     sandbox, so a session without it has none to remove.
     """
-    name = str((session_meta or {}).get("sandbox_backend") or "").strip()
-    if not name:
+    if not session_meta or not (
+        name := str(session_meta.get("sandbox_backend") or "").strip()
+    ):
         return None
-    return backend_class(name).cleanup_session(session_meta)
+
+    from nika.agents.sandbox.workspace import (
+        SandboxWorkspace,
+        cleanup_workspace,
+        opaque_agent_workspace_dir,
+    )
+    from nika.utils.agent_session_id import resolve_agent_session_id
+
+    backend = backend_class(name)
+    try:
+        path = opaque_agent_workspace_dir(resolve_agent_session_id(session_meta))
+    except ValueError:
+        return None
+    try:
+        workspace = SandboxWorkspace(Path(session_meta.get("session_dir") or "."), path)
+    except FileNotFoundError:
+        return backend.cleanup_session(session_meta)
+    except NotADirectoryError:
+        return None
+    # A failed second launch can name an existing workspace. Do not remove
+    # the original owner's sandbox or directory in that case.
+    try:
+        identity = workspace.identity()
+    except (AttributeError, OSError):
+        identity = None
+    if not identity or identity != session_meta.get("sandbox_workspace_id"):
+        workspace.close()
+        return None
+    try:
+        result = backend.cleanup_session(session_meta)
+    finally:
+        cleanup_workspace(workspace)
+    return replace(result, removed_workspace=not path.exists()) if result else None
+
+
+def _prepare_configured_sandbox_templates_hook() -> list[str]:
+    return prepare_configured_sandbox_templates()
+
+
+def _cleanup_sandbox_for_session_hook(
+    session_meta: Mapping[str, Any] | None,
+) -> SandboxCleanupResult | None:
+    return cleanup_sandbox_for_session(session_meta)
+
+
+def ensure_sandbox_hooks_registered() -> None:
+    """Register sandbox template/cleanup hooks with :mod:`nika.execution`."""
+    from nika.execution.sandbox_hooks import register_sandbox_hooks
+
+    register_sandbox_hooks(
+        prepare_templates=_prepare_configured_sandbox_templates_hook,
+        cleanup_session=_cleanup_sandbox_for_session_hook,
+    )
+
+
+ensure_sandbox_hooks_registered()

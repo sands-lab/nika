@@ -4,11 +4,11 @@ import argparse
 import fcntl
 import json
 import os
-from pathlib import Path
 import random
 import signal
 import subprocess
 import time
+from pathlib import Path
 
 ROOT = Path("/dev/shm/archive-job")
 CONFIG = Path("/etc/archive-job.json")

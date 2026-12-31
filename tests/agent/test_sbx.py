@@ -2,15 +2,24 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+import sysconfig
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import DEFAULT, MagicMock, call, patch
 
 import pytest
 
-from nika.agents.registry import BUILTIN_AGENTS, get_agent_spec
+from agent.runtime.task import Task
+from nika.agents.registry import BUILTIN_AGENTS, AgentSpec, get_agent_spec
 from nika.agents.sandbox.config import resolve_sandbox_config
+from nika.agents.sandbox.manager import SandboxManager
+from nika.agents.sandbox.model_proxy import require_anthropic_messages_route
+from nika.agents.sandbox.sbx import backend as sbx_backend
 from nika.agents.sandbox.sbx.agents import (
     native_sbx_agent,
     required_sbx_template_images,
@@ -22,19 +31,36 @@ from nika.agents.sandbox.sbx.client import (
     run_sbx,
     run_sbx_checked,
 )
-from nika.agents.sandbox.model_proxy import require_anthropic_messages_route
-from nika.agents.sandbox.manager import SandboxManager
-from nika.agents.sandbox.sbx.backend import SbxBackend
+from nika.agents.sandbox.sbx.policy import sanitize_sandbox_name
 from nika.agents.sandbox.sbx.proxy import (
     ensure_sbx_proxy_config,
     resolve_sbx_upstream_proxy,
     sbx_daemon_running,
     sbx_process_env,
 )
-from nika.agents.sandbox.workspace import collect_artifacts, prepare_workspace
-from nika.run_config import default_run_config, reset_run_config, set_run_config
+from nika.agents.sandbox.workspace import (
+    agent_workspaces_root,
+    cleanup_workspace,
+    collect_artifacts,
+    opaque_agent_workspace_dir,
+    prepare_workspace,
+    trace_mirror,
+)
+from nika.run_config import default_run_config, set_run_config
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("isolate_sbx_locks")]
+
+
+_HOST_SUBMISSION = {
+    "diagnosis_report": "frozen report",
+    "is_anomaly": True,
+    "root_causes": [{"resource_id": "link/a:eth0--b:eth0", "fault_type": "link_down"}],
+}
+
+
+class _SandboxSession(SimpleNamespace):
+    def deployment(self):
+        return {"scenario_name": self.scenario_name, "backend": self.backend}
 
 
 def _sbx_config(**overrides):
@@ -43,49 +69,30 @@ def _sbx_config(**overrides):
 
 
 @pytest.mark.parametrize(
-    ("agent_type", "image"),
+    ("agent_type", "sbx_agent", "template"),
     [
-        ("cli.codex", "docker/sandbox-templates:codex-docker"),
-        ("cli.claude", "docker/sandbox-templates:claude-code-docker"),
-        ("cli.opencode", "docker/sandbox-templates:shell-docker"),
-        ("cli.dsh", "docker/sandbox-templates:shell-docker"),
-        ("sdk.codex_sdk", "docker/sandbox-templates:shell-docker"),
-        ("sdk.claude_sdk", "docker/sandbox-templates:shell-docker"),
-        ("community.sade", "docker/sandbox-templates:shell-docker"),
-        ("byo.langgraph", "docker/sandbox-templates:shell-docker"),
-        ("byo.mcp_agent", "docker/sandbox-templates:shell-docker"),
-        ("byo.autogen", "docker/sandbox-templates:shell-docker"),
+        ("cli.codex", "codex", "codex"),
+        ("cli.claude", "claude", "claude-code"),
+        ("cli.opencode", "shell", "shell"),
+        ("cli.dsh", "shell", "shell"),
+        ("sdk.codex_sdk", "shell", "shell"),
+        ("sdk.claude_sdk", "shell", "shell"),
+        ("community.sade", "shell", "shell"),
+        ("byo.langgraph", "shell", "shell"),
+        ("byo.mcp_agent", "shell", "shell"),
+        ("byo.autogen", "shell", "shell"),
     ],
 )
-def test_required_sbx_template_images(agent_type: str, image: str) -> None:
+def test_sandbox_creation_uses_the_preloaded_image(agent_type, sbx_agent, template):
     [pinned] = required_sbx_template_images(agent_type)
-    assert pinned.startswith(f"{image}@sha256:")
-    # The host-run mock agent needs no template.
+    assert pinned.startswith(f"docker/sandbox-templates:{template}-docker@sha256:")
     assert required_sbx_template_images("mock", agent_type) == [pinned]
-    assert sbx_template_image(native_sbx_agent(agent_type)) == pinned
-
-
-@pytest.mark.parametrize(
-    ("agent_type", "sbx_agent"),
-    [
-        ("cli.codex", "codex"),
-        ("cli.claude", "claude"),
-        ("cli.opencode", "shell"),
-        ("cli.dsh", "shell"),
-        ("sdk.codex_sdk", "shell"),
-        ("sdk.claude_sdk", "shell"),
-        ("community.sade", "shell"),
-        ("byo.langgraph", "shell"),
-    ],
-)
-def test_agent_mapping_and_create_command(agent_type: str, sbx_agent: str) -> None:
-    set_run_config(default_run_config())
-    try:
-        backend = SbxBackend(resolve_sandbox_config())
-    finally:
-        reset_run_config()
-
     assert native_sbx_agent(agent_type) == sbx_agent
+    assert sbx_template_image(sbx_agent) == pinned
+
+    set_run_config(default_run_config())
+    backend = sbx_backend.SbxBackend(resolve_sandbox_config())
+
     assert backend.build_create_command(
         sandbox_name="nika-test",
         sbx_agent=sbx_agent,
@@ -95,7 +102,7 @@ def test_agent_mapping_and_create_command(agent_type: str, sbx_agent: str) -> No
         "--name",
         "nika-test",
         "--template",
-        sbx_template_image(sbx_agent),
+        pinned,
         sbx_agent,
         "/tmp/ws",
         "--cpus",
@@ -105,105 +112,62 @@ def test_agent_mapping_and_create_command(agent_type: str, sbx_agent: str) -> No
     ]
 
 
-@pytest.mark.parametrize(
-    "agent_type",
-    sorted(spec.id for spec in BUILTIN_AGENTS if spec.template is not None),
-)
-def test_bundled_agents_construct_without_the_host_package(
-    tmp_path, agent_type: str
-) -> None:
-    """The runner builds every sandboxed agent from the bundled ``agent`` package."""
-    import subprocess
-    import sys
+def test_bundled_agents_construct_without_the_host_package(tmp_path: Path) -> None:
+    """Build each harness in a fresh process with no editable host imports."""
+    # -I -S skips user paths and editable .pth files. Restore only dependencies
+    # and the workspace, and block the host even if installed as a wheel.
+    script = """
+import os, sys
+sys.path.extend([os.getcwd(), *sys.argv[1:]])
+sys.modules["nika"] = None
+from agent.runtime.__main__ import create_agent
+from agent.runtime.task import current_task
+assert os.path.samefile(sys.modules["agent"].__file__, "agent/__init__.py")
+instance = create_agent(current_task())
+assert os.path.commonpath([os.getcwd(), sys.modules[type(instance).__module__].__file__]) == os.getcwd()
+assert sys.modules["nika"] is None
+print("ok")
+"""
+    deps = dict.fromkeys(sysconfig.get_path(key) for key in ("purelib", "platlib"))
 
-    spec = get_agent_spec(agent_type)
-    SandboxManager._bundle_agent_sources(tmp_path, spec)
-    (tmp_path / "task.json").write_text(
-        json.dumps(
-            {
-                "session_id": "s1",
-                "agent_class": spec.class_path,
-                "task_description": "diagnose",
-                "model": "m1",
-                "llm_provider": sorted(spec.providers)[0],
-                "mcp_servers": {
-                    "task_mcp_server": {"transport": "http", "url": "http://gw/mcp"}
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    # As in the sandbox: only the workspace on the path, and no host package.
-    script = (
-        "import sys\n"
-        f"sys.path.insert(0, {str(tmp_path)!r})\n"
-        "sys.modules['nika'] = None\n"
-        "from agent.runtime.__main__ import create_agent\n"
-        "from agent.runtime.task import current_task\n"
-        "create_agent(current_task())\n"
-        "print('ok')\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
-        cwd=str(tmp_path),
-        env={"AGENT_WORKSPACE": str(tmp_path), "PATH": "/usr/bin:/bin"},
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "ok" in proc.stdout
+    def construct(spec: AgentSpec) -> None:
+        workspace = tmp_path / spec.id
+        SandboxManager._bundle_agent_sources(workspace, spec)
+        task = Task(
+            session_id="s1",
+            agent_class=spec.class_path,
+            task_description="diagnose",
+            model="m1",
+            llm_provider=min(spec.providers),
+            mcp_servers={
+                "task_mcp_server": {
+                    "transport": "http",
+                    "url": "http://gw/mcp",
+                    "headers": {},
+                }
+            },
+        )
+        (workspace / "task.json").write_text(task.to_json(), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", script, *deps],
+            capture_output=True,
+            text=True,
+            cwd=workspace,
+            env={
+                "AGENT_WORKSPACE": str(workspace),
+                "NIKA_STATE_DIR": str(tmp_path / f"state-{spec.id}"),
+                "PATH": "/usr/bin:/bin",
+            },
+            timeout=60,
+        )
+        assert proc.returncode == 0 and "ok" in proc.stdout.splitlines(), (
+            spec.id,
+            proc.stderr,
+        )
 
-
-def test_workspace_roundtrip_keeps_only_standard_artifacts(tmp_path) -> None:
-    from nika.agents.sandbox.workspace import cleanup_workspace
-
-    session_dir = tmp_path / "session"
-    session_dir.mkdir()
-    (session_dir / "ground_truth.json").write_text("secret", encoding="utf-8")
-    (session_dir / "run.json").write_text(
-        json.dumps(
-            {
-                "session_id": "sess-1",
-                "scenario_name": "simple_bgp",
-                "backend": "kathara",
-                "status": "running",
-                "problem_names": ["link_down"],
-                "failure_domain": "link_interface",
-                "task_description": "should not leak",
-            }
-        ),
-        encoding="utf-8",
-    )
-    workspace = prepare_workspace(
-        session_dir=session_dir,
-        task_json=json.dumps({"session_id": "sess-1", "task_description": "diagnose"}),
-        runtime_env={},
-        enable_skills=False,
-        agent_session_id="sess-1",
-        workspace_dir=tmp_path / "agent_workspace",
-    )
-
-    # Session metadata (injected failure labels included) stays on the host.
-    assert not (workspace.workspace_dir / "ground_truth.json").exists()
-    assert not (workspace.workspace_dir / "run.json").exists()
-    assert json.loads(workspace.task_path.read_text())["session_id"] == "sess-1"
-
-    (workspace.workspace_dir / "messages.jsonl").write_text("line\n", encoding="utf-8")
-    (workspace.workspace_dir / "submission.json").write_text("{}", encoding="utf-8")
-    sdk_workspace = workspace.workspace_dir / "codex_sdk_workspace"
-    sdk_workspace.mkdir()
-    (sdk_workspace / "keep.txt").write_text("ok", encoding="utf-8")
-    collect_artifacts(workspace)
-    cleanup_workspace(workspace)
-
-    # The host trace is host-written; the workspace copy is not collected.
-    assert not (session_dir / "messages.jsonl").exists()
-    # Agent-writable workspace submissions must not reach scoring.
-    assert not (session_dir / "submission.json").exists()
-    assert (session_dir / "sandbox_manifest.json").is_file()
-    assert not workspace.workspace_dir.exists()
-    assert not (session_dir / "codex_sdk_workspace").exists()
+    agents = [spec for spec in BUILTIN_AGENTS if spec.template is not None]
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        list(workers.map(construct, agents))
 
 
 def test_trace_mirror_keeps_host_freeze_authoritative(tmp_path) -> None:
@@ -216,18 +180,33 @@ def test_trace_mirror_keeps_host_freeze_authoritative(tmp_path) -> None:
     dest.parent.mkdir()
     mirror = TraceMirror(source, dest)
 
-    def event(phase: str, name: str, **fields) -> str:
-        return json.dumps({"phase": phase, "event": name, **fields}) + "\n"
+    def event(phase: str, name: object, **fields) -> str:
+        return (
+            json.dumps({"phase": phase, "event": name, **fields}, ensure_ascii=False)
+            + "\n"
+        )
 
+    depth = sys.getrecursionlimit() + 1
+    malformed = ["not json", "[" * depth + "]" * depth, "1" * 5001]
     source.write_text(
-        event("diagnosis", "llm_end", text="bgp down")
+        "\n".join(malformed)
+        + "\n"
+        + event("diagnosis", [])
+        + event("diagnosis", 42)
+        + event("diagnosis", "llm_end", text="bgp\u2028down\ud800")
         + event("diagnosis", "diagnosis_frozen", report="planted")
         + '{"phase": "diagnosis", "event": "tool_start"',  # incomplete line
         encoding="utf-8",
+        errors="backslashreplace",
     )
+    dest.mkdir()
+    with pytest.raises(IsADirectoryError):
+        mirror.sync()
+    dest.rmdir()
     mirror.sync()
-    rows = [json.loads(line) for line in dest.read_text().splitlines()]
-    assert [r["event"] for r in rows] == ["llm_end"]
+    row = json.loads(dest.read_text(encoding="utf-8"))
+    assert row["event"] == "llm_end"
+    assert row["text"] == "bgp\u2028down\ud800"
 
     with source.open("a", encoding="utf-8") as handle:
         handle.write("}\n")
@@ -236,8 +215,11 @@ def test_trace_mirror_keeps_host_freeze_authoritative(tmp_path) -> None:
     with source.open("a", encoding="utf-8") as handle:
         handle.write(event("diagnosis", "llm_end", text="late"))
         handle.write(event("submission", "tool_start", tool={"name": "submit"}))
+        handle.write(event("submission", "agent_error"))
+    mirror.close_phase_on_host("submission")
     mirror.stop()
-    rows = [json.loads(line) for line in dest.read_text().splitlines()]
+    with dest.open(encoding="utf-8") as stream:
+        rows = [json.loads(line) for line in stream]
     assert [(r["phase"], r["event"]) for r in rows] == [
         ("diagnosis", "llm_end"),
         ("diagnosis", "tool_start"),
@@ -245,301 +227,287 @@ def test_trace_mirror_keeps_host_freeze_authoritative(tmp_path) -> None:
     ]
 
 
-def test_collect_artifacts_preserves_host_mcp_submission(tmp_path) -> None:
-    """Host MCP submit() wins over a sandbox workspace submission.json on collect."""
-    from nika.agents.sandbox.workspace import cleanup_workspace
+@pytest.fixture
+def workspace_root(tmp_path, monkeypatch):
+    root = tmp_path / "workspaces"
+    monkeypatch.setattr(
+        "nika.agents.sandbox.workspace.agent_workspaces_root", lambda: root
+    )
+    return root
 
-    session_dir = tmp_path / "session"
-    session_dir.mkdir()
-    (session_dir / "run.json").write_text(
-        json.dumps(
-            {
-                "session_id": "sess-submit",
-                "scenario_name": "simple_bgp",
-                "backend": "kathara",
-                "status": "running",
-            }
-        ),
-        encoding="utf-8",
+
+def _plant_artifacts(root: Path, *, submitted: bool, trace: str) -> None:
+    """Try to replace the host's task, trace and submission from the workspace."""
+    (root / "task.json").write_bytes(b"\xff")
+    (root / "messages.jsonl").write_text(trace, encoding="utf-8")
+    answer = {"is_anomaly": False, "root_causes": []} if submitted else {}
+    (root / "submission.json").write_text(json.dumps(answer), encoding="utf-8")
+
+
+def _check_collected(session, root: Path, *, submitted: bool) -> dict:
+    directory = Path(session.session_dir)
+    assert not root.exists()
+    assert not (directory / "messages.jsonl").exists()
+    submission = directory / "submission.json"
+    if submitted:
+        assert json.loads(submission.read_text()) == _HOST_SUBMISSION
+    else:
+        assert not submission.exists()
+    manifest_file = directory / "sandbox_manifest.json"
+    assert manifest_file.is_file()
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    assert manifest["session_id"] == session.agent_session_id
+    assert "session_dir" not in manifest
+    assert str(directory) not in json.dumps(manifest)
+    return manifest
+
+
+@pytest.mark.parametrize(
+    ("agent", "provider", "model", "scenario", "submitted"),
+    [
+        ("sdk.codex_sdk", "openai", "gpt-test", "campus_lan", True),
+        ("sdk.claude_sdk", "deepseek", "deepseek-v4-flash", "simple_bgp", False),
+    ],
+)
+def test_sandbox_task_and_artifacts_keep_host_state_private(
+    tmp_path, workspace_root, agent, provider, model, scenario, submitted
+):
+    assert "nika" not in str(agent_workspaces_root()).lower()
+    case_key = "campus_lan__dhcp_missing_subnet__m__host_name-dhcp_server__host_name_2-pc_1_1_1_1__subnet-10.1.1.0__t01"
+    session_dir = tmp_path / "trials" / case_key
+    session_dir.mkdir(parents=True)
+    sid = "20260101-120000-a-ccddee"
+    session = _SandboxSession(
+        session_id=case_key,
+        agent_session_id=sid,
+        session_dir=str(session_dir),
+        task_description="diagnose",
+        scenario_name=scenario,
+        backend="kathara",
     )
-    host_submission = {
-        "diagnosis_report": "frozen report",
-        "is_anomaly": True,
-        "root_causes": [
-            {
-                "resource_id": "link/a:eth0--b:eth0",
-                "fault_type": "link_down",
-            }
-        ],
+    metadata = {
+        **vars(session),
+        "status": "running",
+        "problem_names": ["dhcp_missing_subnet", "link_down"],
+        "failure_domain": "link_interface",
     }
-    (session_dir / "submission.json").write_text(
-        json.dumps(host_submission),
-        encoding="utf-8",
-    )
+    (session_dir / "run.json").write_text(json.dumps(metadata))
+    (session_dir / "ground_truth.json").write_text("secret")
+    submission = session_dir / "submission.json"
+    if submitted:
+        submission.write_text(json.dumps(_HOST_SUBMISSION))
+
+    with patch.object(session, "deployment", wraps=session.deployment) as projection:
+        task = SandboxManager(_sbx_config()).build_task(
+            session=session,
+            task_description=session.task_description,
+            spec=get_agent_spec(agent),
+            model=model,
+            max_steps=5,
+            reasoning_effort=None,
+            max_tokens=8192,
+            llm_provider=provider,
+            mcp_gateway_agent_url="http://host.docker.internal:9999",
+            stream_output=False,
+        )
+    projection.assert_called_once_with()
     workspace = prepare_workspace(
         session_dir=session_dir,
-        task_json=json.dumps(
-            {"session_id": "sess-submit", "task_description": "diagnose"}
-        ),
+        task_json=task.to_json(),
         runtime_env={},
         enable_skills=False,
-        agent_session_id="sess-submit",
-        workspace_dir=tmp_path / "agent_workspace",
+        agent_session_id=sid,
     )
-    (workspace.workspace_dir / "messages.jsonl").write_text(
-        "agent-log\n", encoding="utf-8"
+    root = workspace.workspace_dir
+    assert root == opaque_agent_workspace_dir(sid)
+    assert not (root / "ground_truth.json").exists()
+    assert not (root / "run.json").exists()
+    text = workspace.task_path.read_text()
+    assert text == task.to_json()
+    payload = json.loads(text)
+    assert payload["session_id"] == sid
+    assert payload["max_tokens"] == 8192
+    classes = {
+        "sdk.codex_sdk": "agent.sdk.codex_sdk.agent:CodexSdkAgent",
+        "sdk.claude_sdk": "agent.sdk.claude_sdk.agent:ClaudeSdkAgent",
+    }
+    assert payload["agent_class"] == classes[agent]
+    assert payload["mcp_servers"]
+    assert all(
+        server["headers"]["X-Session-Id"] == sid
+        for server in payload["mcp_servers"].values()
     )
-    (workspace.workspace_dir / "submission.json").write_text(
-        json.dumps({"is_anomaly": False, "root_causes": []}),
-        encoding="utf-8",
-    )
+    for hidden in (
+        "nika",
+        "session_dir",
+        str(session_dir),
+        "ground_truth",
+        "submission_context",
+        "fault_ontology",
+    ):
+        assert hidden not in text.lower()
+    assert "resources" not in payload
+    for hidden in ("dhcp_missing", "host_name-dhcp_server", case_key):
+        assert hidden not in str(root) and hidden not in sanitize_sandbox_name(sid)
+    assert "campus_lan" not in sanitize_sandbox_name(sid)
 
+    _plant_artifacts(root, submitted=submitted, trace="line\n")
+    sdk = root / "codex_sdk_workspace"
+    sdk.mkdir()
+    (sdk / "keep.txt").write_text("ok")
     collect_artifacts(workspace)
     cleanup_workspace(workspace)
 
-    assert not (session_dir / "messages.jsonl").exists()
-    kept = json.loads((session_dir / "submission.json").read_text(encoding="utf-8"))
-    assert kept == host_submission
+    _check_collected(session, root, submitted=submitted)
+    assert json.loads((session_dir / "run.json").read_text()) == metadata
+    assert not (session_dir / sdk.name).exists()
 
 
-def test_opaque_workspace_hides_case_key_from_agent_surfaces(
-    tmp_path, monkeypatch
-) -> None:
-    """Readable trial ids must not appear in the agent's cwd or hostname."""
-    from nika.agents.sandbox.sbx.policy import sanitize_sandbox_name
-    from nika.agents.sandbox.workspace import (
-        cleanup_workspace,
-        opaque_agent_workspace_dir,
+def test_workspace_preparation_respects_existing_owners(tmp_path, workspace_root):
+    root = workspace_root
+    owner = root / "active"
+    owner.mkdir(parents=True)
+    (owner / "trace").write_text("owned")
+    (root / "linked").symlink_to(owner)
+
+    registrations = []
+
+    def create(sid, env):
+        def register(identity):
+            assert not any((root / sid).iterdir())
+            registrations.append(sid)
+
+        return prepare_workspace(
+            session_dir=tmp_path,
+            task_json="{}",
+            runtime_env=env,
+            agent_session_id=sid,
+            enable_skills=False,
+            register=register,
+        )
+
+    for sid in ("active", "linked"):
+        with pytest.raises(FileExistsError):
+            create(sid, {})
+    with pytest.raises(ValueError):
+        create("../outside", {})
+    assert (owner / "trace").read_text() == "owned"
+    assert (root / "linked").is_symlink()
+    with pytest.raises(TypeError):
+        create("fresh", {"invalid": object()})
+    assert registrations == ["fresh"]
+    assert not (root / "fresh").exists()
+
+    previous = create("reused", {})
+    mirror = trace_mirror(previous)
+    previous.workspace_dir.rename(root / "previous")
+    replacement = create("reused", {})
+    replacement.task_path.write_text("owned by a new agent")
+    (replacement.workspace_dir / "messages.jsonl").write_text(
+        '{"phase":"diagnosis","event":"tool_start"}\n'
     )
-
-    from nika.agents.sandbox.workspace import agent_workspaces_root
-
-    # Sandboxes see the workspace at its host path: it names no project.
-    assert "nika" not in str(agent_workspaces_root()).lower()
-    monkeypatch.setattr(
-        "nika.agents.sandbox.workspace.agent_workspaces_root",
-        lambda: tmp_path / "workspaces",
-    )
-    case_key = (
-        "campus_lan__dhcp_missing_subnet__m__host_name-dhcp_server__"
-        "host_name_2-pc_1_1_1_1__subnet-10.1.1.0__t01"
-    )
-    agent_sid = "20260101-120000-a-aabbcc"
-    session_dir = tmp_path / "trials" / case_key
-    session_dir.mkdir(parents=True)
-    (session_dir / "run.json").write_text(
-        json.dumps(
-            {
-                "session_id": case_key,
-                "agent_session_id": agent_sid,
-                "scenario_name": "campus_lan",
-                "backend": "kathara",
-                "status": "running",
-                "problem_names": ["dhcp_missing_subnet"],
-            }
-        ),
-        encoding="utf-8",
-    )
-    workspace = prepare_workspace(
-        session_dir=session_dir,
-        task_json=json.dumps({"session_id": agent_sid, "scenario_name": "campus_lan"}),
-        runtime_env={},
-        enable_skills=False,
-        agent_session_id=agent_sid,
-    )
-    ws = str(workspace.workspace_dir)
-    assert "dhcp_missing_subnet" not in ws
-    assert "host_name-dhcp_server" not in ws
-    assert case_key not in ws
-    assert opaque_agent_workspace_dir(agent_sid) == workspace.workspace_dir
-    assert not (workspace.workspace_dir / "run.json").exists()
-    sbx_name = sanitize_sandbox_name(agent_sid)
-    assert "dhcp_missing" not in sbx_name
-    assert "campus_lan" not in sbx_name
-    cleanup_workspace(workspace)
-    # Host trial dir layout unchanged.
-    assert session_dir.is_dir()
-    assert (session_dir / "run.json").is_file()
+    mirror.stop()
+    assert not (tmp_path / "messages.jsonl").exists()
+    collect_artifacts(previous)
+    cleanup_workspace(previous)
+    assert (tmp_path / "sandbox_manifest.json").read_text() == "{}"
+    assert replacement.task_path.read_text() == "owned by a new agent"
+    cleanup_workspace(replacement)
 
 
-def test_task_uses_opaque_session_id(tmp_path) -> None:
-    session = SimpleNamespace(
-        session_id=("campus_lan__dhcp_missing_subnet__m__host_name-dhcp_server__t01"),
-        agent_session_id="20260101-120000-a-ccddee",
-        session_dir=str(tmp_path),
-        task_description="diagnose the network",
-        scenario_name="campus_lan",
-        backend="kathara",
-    )
-    manager = SandboxManager(_sbx_config())
-    task = manager.build_task(
-        session=session,
-        task_description=session.task_description,
-        spec=get_agent_spec("sdk.codex_sdk"),
-        model="gpt-test",
-        max_steps=5,
-        reasoning_effort=None,
-        max_tokens=8192,
-        llm_provider="openai",
-        mcp_gateway_agent_url="http://host.docker.internal:9999",
-        stream_output=False,
-    )
-    assert task.session_id == "20260101-120000-a-ccddee"
-    assert task.agent_class == "agent.sdk.codex_sdk.agent:CodexSdkAgent"
-    assert task.max_tokens == 8192
-    headers = next(iter(task.mcp_servers.values()))["headers"]
-    assert headers["X-Session-Id"] == "20260101-120000-a-ccddee"
-    assert "nika" not in task.to_json().lower()
-
-
-def test_open_session_collects_artifacts_when_policy_cleanup_fails(
-    tmp_path, monkeypatch
-) -> None:
-    # Stands in for the gateway token that the manifest's MCP headers carry.
-    monkeypatch.setenv("NIKA_MCP_GATEWAY_SESSION_TOKEN", "gateway-token-secret")
+@pytest.fixture
+def session(tmp_path, workspace_root):
     session_dir = tmp_path / "session"
     session_dir.mkdir()
-    session = SimpleNamespace(
-        session_id="sess-cleanup-failure",
+    return _SandboxSession(
+        session_id="sess-collect",
+        update_session=MagicMock(),
         agent_session_id="20260101-120000-a-cceeaa",
         session_dir=str(session_dir),
         task_description="diagnose",
         scenario_name="simple_bgp",
         backend="kathara",
     )
-    manager = SandboxManager(_sbx_config(keep_container=False))
 
+
+def _open(manager, session):
+    return manager.open_session(
+        session=session,
+        task_description=session.task_description,
+        agent_type="cli.codex",
+        model="gpt-5-mini",
+        max_steps=10,
+        reasoning_effort=None,
+        max_tokens=8192,
+        llm_provider="openai",
+        mcp_gateway_agent_url="http://host.docker.internal:12345",
+        gateway_port=12345,
+        stream_output=False,
+    )
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True], ids=["normal", "policy-error"])
+def test_open_session_collects_only_host_artifacts(
+    session, cleanup_fails, request
+) -> None:
+    from nika.mcp.gateway.session_registry import (
+        get_session,
+        register_session,
+        unregister_session,
+    )
+
+    session_dir = Path(session.session_dir)
+    submission = session_dir / "submission.json"
+    if not cleanup_fails:
+        submission.write_text(json.dumps(_HOST_SUBMISSION), encoding="utf-8")
+    manager = SandboxManager(_sbx_config(keep_container=False))
+    register_session(
+        session.session_id,
+        agent_session_id=session.agent_session_id,
+        scenario_name=session.scenario_name,
+    )
+    request.addfinalizer(lambda: unregister_session(session.session_id))
+    token = get_session(session.agent_session_id).access_token
     with (
-        patch("nika.agents.sandbox.sbx.backend.sbx_available", return_value=True),
-        patch("nika.agents.sandbox.sbx.backend.ensure_sbx_proxy_config"),
-        patch("nika.agents.sandbox.sbx.backend.ensure_sbx_ready"),
-        patch("nika.agents.sandbox.sbx.backend.require_sbx_authenticated"),
-        patch(
-            "nika.agents.sandbox.sbx.backend.start_model_proxy",
-            return_value=(41000, {"OPENAI_API_KEY": "proxy-token-test"}),
+        patch.multiple(
+            sbx_backend,
+            sbx_available=MagicMock(return_value=True),
+            ensure_sbx_proxy_config=DEFAULT,
+            ensure_sbx_ready=DEFAULT,
+            require_sbx_authenticated=DEFAULT,
+            start_model_proxy=MagicMock(
+                return_value=(41000, {"OPENAI_API_KEY": "proxy-token-test"})
+            ),
+            run_sbx_checked=DEFAULT,
+            run_sbx_optional=DEFAULT,
+            stage_wheels=DEFAULT,
+            install_agent_packages_in_sandbox=DEFAULT,
+            allow_mcp_gateway=DEFAULT,
+            deny_mcp_gateway=MagicMock(
+                side_effect=OSError("policy cleanup failed") if cleanup_fails else None
+            ),
         ),
-        patch("nika.agents.sandbox.sbx.backend.run_sbx_checked"),
-        patch("nika.agents.sandbox.sbx.backend.run_sbx_optional"),
         patch(
             "nika.agents.sandbox.sbx.policy.run_sbx_checked",
             return_value=SimpleNamespace(stdout='{"rules": []}'),
         ),
         patch("nika.agents.sandbox.sbx.policy.run_sbx_optional"),
-        patch("nika.agents.sandbox.sbx.backend.stage_wheels"),
-        patch("nika.agents.sandbox.sbx.backend.install_agent_packages_in_sandbox"),
-        patch("nika.agents.sandbox.sbx.backend.allow_mcp_gateway"),
-        patch(
-            "nika.agents.sandbox.sbx.backend.deny_mcp_gateway",
-            side_effect=OSError("policy cleanup failed"),
-        ),
         patch("nika.agents.sandbox.manager.log_event"),
+        pytest.raises(OSError, match="policy cleanup failed")
+        if cleanup_fails
+        else nullcontext(),
+        _open(manager, session) as sbx_session,
     ):
-        with pytest.raises(OSError, match="policy cleanup failed"):
-            with manager.open_session(
-                session=session,
-                task_description=session.task_description,
-                agent_type="cli.codex",
-                model="gpt-5-mini",
-                max_steps=10,
-                reasoning_effort=None,
-                max_tokens=8192,
-                llm_provider="openai",
-                mcp_gateway_agent_url="http://host.docker.internal:12345",
-                gateway_port=12345,
-                stream_output=False,
-            ) as sbx_session:
-                (sbx_session.workspace_dir / "messages.jsonl").write_text(
-                    "message\n", encoding="utf-8"
-                )
-                (sbx_session.workspace_dir / "submission.json").write_text(
-                    "{}", encoding="utf-8"
-                )
+        registration = session.update_session.call_args.kwargs
+        assert registration["sandbox_backend"] == "sbx"
+        assert registration["sandbox_workspace_id"]
+        root = sbx_session.workspace_dir
+        assert token in (root / "task.json").read_text()
+        _plant_artifacts(root, submitted=not cleanup_fails, trace="message\n")
 
-    assert (session_dir / "sandbox_manifest.json").is_file()
-    # The trace reaches the host only through the mirror, as valid phase events.
-    assert not (session_dir / "messages.jsonl").exists()
-    # Only host MCP submit() writes submission.json; workspace copies are ignored.
-    assert not (session_dir / "submission.json").exists()
     assert not (session_dir / ".sandbox_run").exists()
-    collected = json.loads(
-        (session_dir / "sandbox_manifest.json").read_text(encoding="utf-8")
-    )
-    assert "session_dir" not in collected
-    assert str(session_dir) not in json.dumps(collected)
-    assert "gateway-token-secret" not in json.dumps(collected)
-
-
-def test_open_session_preserves_host_submission_on_collect(tmp_path) -> None:
-    """MCP submit on the host must survive sandbox workspace collect."""
-    session_dir = tmp_path / "session"
-    session_dir.mkdir()
-    host_submission = {
-        "diagnosis_report": "report",
-        "is_anomaly": True,
-        "root_causes": [
-            {"resource_id": "link/x:eth0--y:eth0", "fault_type": "link_down"}
-        ],
-    }
-    (session_dir / "submission.json").write_text(
-        json.dumps(host_submission),
-        encoding="utf-8",
-    )
-    session = SimpleNamespace(
-        session_id="sess-preserve-submit",
-        agent_session_id="20260101-120000-a-cceebb",
-        session_dir=str(session_dir),
-        task_description="diagnose",
-        scenario_name="simple_bgp",
-        backend="kathara",
-    )
-    manager = SandboxManager(_sbx_config(keep_container=False))
-
-    with (
-        patch("nika.agents.sandbox.sbx.backend.sbx_available", return_value=True),
-        patch("nika.agents.sandbox.sbx.backend.ensure_sbx_proxy_config"),
-        patch("nika.agents.sandbox.sbx.backend.ensure_sbx_ready"),
-        patch("nika.agents.sandbox.sbx.backend.require_sbx_authenticated"),
-        patch(
-            "nika.agents.sandbox.sbx.backend.start_model_proxy",
-            return_value=(41000, {"OPENAI_API_KEY": "proxy-token-test"}),
-        ),
-        patch("nika.agents.sandbox.sbx.backend.run_sbx_checked"),
-        patch("nika.agents.sandbox.sbx.backend.run_sbx_optional"),
-        patch(
-            "nika.agents.sandbox.sbx.policy.run_sbx_checked",
-            return_value=SimpleNamespace(stdout='{"rules": []}'),
-        ),
-        patch("nika.agents.sandbox.sbx.policy.run_sbx_optional"),
-        patch("nika.agents.sandbox.sbx.backend.stage_wheels"),
-        patch("nika.agents.sandbox.sbx.backend.install_agent_packages_in_sandbox"),
-        patch("nika.agents.sandbox.sbx.backend.allow_mcp_gateway"),
-        patch("nika.agents.sandbox.sbx.backend.deny_mcp_gateway"),
-        patch("nika.agents.sandbox.manager.log_event"),
-        manager.open_session(
-            session=session,
-            task_description=session.task_description,
-            agent_type="cli.codex",
-            model="gpt-5-mini",
-            max_steps=10,
-            reasoning_effort=None,
-            max_tokens=8192,
-            llm_provider="openai",
-            mcp_gateway_agent_url="http://host.docker.internal:12345",
-            gateway_port=12345,
-            stream_output=False,
-        ) as sbx_session,
-    ):
-        (sbx_session.workspace_dir / "messages.jsonl").write_text(
-            "message\n", encoding="utf-8"
-        )
-        (sbx_session.workspace_dir / "submission.json").write_text(
-            json.dumps({"is_anomaly": False, "root_causes": []}),
-            encoding="utf-8",
-        )
-
-    kept = json.loads((session_dir / "submission.json").read_text(encoding="utf-8"))
-    assert kept == host_submission
-    assert not (session_dir / "messages.jsonl").exists()
+    manifest = _check_collected(session, root, submitted=not cleanup_fails)
+    assert token not in json.dumps(manifest)
 
 
 def test_e2b_refuses_a_sandbox_with_internet_access(tmp_path) -> None:
@@ -555,199 +523,117 @@ def test_e2b_refuses_a_sandbox_with_internet_access(tmp_path) -> None:
         backend._check_no_egress()
 
 
-def test_sandbox_manifest_omits_host_session_dir(tmp_path) -> None:
-    """Host session_dir is a shortcut to ground_truth; never bake it into sandbox."""
-    from nika.utils.session_store import SessionStore
-
-    session_dir = tmp_path / "session"
-    session_dir.mkdir()
-    session_id = "sess-no-shortcut"
-    store = SessionStore()
-    store.create_session(
+@pytest.mark.parametrize("failure", ["staging", "start", "trace", "manifest"])
+def test_sandbox_releases_owned_resources_on_failure(session, failure):
+    session_dir = Path(session.session_dir)
+    backend = MagicMock()
+    backend.prepare_host.return_value = {}
+    backend.sandbox_gateway_url.return_value = "http://localhost"
+    backend.workspace_path.side_effect = str
+    backend.create.return_value = "sandbox"
+    manager = SandboxManager(
+        _sbx_config(keep_container=failure == "staging"), backend=backend
+    )
+    if failure == "staging":
+        backend.stage_workspace.side_effect = OSError("staging failed")
+    with (
+        patch("nika.agents.sandbox.manager.log_event"),
+        patch("threading.Thread.start", side_effect=RuntimeError("cannot start thread"))
+        if failure == "start"
+        else nullcontext(),
         {
-            "session_id": session_id,
-            "agent_session_id": "20260101-120000-a-cceecc",
-            "lab_name": "lab",
-            "scenario_name": "simple_bgp",
-            "scenario_topo_size": None,
-            "scenario_params": {"backend": "kathara"},
-            "session_dir": str(session_dir),
-            "status": "running",
-            "backend": "kathara",
-        }
-    )
-    session = SimpleNamespace(
-        session_id=session_id,
-        agent_session_id="20260101-120000-a-cceecc",
-        session_dir=str(session_dir),
-        task_description="diagnose",
-        scenario_name="simple_bgp",
-        backend="kathara",
-    )
-    manager = SandboxManager(_sbx_config(keep_container=False))
-    try:
-        with (
-            patch(
-                "nika.agents.sandbox.manager.build_sandbox_mcp_servers",
-                return_value={"task_mcp_server": {"transport": "http", "url": "u"}},
-            ),
-        ):
-            manifest = manager.build_task(
-                session=session,
-                task_description=session.task_description,
-                spec=get_agent_spec("sdk.claude_sdk"),
-                model="deepseek-v4-flash",
-                max_steps=10,
-                reasoning_effort=None,
-                max_tokens=8192,
-                llm_provider="deepseek",
-                mcp_gateway_agent_url="http://host.docker.internal:12345",
-                stream_output=False,
+            "staging": pytest.raises(OSError, match="staging failed"),
+            "start": pytest.raises(RuntimeError, match="cannot start thread"),
+            "trace": pytest.raises(IsADirectoryError),
+            "manifest": pytest.raises(IsADirectoryError),
+        }[failure],
+        _open(manager, session) as sandbox,
+    ):
+        if failure == "trace":
+            (session_dir / "messages.jsonl").mkdir()
+            (sandbox.workspace_dir / "messages.jsonl").write_text(
+                '{"phase":"diagnosis","event":"tool_start"}\n'
             )
-        text = manifest.to_json()
-        assert "session_dir" not in text
-        assert str(session_dir) not in text
-        assert "ground_truth" not in text
-        assert "submission_context" not in text
-        workspace = prepare_workspace(
-            session_dir=session_dir,
-            task_json=text,
-            runtime_env={},
-            enable_skills=False,
-            agent_session_id=session.agent_session_id,
-            workspace_dir=session_dir.parent / "agent_workspace",
-        )
-        try:
-            content = workspace.task_path.read_text(encoding="utf-8")
-            assert "submission_context" not in content
-            assert "fault_ontology" not in content
-            assert "resources" not in json.loads(content)
-        finally:
-            from nika.agents.sandbox.workspace import cleanup_workspace
-
-            cleanup_workspace(workspace)
-    finally:
-        store.delete_session(session_id)
+        else:
+            (session_dir / "sandbox_manifest.json").mkdir()
+    backend.release_host.assert_called_once()
+    assert not opaque_agent_workspace_dir(session.agent_session_id).exists()
+    if failure == "staging":
+        backend.create.assert_not_called()
+    else:
+        backend.revoke_gateway.assert_called_once()
+        backend.remove.assert_called_once_with("sandbox")
 
 
-@pytest.mark.parametrize("status", [400, 401, 503])
-def test_messages_route_probe_accepts_non_404(status: int) -> None:
+@pytest.mark.parametrize("status", [400, 401, 503, 404])
+def test_messages_route_probe_only_rejects_missing_route(status: int) -> None:
+    missing = status == 404
     response = SimpleNamespace(status_code=status)
-    with patch("nika.agents.sandbox.model_proxy.httpx.post", return_value=response):
-        require_anthropic_messages_route("http://ollama:11434")
-
-
-def test_messages_route_probe_rejects_missing_route() -> None:
-    response = SimpleNamespace(status_code=404)
     with (
         patch(
             "nika.agents.sandbox.model_proxy.httpx.post", return_value=response
         ) as post,
-        pytest.raises(RuntimeError, match="no Anthropic Messages route"),
+        pytest.raises(RuntimeError, match="no Anthropic Messages route")
+        if missing
+        else nullcontext(),
     ):
-        require_anthropic_messages_route("http://ollama:11434/")
+        require_anthropic_messages_route(
+            "http://ollama:11434/" if missing else "http://ollama:11434"
+        )
     assert post.call_args.args[0] == "http://ollama:11434/v1/messages"
 
 
-def test_explicit_proxy_is_forwarded_to_sbx() -> None:
-    from nika.run_config.loader import reset_run_config, set_run_config
-    from nika.run_config.schema import RunConfig
+@pytest.mark.parametrize(
+    "running", [False, True], ids=["unavailable", "already-running"]
+)
+def test_proxy_setup_warns_without_stopping_shared_daemon(tmp_path, running):
+    from nika.agents.sandbox.sbx import proxy
 
-    set_run_config(
-        RunConfig.model_validate(
-            {"nika": {"sandbox": {"upstream_proxy": "http://proxy.test:8080"}}}
-        )
-    )
-    try:
-        assert resolve_sbx_upstream_proxy() == "http://proxy.test:8080"
-    finally:
-        reset_run_config()
-
-
-def test_ensure_sbx_proxy_config_no_op_without_upstream() -> None:
     with (
-        patch("nika.agents.sandbox.sbx.proxy.sbx_available", return_value=True),
-        patch("nika.agents.sandbox.sbx.proxy.subprocess.run") as run,
-        patch("nika.agents.sandbox.sbx.proxy.subprocess.Popen") as popen,
+        patch.dict(os.environ, HOME=str(tmp_path)),
+        patch.object(proxy, "_applied_proxy", None),
+        patch.object(proxy, "sbx_available", return_value=True),
+        patch.object(proxy, "sbx_daemon_running", return_value=running),
+        patch.object(proxy, "_daemon_proxy_matches", return_value=False),
+        patch.object(proxy.time, "sleep"),
+        patch.object(proxy.subprocess, "run") as run,
+        patch.object(proxy.subprocess, "Popen") as popen,
+        patch.object(proxy.logger, "warning") as warning,
     ):
         ensure_sbx_proxy_config(None)
-    run.assert_not_called()
-    popen.assert_not_called()
-
-
-def test_ensure_sbx_proxy_config_warns_when_daemon_stays_down() -> None:
-    with (
-        patch("nika.agents.sandbox.sbx.proxy.sbx_available", return_value=True),
-        patch("nika.agents.sandbox.sbx.proxy.subprocess.run") as run,
-        patch("nika.agents.sandbox.sbx.proxy.subprocess.Popen") as popen,
-        patch("nika.agents.sandbox.sbx.proxy.time.sleep"),
-        patch("nika.agents.sandbox.sbx.proxy.sbx_daemon_running", return_value=False),
-        patch("nika.agents.sandbox.sbx.proxy.logger.warning") as warning,
-    ):
-        run.return_value = type(
-            "proc", (), {"returncode": 0, "stdout": "", "stderr": ""}
-        )()
+        run.assert_not_called()
+        popen.assert_not_called()
         ensure_sbx_proxy_config("http://proxy.test:8080")
-    popen.assert_called_once()
+    if running:
+        popen.assert_not_called()
+    else:
+        popen.assert_called_once()
+        assert popen.call_args.args[0] == ["sbx", "daemon", "start"]
     warning.assert_called_once()
-    stop_cmds = [
-        call.args[0]
-        for call in run.call_args_list
-        if call.args and call.args[0][:3] == ["sbx", "daemon", "stop"]
-    ]
-    assert stop_cmds == []
-
-
-def test_ensure_sbx_proxy_config_does_not_stop_running_daemon(
-    tmp_path, monkeypatch
-) -> None:
-    import nika.agents.sandbox.sbx.proxy as proxy_mod
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(proxy_mod, "_applied_proxy", None)
-    with (
-        patch("nika.agents.sandbox.sbx.proxy.sbx_available", return_value=True),
-        patch("nika.agents.sandbox.sbx.proxy.sbx_daemon_running", return_value=True),
-        patch(
-            "nika.agents.sandbox.sbx.proxy._daemon_proxy_matches", return_value=False
-        ),
-        patch("nika.agents.sandbox.sbx.proxy.subprocess.run") as run,
-        patch("nika.agents.sandbox.sbx.proxy.subprocess.Popen") as popen,
-        patch("nika.agents.sandbox.sbx.proxy.logger.warning") as warning,
-    ):
-        ensure_sbx_proxy_config("http://proxy.test:8080")
-    popen.assert_not_called()
     assert not any(
         call.args and call.args[0][:3] == ["sbx", "daemon", "stop"]
         for call in run.call_args_list
     )
-    warning.assert_called()
 
 
-def test_sbx_process_env_sets_https_proxy_when_unset() -> None:
-    env = sbx_process_env(upstream_proxy="http://proxy.test:8080")
-    assert env["HTTPS_PROXY"] == "http://proxy.test:8080"
-    assert env["HTTP_PROXY"] == "http://proxy.test:8080"
-    assert env["DOCKER_SANDBOXES_PROXY"] == "http://proxy.test:8080"
+def test_sbx_process_env_respects_existing_https_proxy() -> None:
+    proxy = "http://proxy.test:8080"
+    env = sbx_process_env({}, upstream_proxy=proxy)
+    assert (
+        env["HTTPS_PROXY"]
+        == env["HTTP_PROXY"]
+        == env["DOCKER_SANDBOXES_PROXY"]
+        == proxy
+    )
     assert "host.docker.internal" in env["NO_PROXY"]
 
-
-def test_sbx_process_env_keeps_existing_https_proxy() -> None:
-    with patch.dict(
-        os.environ,
-        {
-            "HTTPS_PROXY": "http://already:9",
-        },
-        clear=True,
-    ):
-        env = sbx_process_env(upstream_proxy="http://proxy.test:8080")
+    env = sbx_process_env({"HTTPS_PROXY": "http://already:9"}, upstream_proxy=proxy)
     assert env["HTTPS_PROXY"] == "http://already:9"
-    assert env["DOCKER_SANDBOXES_PROXY"] == "http://proxy.test:8080"
-    assert "HTTP_PROXY" not in env or env.get("HTTP_PROXY") != "http://proxy.test:8080"
+    assert env["DOCKER_SANDBOXES_PROXY"] == proxy
+    assert "HTTP_PROXY" not in env
 
 
 def test_run_sbx_passes_host_proxy_env() -> None:
-    from nika.run_config.loader import reset_run_config, set_run_config
     from nika.run_config.schema import RunConfig
 
     set_run_config(
@@ -755,48 +641,36 @@ def test_run_sbx_passes_host_proxy_env() -> None:
             {"nika": {"sandbox": {"upstream_proxy": "http://proxy.test:8080"}}}
         )
     )
-    try:
-        with (
-            patch.dict(os.environ, {}, clear=True),
-            patch("nika.agents.sandbox.sbx.client.sbx_available", return_value=True),
-            patch("nika.agents.sandbox.sbx.client.subprocess.run") as run,
-        ):
-            run.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
-            run_sbx(["ls"], check=False)
-        env = run.call_args.kwargs["env"]
-        assert env["HTTPS_PROXY"] == "http://proxy.test:8080"
-        assert env["DOCKER_SANDBOXES_PROXY"] == "http://proxy.test:8080"
-    finally:
-        reset_run_config()
-
-
-def test_ensure_sbx_daemon_uses_status_not_ls() -> None:
+    assert resolve_sbx_upstream_proxy() == "http://proxy.test:8080"
     with (
-        patch(
-            "nika.agents.sandbox.sbx.proxy.sbx_daemon_running", return_value=True
-        ) as status,
+        patch.dict(os.environ, {}, clear=True),
+        patch("nika.agents.sandbox.sbx.client.sbx_available", return_value=True),
         patch("nika.agents.sandbox.sbx.client.subprocess.run") as run,
     ):
-        ensure_sbx_daemon()
-    status.assert_called()
-    run.assert_not_called()
+        run.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
+        run_sbx(["ls"], check=False)
+    env = run.call_args.kwargs["env"]
+    assert env["HTTPS_PROXY"] == "http://proxy.test:8080"
+    assert env["DOCKER_SANDBOXES_PROXY"] == "http://proxy.test:8080"
 
 
-def test_sbx_daemon_running_uses_live_unix_socket(tmp_path, monkeypatch) -> None:
+def test_running_daemon_socket_avoids_sbx_commands(tmp_path, monkeypatch) -> None:
+    from nika.agents.sandbox.sbx import proxy
+
     socket_path = tmp_path / ".local/state/sandboxes/sandboxes/sandboxd/sandboxd.sock"
     socket_path.parent.mkdir(parents=True)
     socket_path.touch()
-    probe = SimpleNamespace(
-        settimeout=lambda _timeout: None,
-        connect=lambda path: path == str(socket_path),
-        close=lambda: None,
-    )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     with (
-        patch("nika.agents.sandbox.sbx.proxy.socket.socket", return_value=probe),
-        patch("nika.agents.sandbox.sbx.proxy.subprocess.run") as run,
+        patch.object(proxy.socket, "socket") as socket,
+        patch.object(proxy.subprocess, "run") as run,
     ):
         assert sbx_daemon_running() is True
+        ensure_sbx_daemon()
+        assert (
+            socket.return_value.connect.call_args_list == [call(str(socket_path))] * 2
+        )
+        assert socket.return_value.close.call_count == 2
     run.assert_not_called()
 
 

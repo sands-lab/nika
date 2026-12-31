@@ -9,7 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from nika.workflows.benchmark.official_release import ReleaseReference
+from nika.release.official import ReleaseReference
+from nika.utils.errors import NikaLeaderboardError
 
 GUIDE_URL = (
     "https://github.com/sands-lab/nika/blob/dev/docs/benchmarks/"
@@ -200,11 +201,6 @@ ISSUE_SPECS: dict[str, IssueSpec] = {
         "score may not reflect the agent's diagnosis.",
         "Review the flagged trials; these flags do not block a submission.",
     ),
-    "WARNING_NON_DEFAULT_PRIMARY": IssueSpec(
-        "the package uses a non-default primary metric",
-        "The release declares a primary metric other than rca_f1.",
-        "No action is needed when the release defines this metric.",
-    ),
 }
 
 
@@ -389,5 +385,5 @@ class ValidationReport:
         return "\n".join(lines).rstrip() + "\n"
 
 
-class LeaderboardValidateError(ValueError):
+class LeaderboardValidateError(NikaLeaderboardError, ValueError):
     """Leaderboard submission failed local validation."""

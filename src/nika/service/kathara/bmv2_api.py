@@ -6,9 +6,12 @@ import argparse
 import json
 import re
 import shlex
+from typing import NoReturn
 
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import MANAGER
-from nika.service.kathara.base_api import KatharaBaseAPI, _SupportsBase
+from nika.net_env.utils.kathara.p4_fabric import MANAGER
+from nika.runtime.spec import NodeRole
+from nika.service.kathara.base_api import KatharaBaseAPI
+from nika.service.lab.protocols import CommandExecutor
 
 P4RT_HELP = """\
 usage: p4rt_exec "<command> [options]"
@@ -34,7 +37,7 @@ class _UsageError(Exception):
 
 
 class _Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:  # noqa: D401 - argparse hook
+    def error(self, message: str) -> NoReturn:
         raise _UsageError(message)
 
 
@@ -74,10 +77,10 @@ def p4rt_command(args: str) -> str | None:
     return f"flock -w {LOCK_WAIT_S} {LOCK_FILE} python3 {MANAGER} {' '.join(argv)}"
 
 
-class BMv2APIMixin:
+class BMv2APIMixin(CommandExecutor):
     """Run read-only P4Runtime queries through the fabric controller."""
 
-    def p4rt_exec(self: _SupportsBase, args: str, timeout: float = 90) -> str:
+    def p4rt_exec(self, args: str, timeout: float = 90) -> str:
         """Run a read-only ``p4rt_manager.py`` query on fabric_mgr."""
         try:
             command = p4rt_command(args)
@@ -85,7 +88,17 @@ class BMv2APIMixin:
             return f"error: {exc}\n\n{P4RT_HELP}"
         if command is None:
             return P4RT_HELP
-        raw = self.exec_cmd("fabric_mgr", command, timeout=timeout)
+        resolver = getattr(self, "resolve_role_node", None)
+        controller_node = (
+            resolver(
+                role=NodeRole.CONTROLLER, capability="p4runtime", default="fabric_mgr"
+            )
+            if callable(resolver)
+            else "fabric_mgr"
+        )
+        if not isinstance(controller_node, str) or not controller_node:
+            controller_node = "fabric_mgr"
+        raw = self.exec_cmd(controller_node, command, timeout=timeout)
         try:
             return json.dumps(json.loads(raw), indent=2)
         except ValueError:

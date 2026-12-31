@@ -12,6 +12,8 @@ import typer
 from typer.core import TyperCommand, TyperGroup
 from typer.main import get_command, get_group
 
+from nika.config import RunConfigNotFoundError
+
 
 @dataclass(frozen=True)
 class LazyCommandSpec:
@@ -29,6 +31,12 @@ class LazyTyperGroup(TyperGroup):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._loaded_commands: set[str] = set()
+
+    def invoke(self, ctx: _click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except RunConfigNotFoundError as exc:
+            raise typer.BadParameter(str(exc)) from exc
 
     def list_commands(self, ctx: _click.Context) -> list[str]:
         return sorted(set(super().list_commands(ctx)) | set(LAZY_COMMANDS.keys()))

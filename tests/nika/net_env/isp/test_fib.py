@@ -5,8 +5,8 @@ from ipaddress import IPv4Network
 
 import pytest
 
-from nika.net_env.isp.fib import FibHop, FibRoute, linux_fib, srl_fib, verify_fib
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
+from nika.net_env.routing.fib import FibHop, FibRoute, linux_fib, srl_fib, verify_fib
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
 from nika.topology.models import NetworkTopology, TopoLink, TopoNode
 
 pytestmark = pytest.mark.unit
@@ -25,8 +25,8 @@ def _network():
         ),
         demands=(),
     )
-    plan = compile_isp_plan(
-        IspConfig(topology="polska", igp="ospf", metric_strategy="routing_cost"),
+    plan = compile_routing_plan(
+        IgpConfig(topology="polska", igp="ospf", metric_strategy="routing_cost"),
         topology=topology,
     )
     fibs = {}
@@ -211,7 +211,7 @@ def test_srl_normalization_uses_programmed_groups_and_resolves_bgp_recursion():
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_linux_route_priority_and_local_table_precede_other_candidates(reverse):
-    from nika.net_env.isp.fib import _RouteIndex
+    from nika.net_env.routing.fib import _RouteIndex
 
     candidates = [
         {"dst": "10.255.0.2", "dev": "eth0", "gateway": "192.0.2.1", "metric": 20},
@@ -237,8 +237,8 @@ def test_verify_fib_retains_distinct_failure_reasons_past_sample_cap():
         links=links,
         demands=(),
     )
-    plan = compile_isp_plan(
-        IspConfig(topology="polska", igp="isis", metric_strategy="routing_cost"),
+    plan = compile_routing_plan(
+        IgpConfig(topology="polska", igp="isis", metric_strategy="routing_cost"),
         topology=topology,
     )
     # Leave earlier routers missing routes (>20 route_missing pairs) while R0

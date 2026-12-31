@@ -6,14 +6,15 @@ import os
 
 import pytest
 
+from nika.net_env.net_env_pool import scenario_requires_topo_size
 from tests.ci.constants import CI_KATHARA_STARTUP_SCENARIOS
 from tests.support.integration_base import IntegrationTestCase
-from tests.support.prerequisites import docker_available, linux_vrf_available
+from tests.support.prerequisites import linux_vrf_available
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.ci_smoke,
-    pytest.mark.skipif(not docker_available(), reason="Docker not available"),
+    pytest.mark.usefixtures("docker_daemon"),
 ]
 
 
@@ -31,11 +32,12 @@ def _selected_scenarios() -> list[str]:
 
 @pytest.mark.parametrize("scenario", _selected_scenarios())
 def test_kathara_scenario_light_startup(scenario: str) -> None:
-    """Deploy size=s; start_net_env already polls light startup_verify_lab."""
+    """Start fixed environments as declared and scalable ones at size s."""
     if scenario == "enterprise_branch" and not linux_vrf_available():
         pytest.skip("Linux VRF unavailable on this host")
     helper = IntegrationTestCase()
-    session_id = helper._start_env(scenario, ["-s", "s"])
+    args = ["-s", "s"] if scenario_requires_topo_size(scenario) else []
+    session_id = helper._start_env(scenario, args)
     try:
         helper._assert_session_ready(session_id, scenario)
     finally:

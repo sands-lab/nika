@@ -1,145 +1,92 @@
 from __future__ import annotations
 
-import pytest
-
 from pathlib import Path
 
+import pytest
 import yaml
 
+from nika.config import BENCHMARK_DIR
+from nika.failures.rca.inventory import load_offline_net_env
+from nika.failures.rca.materialize import ground_truth_for_case
+from nika.failures.registry import get_failure_class
+from nika.failures.support.benchmark_targets import workload_exercises
+from nika.incident import HEALTHY_FAILURE
+from nika.release.candidate_context import deployment_environment_key
+from nika.release.load_config import load_candidate_catalog
 from nika.workflows.benchmark.inject_enumerate import enumerate_inject_params
 from nika.workflows.benchmark.inject_resolve import validate_benchmark_case
-from nika.config import BENCHMARK_DIR
-from nika.problems.registry import get_problem_class
-from nika.problems.support.benchmark_targets import workload_exercises
-from nika.problems.rca.inventory import load_offline_net_env
-from nika.problems.rca.materialize import ground_truth_for_case
-from nika.workflows.benchmark.load_config import (
-    load_benchmark_input,
-    load_candidate_catalog,
-    normalize_benchmark_row,
-)
-from nika.workflows.benchmark.candidate_context import deployment_environment_key
-from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
-from nika.workflows.benchmark.resume import benchmark_option_id
 
 pytestmark = pytest.mark.contract
 
 
-def _write_catalog(tmp_path: Path, *, cases: list[dict]) -> Path:
-    pool_dir = tmp_path / "pool"
-    candidate_path = pool_dir / "dc_clos" / "link_down.yaml"
-    candidate_path.parent.mkdir(parents=True, exist_ok=True)
-    candidate_path.write_text(
+def _write_catalog(pool: Path, *, host="client_1_1") -> None:
+    candidate = pool / "dc_clos" / "link_down.yaml"
+    candidate.parent.mkdir()
+    case = {
+        "topo_size": "s",
+        "inject": {"host_name": host, "intf_name": "eth0"},
+        "root_causes": [
+            {
+                "resource": {"kind": "link", "name": "client_1_1:eth0--leaf_1:eth1"},
+                "fault_type": "link_down",
+            }
+        ],
+    }
+    candidate.write_text(
         yaml.safe_dump(
             {
                 "scenario": {"name": "dc_clos"},
-                "failure": {
-                    "fault_type": "link_down",
-                    "cases": cases,
-                },
-            },
-            sort_keys=False,
+                "failure": {"fault_type": "link_down", "cases": [case]},
+            }
         ),
         encoding="utf-8",
     )
-    return pool_dir
 
 
 def test_candidate_catalog_loads_flat_case(tmp_path: Path) -> None:
-    net_env = load_offline_net_env("dc_clos", "s")
-    inject = {"host_name": "client_1_1", "intf_name": "eth0"}
-    truth = ground_truth_for_case(
-        problem="link_down",
-        params=inject,
-        scenario="dc_clos",
-        topo_size="s",
-        net_env=net_env,
+    _write_catalog(tmp_path)
+    (row,) = load_candidate_catalog(tmp_path, env="dc_clos", failure="link_down")
+    assert row["candidate_option_id"] == (
+        "scenario=dc_clos__topo_size=s__problem=link_down"
+        "__inject.host_name=client_1_1__inject.intf_name=eth0"
     )
-    row = normalize_benchmark_row(
+    assert row["inject"] == {"host_name": "client_1_1", "intf_name": "eth0"}
+    assert row["root_causes"] == [
         {
-            "problem": "link_down",
-            "scenario": "dc_clos",
-            "topo_size": "s",
-            "inject": inject,
-            "root_causes": [
-                {
-                    "resource": root_cause.resource.model_dump(
-                        mode="json", exclude_none=True
-                    ),
-                    "fault_type": root_cause.fault_type,
-                }
-                for root_cause in truth.root_causes
-            ],
-        }
-    )
-    cases = [
-        {
-            "topo_size": "s",
-            "inject": inject,
-            "root_causes": [
-                {
-                    "resource": root_cause.resource.model_dump(
-                        mode="json", exclude_none=True, exclude={"id"}
-                    ),
-                    "fault_type": root_cause.fault_type,
-                }
-                for root_cause in truth.root_causes
-            ],
+            "resource": {"kind": "link", "name": "client_1_1:eth0--leaf_1:eth1"},
+            "fault_type": "link_down",
         }
     ]
-    option_id = benchmark_option_id(row)
-    pool_dir = _write_catalog(tmp_path, cases=cases)
-
-    loaded = load_candidate_catalog(pool_dir)
-    assert len(loaded) == 1
-    assert loaded[0]["candidate_option_id"] == option_id
-    assert loaded[0]["inject"] == row["inject"]
-    assert (
-        loaded[0]["root_causes"][0]["resource"]
-        == cases[0]["root_causes"][0]["resource"]
-    )
 
 
-def test_candidate_catalog_rejects_list_valued_inject(tmp_path: Path) -> None:
-    pool_dir = tmp_path / "pool"
-    candidate_path = pool_dir / "campus_lan" / "arp_acl_block.yaml"
-    candidate_path.parent.mkdir(parents=True, exist_ok=True)
-    candidate_path.write_text(
-        yaml.safe_dump(
-            {
-                "scenario": {"name": "campus_lan"},
-                "failure": {
-                    "fault_type": "arp_acl_block",
-                    "cases": [
-                        {
-                            "topo_size": "s",
-                            "inject": {
-                                "host_name": ["pc_1_1_1_1", "pc_2_1_1_1"],
-                            },
-                            "root_causes": [
-                                {
-                                    "resource": {
-                                        "kind": "node",
-                                        "node": "pc_1_1_1_1",
-                                    },
-                                    "fault_type": "arp_acl_block",
-                                }
-                            ],
-                        }
-                    ],
-                },
-            },
-            sort_keys=False,
-        ),
-        encoding="utf-8",
-    )
+@pytest.mark.parametrize(
+    "host", [["pc"], {"name": "pc"}, {"pc"}], ids=["list", "mapping", "set"]
+)
+def test_candidate_catalog_rejects_compound_inject(tmp_path: Path, host) -> None:
+    _write_catalog(tmp_path, host=host)
+    with pytest.raises(ValueError, match="inject must use scalar values"):
+        load_candidate_catalog(tmp_path)
 
-    try:
-        load_candidate_catalog(pool_dir)
-    except ValueError as exc:
-        assert "scalar values" in str(exc)
-    else:
-        raise AssertionError("expected list-valued inject to be rejected")
+
+def test_catalog_reports_first_error_in_file_order(tmp_path, monkeypatch):
+    """An earlier cross-file duplicate takes precedence over a later invalid file."""
+    from nika.release import load_config
+
+    monkeypatch.setattr(load_config, "_PARALLEL_CATALOG_BYTES", 0)
+    healthy = "scenario: {name: dc_clos}\nhealthy: {variants: [{topo_size: s}]}\n"
+    (tmp_path / "c.yaml").write_text("invalid")
+    (tmp_path / "b.yaml").write_text(healthy)
+    (tmp_path / "a.yaml").write_text(healthy)
+    with pytest.raises(ValueError, match="Duplicate candidate option_id"):
+        load_candidate_catalog(tmp_path)
+
+
+def test_catalog_rejects_links_outside_the_pool(tmp_path):
+    pool = tmp_path / "pool"
+    pool.mkdir()
+    (pool / "alias.yaml").symlink_to(tmp_path / "other.yaml")
+    with pytest.raises(ValueError, match="escapes pool directory"):
+        load_candidate_catalog(pool)
 
 
 def test_link_down_enumerates_distinct_topology_links() -> None:
@@ -151,7 +98,7 @@ def test_link_down_enumerates_distinct_topology_links() -> None:
     for inject in options:
         validate_benchmark_case("dc_clos", "link_down", inject, "s", net_env=net_env)
         truth = ground_truth_for_case(
-            problem="link_down",
+            failure="link_down",
             params=inject,
             scenario="dc_clos",
             topo_size="s",
@@ -170,7 +117,7 @@ def test_isp_link_variants_recompute_symptom_targets() -> None:
         "link_packet_corruption",
         "isp_janos-us",
         "m",
-        isp_options={"igp": "isis", "bgp_mode": "none", "rpki": "false"},
+        deploy_options={"igp": "isis", "bgp_mode": "none", "rpki": "false"},
         net_env=net_env,
     )
     assert len(options) > 1
@@ -186,7 +133,7 @@ def test_isp_link_variants_recompute_symptom_targets() -> None:
     assert albany["probe_dst_ip"].startswith("10.254.")
 
 
-def test_link_family_problems_share_inject_targets() -> None:
+def test_link_family_failures_share_inject_targets() -> None:
     net_env = load_offline_net_env("campus_lan", "s")
     baseline = enumerate_inject_params("link_down", "campus_lan", "s", net_env=net_env)
     baseline_targets = {(row["host_name"], row["intf_name"]) for row in baseline}
@@ -199,18 +146,18 @@ def test_link_family_problems_share_inject_targets() -> None:
     assert ("backend_web_0", "eth0") not in detach_targets
     assert ("pc_1_1_1_1", "eth0") in detach_targets
 
-    for problem in (
+    for failure in (
         "link_flap",
         "link_packet_corruption",
     ):
-        options = enumerate_inject_params(problem, "campus_lan", "s", net_env=net_env)
+        options = enumerate_inject_params(failure, "campus_lan", "s", net_env=net_env)
         targets = {(row["host_name"], row["intf_name"]) for row in options}
         # Host-side link faults require exactly two endpoints.
         assert targets < baseline_targets
         assert ("backend_web_0", "eth0") not in targets
         assert len(targets) > 1
         for inject in options:
-            validate_benchmark_case("campus_lan", problem, inject, "s", net_env=net_env)
+            validate_benchmark_case("campus_lan", failure, inject, "s", net_env=net_env)
 
     # link_capacity_bottleneck needs the scenario's bulk transit traffic to load
     # the shaped link: campus_lan declares a workload without it, so it offers
@@ -223,7 +170,7 @@ def test_link_family_problems_share_inject_targets() -> None:
         "link_capacity_bottleneck", "min3clos", "s", net_env=clos
     )
     assert capacity
-    capacity_cls = get_problem_class("link_capacity_bottleneck")
+    capacity_cls = get_failure_class("link_capacity_bottleneck")
     for inject in capacity:
         assert workload_exercises(capacity_cls, clos, inject)
         validate_benchmark_case(
@@ -231,11 +178,13 @@ def test_link_family_problems_share_inject_targets() -> None:
         )
 
 
-def test_bundled_candidate_catalog_loads_all_options() -> None:
+def test_bundled_candidate_catalog_loads_all_options(bundled_candidates) -> None:
     pool = BENCHMARK_DIR / "working" / "pool"
     assert pool.is_dir()
     candidate_files = sorted(pool.rglob("*.yaml"))
     assert candidate_files
+    retired = {"isp", "isp_ebgp_rtbh", "iosxr_simple_bgp"}
+    assert not any((pool / name).is_dir() for name in retired)
     assert not any("iosxr_simple_bgp" in path.as_posix() for path in candidate_files)
     failure_text = next(
         path for path in candidate_files if path.name == "link_down.yaml"
@@ -247,17 +196,43 @@ def test_bundled_candidate_catalog_loads_all_options() -> None:
     assert "cases:" in failure_text
     assert "variants:" not in failure_text
     assert "resources:" not in failure_text
-    rows = load_benchmark_input(pool)
+    rows = bundled_candidates
     assert rows
-    assert not any(row["scenario"] == "iosxr_simple_bgp" for row in rows)
+    assert retired.isdisjoint(row["scenario"] for row in rows)
     assert len({row["candidate_option_id"] for row in rows}) == len(rows)
-    healthy_environments = {
-        deployment_environment_key(row)
-        for row in rows
-        if row["problem"] == HEALTHY_PROBLEM
-    }
+    healthy = [row for row in rows if row["failure"] == HEALTHY_FAILURE]
+    assert {
+        "campus_lan",
+        "dc_clos",
+        "enterprise_branch",
+        "isp_abilene",
+        "isp_abilene_ebgp_rtbh",
+        "isp_abilene_ebgp_rpki",
+        "k8s_lab",
+        "llmd_lab",
+        "min3clos",
+        "p4_dc_fabric",
+        "p4_dc_gateway",
+        "sdn_l3_clos",
+    } <= {row["scenario"] for row in healthy}
+    assert all(row["inject"] == {} and row["root_causes"] == [] for row in healthy)
+    healthy_environments = {deployment_environment_key(row) for row in healthy}
     assert all(
         deployment_environment_key(row) in healthy_environments
         for row in rows
-        if row["problem"] != HEALTHY_PROBLEM
+        if row["failure"] != HEALTHY_FAILURE
     )
+
+
+def test_failure_parameters_keep_every_declared_key(bundled_candidates) -> None:
+    """Pydantic drops unknown keys, so a probe could silently use other endpoints."""
+    from nika.failures.registry import get_failure_class
+
+    dropped = {
+        (row["failure"], key)
+        for row in bundled_candidates
+        if row["failure"] != HEALTHY_FAILURE
+        for key in row["inject"]
+        if key not in get_failure_class(row["failure"]).Params.model_fields
+    }
+    assert not dropped

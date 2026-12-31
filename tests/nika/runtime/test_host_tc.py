@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,8 +13,8 @@ import pytest
 from nika.runtime.base import RuntimeCapabilityError
 from nika.runtime.kathara.bridge import bridge_ends
 from nika.runtime.kathara.wires import _wire_pairs
-from nika.runtime.shared.processes import process_identity
 from nika.runtime.shared.host_tc import HostTcController
+from nika.runtime.shared.processes import process_identity
 
 pytestmark = pytest.mark.unit
 
@@ -47,7 +47,7 @@ def test_wire_partner_reads_mirred_redirect_device(
 def test_cleanup_stops_owned_worker_and_preserves_stale_identity(
     monkeypatch, tmp_path, all_labs
 ) -> None:
-    monkeypatch.setattr("nika.runtime.shared.host_tc._FLAP_DIR", tmp_path)
+    monkeypatch.setattr("nika.runtime.shared.host_tc._flap_dir", lambda: tmp_path)
     controller = HostTcController(SimpleNamespace(lab_name="test_cleanup"))
     workers = [
         subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])

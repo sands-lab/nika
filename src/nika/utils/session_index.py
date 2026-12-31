@@ -8,13 +8,19 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from collections.abc import Mapping
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from nika.config import RESULTS_DIR, SESSIONS_DB
+from nika.config import RESULTS_DIR, sessions_db
 from nika.utils.session_artifacts import (
+    EVAL_METRICS_FILENAME,
+    FAILURE_NAMES_KEY,
+    GROUND_TRUTH_FILENAME,
+    LLM_JUDGE_FILENAME,
     RUN_FILENAME,
     flat_trial_record,
     is_job_run_dir,
@@ -22,12 +28,8 @@ from nika.utils.session_artifacts import (
     normalize_session_status,
 )
 
-GROUND_TRUTH_FILENAME = "ground_truth.json"
-EVAL_METRICS_FILENAME = "eval_metrics.json"
-LLM_JUDGE_FILENAME = "llm_judge.json"
-
-
-_JSON_LIST_FIELDS = frozenset({"problem_names"})
+_DB_TIMEOUT = 30.0
+_JSON_LIST_FIELDS = frozenset({FAILURE_NAMES_KEY})
 
 _CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -67,7 +69,7 @@ _UPSERT_COLUMNS = (
     "scenario_name",
     "scenario_topo_size",
     "session_dir",
-    "problem_names",
+    FAILURE_NAMES_KEY,
     "failure_domain",
     "failure_count",
     "agent_type",
@@ -121,7 +123,7 @@ def extract_index_fields(doc: Mapping[str, Any]) -> dict[str, Any]:
         "scenario_name": doc.get("scenario_name"),
         "scenario_topo_size": doc.get("scenario_topo_size"),
         "session_dir": doc.get("session_dir"),
-        "problem_names": doc.get("problem_names"),
+        FAILURE_NAMES_KEY: doc.get(FAILURE_NAMES_KEY),
         "failure_domain": doc.get("failure_domain"),
         "failure_count": failure_count if failure_count is not None else 0,
         "agent_type": doc.get("agent_type"),
@@ -183,26 +185,39 @@ def extract_gt_fields(gt: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class SessionIndex:
-    def __init__(self, db_path: str | Path | None = SESSIONS_DB) -> None:
-        self.db_path = Path(db_path or SESSIONS_DB)
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        self.db_path = Path(db_path or sessions_db())
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
         self._maybe_rebuild()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        conn = sqlite3.connect(self.db_path, timeout=_DB_TIMEOUT)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
+            # WAL persists across connections. A simultaneous first opener can
+            # get SQLITE_BUSY here even with sqlite's busy timeout configured.
+            deadline = time.monotonic() + _DB_TIMEOUT
+            while True:
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if (
+                        exc.sqlite_errorcode != sqlite3.SQLITE_BUSY
+                        or time.monotonic() >= deadline
+                    ):
+                        raise
+                    time.sleep(0.01)
             conn.execute(_CREATE_TABLE_SQL)
 
     def _maybe_rebuild(self) -> None:
-        if self.db_path.resolve() != Path(SESSIONS_DB).resolve():
+        if self.db_path.resolve() != sessions_db().resolve():
             return
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
         if count == 0:
             self.rebuild_from_results()
@@ -220,38 +235,27 @@ class SessionIndex:
             raise ValueError("session_id is required for index upsert")
 
         now = _now_iso()
-        payload = dict(fields)
-        payload.setdefault("updated_at", now)
+        payload = {"created_at": now, "updated_at": now, **fields}
+        columns = [c for c in _UPSERT_COLUMNS if c in payload]
+        values = []
+        for col in columns:
+            value = payload[col]
+            if col in _JSON_LIST_FIELDS or isinstance(value, list):
+                value = _json_dumps(value)
+            values.append(value)
 
-        with self._connect() as conn:
-            existing = conn.execute(
-                "SELECT created_at FROM sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            if existing is None:
-                payload.setdefault("created_at", now)
-            elif "created_at" not in payload:
-                payload["created_at"] = existing["created_at"]
-
-            columns = [c for c in _UPSERT_COLUMNS if c in payload]
-            if not columns:
-                return
-
-            placeholders = ", ".join("?" for _ in columns)
-            col_names = ", ".join(columns)
-            values = []
-            for col in columns:
-                val = payload[col]
-                if col in _JSON_LIST_FIELDS or isinstance(val, list):
-                    val = _json_dumps(val)
-                values.append(val)
-
-            update_cols = [c for c in columns if c != "session_id"]
-            update_clause = ", ".join(f"{c}=excluded.{c}" for c in update_cols)
+        # The default creation time applies only to inserts.
+        updates = ", ".join(
+            f"{c}=excluded.{c}"
+            for c in columns
+            if c != "session_id" and (c != "created_at" or c in fields)
+        )
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 f"""
-                INSERT INTO sessions ({col_names}) VALUES ({placeholders})
-                ON CONFLICT(session_id) DO UPDATE SET {update_clause}
+                INSERT INTO sessions ({", ".join(columns)})
+                VALUES ({", ".join("?" for _ in columns)})
+                ON CONFLICT(session_id) DO UPDATE SET {updates}
                 """,
                 values,
             )
@@ -260,24 +264,18 @@ class SessionIndex:
         self.upsert(extract_index_fields(doc))
 
     def increment_failure_count(self, session_id: str) -> None:
+        if not session_id:
+            raise ValueError("session_id is required for index upsert")
         now = _now_iso()
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT failure_count, created_at FROM sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                self.upsert(
-                    {"session_id": session_id, "failure_count": 1, "updated_at": now}
-                )
-                return
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """
-                UPDATE sessions
-                SET failure_count = failure_count + 1, updated_at = ?
-                WHERE session_id = ?
+                INSERT INTO sessions (session_id, failure_count, created_at, updated_at)
+                VALUES (?, 1, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    failure_count = failure_count + 1, updated_at = excluded.updated_at
                 """,
-                (now, session_id),
+                (session_id, now, now),
             )
 
     def mark_finished(
@@ -289,26 +287,35 @@ class SessionIndex:
     ) -> None:
         if status not in {"finished", "aborted", "error"}:
             status = "finished"
-        fields: dict[str, Any] = {
-            "session_id": session_id,
-            "status": status,
-            "updated_at": _now_iso(),
-        }
-        if doc is not None:
-            fields.update(extract_index_fields(doc))
-            fields["status"] = status
-        self.upsert(fields)
+        if doc is None:
+            # Closing an orphan from run.json must not create a pathless index row.
+            with closing(self._connect()) as conn, conn:
+                conn.execute(
+                    "UPDATE sessions SET status = ?, updated_at = ? WHERE session_id = ?",
+                    (status, _now_iso(), session_id),
+                )
+            return
+        self.upsert(
+            {**extract_index_fields(doc), "session_id": session_id, "status": status}
+        )
 
-    def purge(self, session_id: str) -> None:
-        with self._connect() as conn:
-            conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+    def purge(self, session_id: str, *, session_dir: str | None) -> bool:
+        """Delete only the record whose directory the caller verified."""
+        with closing(self._connect()) as conn, conn:
+            return (
+                conn.execute(
+                    "DELETE FROM sessions WHERE session_id = ? AND session_dir IS ?",
+                    (session_id, session_dir),
+                ).rowcount
+                == 1
+            )
 
     def truncate(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM sessions")
 
     def get_row(self, session_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute(
                 f"SELECT {', '.join(_UPSERT_COLUMNS)} FROM sessions "
                 "WHERE session_id = ?",
@@ -319,7 +326,7 @@ class SessionIndex:
         return self._row_to_dict(row)
 
     def list_sessions(self, *, running_only: bool = True) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             if running_only:
                 rows = conn.execute(
                     f"""
@@ -355,9 +362,7 @@ class SessionIndex:
             # Job metadata reuses run.json but has no lab scenario; never index
             # it as a running session (basename would become session_id).
             if not run_meta.get("scenario_name") and (
-                run_meta.get("job_id")
-                or run_meta.get("run_id")
-                or run_meta.get("benchmark_ref")
+                run_meta.get("run_id") or run_meta.get("benchmark_ref")
             ):
                 continue
 
@@ -392,13 +397,13 @@ class SessionIndex:
                     pass
 
             if fields.get("failure_count", 0) == 0:
-                problem_names = fields.get("problem_names") or run_meta.get(
-                    "problem_names"
+                failure_names = fields.get(FAILURE_NAMES_KEY) or run_meta.get(
+                    FAILURE_NAMES_KEY
                 )
-                if isinstance(problem_names, list):
-                    from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
+                if isinstance(failure_names, list):
+                    from nika.utils.session_artifacts import HEALTHY_FAILURE
 
-                    faults = [p for p in problem_names if str(p) != HEALTHY_PROBLEM]
+                    faults = [p for p in failure_names if str(p) != HEALTHY_FAILURE]
                     if faults:
                         fields["failure_count"] = len(faults)
 

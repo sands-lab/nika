@@ -15,6 +15,12 @@ from nika.runtime.kathara import runtime, wires
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _no_kathara_manager(monkeypatch):
+    """Keep the runtime off the Docker daemon that Kathara's manager pings."""
+    monkeypatch.setattr(runtime.Kathara, "get_instance", Mock)
+
+
 def test_redeploy_keeps_every_link_off_the_sdk_default_driver() -> None:
     lab = Lab("drivers")
     for node in ("a", "b"):
@@ -24,7 +30,7 @@ def test_redeploy_keeps_every_link_off_the_sdk_default_driver() -> None:
     lab.links["external"].add_meta("external", [ExternalLink("uplink")])
     lab.links["management"].add_meta("type", "p2p")
     lab.links["flooded"].add_meta("type", "hub")
-    backend = runtime.KatharaRuntime(SimpleNamespace(lab=lab, instance=Mock()))
+    backend = runtime.KatharaRuntime(SimpleNamespace(lab=lab))
     assert backend._prepare_links() == {"data"}
     # DockerLink.deploy_links appends this untyped link after the first deploy.
     lab.get_or_new_link(BRIDGE_LINK_NAME)
@@ -96,12 +102,13 @@ def test_docker_only_prepares_data_ports_and_skips_management(
     helper = Mock()
     monkeypatch.setattr(runtime, "run_labelled_helper", helper)
 
-    env = SimpleNamespace(lab=lab, name=lab.name, instance=Mock())
+    env = SimpleNamespace(lab=lab, name=lab.name)
     runtime.KatharaRuntime(env)._prepare_interfaces([node])
 
     denied.assert_called_once()
     command = node.exec_run.call_args.args[0]
     assert set(command[-1].splitlines()) == {
+        runtime._CONTAINER_RP_FILTER,
         "ethtool -K eth0 tx off",
         "ethtool -K eth2 tx off",
     }
@@ -111,3 +118,28 @@ def test_docker_only_prepares_data_ports_and_skips_management(
         assert helper.call_args.kwargs["lab_name"] == lab.name
     else:
         helper.assert_not_called()
+
+
+def test_rp_filter_change_stays_inside_each_node_namespace(monkeypatch) -> None:
+    """The host batch refuses the host namespace and tolerates read-only sysctls."""
+    import subprocess
+
+    lab = Lab("rp_filter")
+    lab.new_machine("pc", image="base")
+    node = Mock(id="pc-id", labels={"name": "pc"})
+    monkeypatch.setattr(runtime.shutil, "which", lambda name: name)
+    monkeypatch.setattr(runtime, "isolated_container_pid", lambda _c: 42)
+    monkeypatch.setattr(runtime, "sandbox_key", lambda _c: "/run/netns/pc")
+    batch = Mock()
+    monkeypatch.setattr(runtime.HostTcController, "_run", batch)
+    runtime.KatharaRuntime(SimpleNamespace(lab=lab, name=lab.name))._prepare_interfaces(
+        [node]
+    )
+    (args,) = [call.args for call in batch.call_args_list]
+    assert "test ! /proc/self/fd/3 -ef /proc/1/ns/net" in args[2]
+    assert args[-1] == runtime._CONTAINER_RP_FILTER
+    # Under ``sh -e`` an unwritable sysctl must not abort the node's script.
+    script = runtime._CONTAINER_RP_FILTER.replace(
+        "/proc/sys/net/ipv4/conf/*/rp_filter", "/nonexistent/*/rp_filter"
+    )
+    assert subprocess.run(["sh", "-ec", script], check=False).returncode == 0

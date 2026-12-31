@@ -7,29 +7,38 @@ from types import SimpleNamespace
 
 import pytest
 
-from nika.problems.rca.inventory import load_offline_net_env
-from nika.validation.batfish.client import _check_ospf_router_ids
-from nika.validation.effect import (
-    _faulty_batfish_snapshot,
-    build_failure_effect_contract,
+from nika.failures.rca.inventory import load_offline_net_env
+from nika.failures.routing_control_plane.ospf_duplicate_router_id import (
+    OSPFDuplicateRouterId,
 )
+from nika.failures.routing_control_plane.ospf_neighbor import OSPFNeighborMissing
+from nika.validation.batfish.client import _check_ospf_router_ids
+from nika.validation.effect import build_failure_effect_contract
 
 pytestmark = pytest.mark.contract
 
 
-def _snapshot(env, host, config, tmp_path, **injection):
+def _failure(cls, env, host, **injection):
+    """An injected failure as the effect check sees it after inject."""
+    failure = cls.__new__(cls)
+    failure.net_env = env
+    failure._resolved_params = SimpleNamespace(host_name=host)
+    for name, value in injection.items():
+        setattr(failure, name, value)
+    return failure
+
+
+def _snapshot(env, host, config, tmp_path, failure=None):
     def read(node, command):
         assert command == "cat /etc/frr/frr.conf"
         return config if node == host else env.deployment_configs[node]
 
-    problem = SimpleNamespace(
-        net_env=env,
-        lab_backend="kathara",
+    return env.batfish_snapshot(
+        env.get_validation_contract(),
+        tmp_path / "failure-effect",
         runtime=SimpleNamespace(exec=read),
-        _resolved_params=SimpleNamespace(host_name=host),
-        **injection,
+        expectations=failure.effect_snapshot_expectations() if failure else None,
     )
-    return _faulty_batfish_snapshot(problem, env.get_validation_contract(), tmp_path)
 
 
 @pytest.mark.parametrize("topology,host", [("cost266", "prague"), ("pioro40", "n9")])
@@ -83,12 +92,7 @@ def test_deployed_ospf_passive_keeps_changed_area(tmp_path):
 )
 def test_removed_binding_requires_one_loss_and_six_preserved(injection):
     env = load_offline_net_env("isp_dfn-bwin_ebgp_rtbh")
-    problem = SimpleNamespace(
-        net_env=env,
-        effect_protocol="ospf",
-        _resolved_params=SimpleNamespace(host_name="muenchen"),
-        **injection,
-    )
+    problem = _failure(OSPFNeighborMissing, env, "muenchen", **injection)
     effect = build_failure_effect_contract(problem, env.get_validation_contract())
     assert [e.intent for e in effect.expected_change] == [
         "adj.ospf.berlin.muenchen.10-0-0-12"
@@ -101,10 +105,7 @@ def test_removed_binding_requires_one_loss_and_six_preserved(injection):
 
 def test_only_injected_ospf_collision_is_required(tmp_path):
     env = load_offline_net_env("isp_dfn-bwin", igp="ospf", bgp_mode="none")
-    injection = dict(effect_protocol="ospf", _twin_host="frankfurt")
-    problem = SimpleNamespace(
-        _resolved_params=SimpleNamespace(host_name="berlin"), **injection
-    )
+    problem = _failure(OSPFDuplicateRouterId, env, "berlin", _twin_host="frankfurt")
     effect = build_failure_effect_contract(problem, env.get_validation_contract())
     assert [e.intent for e in effect.expected_change] == [
         "adj.ospf.berlin.frankfurt.10-0-0-0"
@@ -113,7 +114,7 @@ def test_only_injected_ospf_collision_is_required(tmp_path):
     changed = env.deployment_configs["berlin"].replace(
         "ospf router-id 10.255.0.1", "ospf router-id 10.255.0.2"
     )
-    snapshot = _snapshot(env, "berlin", changed, tmp_path, **injection)
+    snapshot = _snapshot(env, "berlin", changed, tmp_path, problem)
     ids = snapshot.metadata["expected_ospf_router_ids"]
     rows = [
         dict(
@@ -150,12 +151,7 @@ def test_nonadjacent_collision_requires_router_ids_and_preserved_sessions(
     from scripts.release_admission.live import _deployed_effect_stage
 
     env = load_offline_net_env("isp_newyork", igp="ospf", bgp_mode="none")
-    problem = SimpleNamespace(
-        net_env=env,
-        effect_protocol="ospf",
-        _twin_host="n1",
-        _resolved_params=SimpleNamespace(host_name="n4"),
-    )
+    problem = _failure(OSPFDuplicateRouterId, env, "n4", _twin_host="n1")
     contract = build_failure_effect_contract(problem, env.get_validation_contract())
     assert not contract.expected_change and len(contract.must_preserve) == 6
 

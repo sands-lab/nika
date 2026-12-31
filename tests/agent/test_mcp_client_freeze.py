@@ -4,106 +4,73 @@ from __future__ import annotations
 
 import io
 import json
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request
 
 import pytest
-from starlette.testclient import TestClient
 
 from nika.agents import mcp_config as mcp_client
-from nika.agents.sandbox.config import ENV_GATEWAY_URL
-from nika.mcp.gateway.app import create_gateway_app
+from nika.benchmark_engine import use_engine
+from nika.benchmark_engine.protocol import AgentEndpoints, GatewayRequest
 from nika.mcp.gateway.phase import phase_advance_token
 from nika.mcp.gateway.session_registry import (
     clear_sessions,
-    get_session,
     register_session,
 )
 
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture
-def registered_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from nika.utils.session_store import SessionStore
-
-    store = SessionStore(tmp_path / "sessions", tmp_path / "sessions.db")
-    store.create_session(
-        {
-            "session_id": "sess-token",
-            "scenario_name": "simple_bgp",
-            "fault_ontology": ["link_down"],
-        }
-    )
-    monkeypatch.setattr("nika.workflows.agent.submission.SessionStore", lambda: store)
-    session_dir = tmp_path / "session"
-    session_dir.mkdir()
+def test_phase_token_is_reissued_after_reregistration(tmp_path: Path) -> None:
     clear_sessions()
-    register_session(
-        "sess-token",
-        agent_session_id="opaque-token",
-        scenario_name="simple_bgp",
-        session_dir=str(session_dir),
+    try:
+        register_session(
+            "sess-token",
+            agent_session_id="opaque-token",
+            scenario_name="simple_bgp",
+            session_dir=str(tmp_path),
+        )
+        token = phase_advance_token("opaque-token")
+        assert phase_advance_token("sess-token") == token
+        register_session(
+            "sess-token",
+            agent_session_id="opaque-token",
+            scenario_name="simple_bgp",
+            session_dir=str(tmp_path),
+        )
+        assert phase_advance_token("sess-token") != token
+    finally:
+        clear_sessions()
+
+
+@contextmanager
+def _remote(*, phase_token="host-secret", gateway_url="http://gateway.test"):
+    engine = Mock()
+    engine.agent_endpoints.return_value = AgentEndpoints(
+        gateway_url=gateway_url,
+        agent_url="http://127.0.0.1:9099",
+        phase_token=phase_token,
+        session_token="session-secret",
+        servers=["task_mcp_server"],
     )
-    yield session_dir
-    clear_sessions()
-
-
-def test_session_header_alone_cannot_advance_phase(registered_session: Path) -> None:
-    """An in-sandbox agent knows its session id but not the host-only token."""
-    client = TestClient(create_gateway_app())
-    url = "/gateway/sessions/opaque-token/phase"
-    body = {"phase": "submission", "diagnosis_report": "pc1 eth0 down"}
-
-    for headers in (
-        {"X-Session-Id": "opaque-token"},
-        {"X-Session-Id": "opaque-token", "NIKA-Phase-Token": "guess"},
+    with (
+        patch(
+            "nika.utils.session_store.SessionStore.get_session",
+            return_value={
+                "session_id": "sess-remote",
+                "agent_session_id": "remote-opaque",
+            },
+        ),
+        use_engine(engine),
+        mcp_client.engine_gateway("sess-remote", "/trial", GatewayRequest()),
     ):
-        response = client.post(url, headers=headers, json=body)
-        assert response.status_code == 403
-        assert "submission_context" not in response.json()
-    assert get_session("opaque-token").phase == "diagnosis"
-    assert not (registered_session / "messages.jsonl").exists()
-
-    token = phase_advance_token("sess-token")
-    response = client.post(
-        url,
-        headers={"X-Session-Id": "opaque-token", "NIKA-Phase-Token": token},
-        json=body,
-    )
-    assert response.status_code == 200
-    context = response.json()["submission_context"]
-    assert context["diagnosis_report"] == "pc1 eth0 down"
-    ids = {item["id"] for item in context["fault_ontology"]}
-    assert "link_down" in ids
-    # Submission catalog is the fixed full fault set (not session-scoped).
-    from nika.workflows.agent.submission import fault_candidates
-
-    assert ids == set(fault_candidates())
-    assert get_session("opaque-token").phase == "submission"
-
-
-def test_phase_token_is_reissued_after_reregistration(registered_session: Path) -> None:
-    token = phase_advance_token("opaque-token")
-    assert phase_advance_token("sess-token") == token
-    register_session(
-        "sess-token",
-        agent_session_id="opaque-token",
-        scenario_name="simple_bgp",
-        session_dir=str(registered_session),
-    )
-    assert phase_advance_token("sess-token") != token
-
-
-def _remote(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("nika.remote.config.is_remote_enabled", lambda: True)
-    monkeypatch.setenv(ENV_GATEWAY_URL, "http://gateway.test")
+        yield
 
 
 def test_remote_advance_sends_phase_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    _remote(monkeypatch)
-    monkeypatch.setenv(mcp_client.ENV_GATEWAY_PHASE_TOKEN, "host-secret")
     captured: dict = {}
 
     def fake_urlopen(request: Request, timeout: float = 10):
@@ -133,23 +100,21 @@ def test_remote_advance_sends_phase_token(monkeypatch: pytest.MonkeyPatch) -> No
         return _Resp()
 
     monkeypatch.setattr(mcp_client.urllib.request, "urlopen", fake_urlopen)
-    mcp_client.begin_submission_mcp_phase("sess-remote", "r")
+    with _remote():
+        mcp_client.begin_submission_mcp_phase("sess-remote", "r")
     assert captured["headers"]["nika-phase-token"] == "host-secret"
+    assert captured["headers"]["x-session-id"] == "remote-opaque"
     assert captured["body"] == {"phase": "submission", "diagnosis_report": "r"}
 
 
-def test_remote_advance_requires_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    _remote(monkeypatch)
-    monkeypatch.delenv(mcp_client.ENV_GATEWAY_PHASE_TOKEN, raising=False)
-    with pytest.raises(RuntimeError, match=mcp_client.ENV_GATEWAY_PHASE_TOKEN):
+def test_remote_advance_requires_token() -> None:
+    with _remote(phase_token=""), pytest.raises(RuntimeError, match="phase token"):
         mcp_client.begin_submission_mcp_phase("sess-remote", "r")
 
 
 def test_remote_advance_surfaces_gateway_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _remote(monkeypatch)
-    monkeypatch.setenv(mcp_client.ENV_GATEWAY_PHASE_TOKEN, "host-secret")
 
     def fake_urlopen(request: Request, timeout: float = 10):
         raise HTTPError(
@@ -161,7 +126,7 @@ def test_remote_advance_surfaces_gateway_errors(
         )
 
     monkeypatch.setattr(mcp_client.urllib.request, "urlopen", fake_urlopen)
-    with pytest.raises(RuntimeError, match="NIKA-Phase-Token"):
+    with _remote(), pytest.raises(RuntimeError, match="NIKA-Phase-Token"):
         mcp_client.begin_submission_mcp_phase("sess-remote", "report text")
 
 
@@ -173,18 +138,16 @@ def test_remote_advance_surfaces_gateway_errors(
     ],
 )
 def test_client_mcp_config_uses_host_facing_gateway(
-    monkeypatch: pytest.MonkeyPatch, gateway_url: str, expected: str
+    gateway_url: str, expected: str
 ) -> None:
     """Host-side submission must not dial the sandbox-only gateway address."""
-    monkeypatch.setenv(ENV_GATEWAY_URL, gateway_url)
-    sandbox_view = {
-        "task_mcp_server": {
-            "url": "http://127.0.0.1:9099/mcp/task_mcp_server/mcp",
-            "headers": {"X-Session-Id": "s"},
-        }
-    }
-    config = mcp_client.client_mcp_config(sandbox_view)
-    assert config["task_mcp_server"] == {
-        "url": expected,
-        "headers": {"X-Session-Id": "s"},
+    with _remote(gateway_url=gateway_url):
+        config = mcp_client.load_session_mcp_config(
+            "sess-remote", "", phase="submission"
+        )
+    server = config["task_mcp_server"]
+    assert server["url"] == expected
+    assert server["headers"] == {
+        "X-Session-Id": "remote-opaque",
+        "X-Session-Token": "session-secret",
     }

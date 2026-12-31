@@ -107,8 +107,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth1
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -123,8 +121,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth2
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -171,8 +167,6 @@ failure:
       down_time: '1'
       host_name: router_core_3
       intf_name: eth2
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -187,8 +181,6 @@ failure:
       down_time: '1'
       host_name: router_dist_1_1
       intf_name: eth1
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -219,8 +211,6 @@ failure:
       down_time: '1'
       host_name: server_access_router
       intf_name: eth1
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -335,8 +325,6 @@ failure:
       down_time: '1'
       host_name: pc_1_1_1_1
       intf_name: eth0
-      observer_device: pc_2_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -386,8 +374,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth1
-      observer_device: pc_2_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -403,8 +389,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth2
-      observer_device: pc_2_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -454,8 +438,6 @@ failure:
       down_time: '1'
       host_name: router_core_3
       intf_name: eth2
-      observer_device: pc_2_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -471,8 +453,6 @@ failure:
       down_time: '1'
       host_name: router_dist_1_1
       intf_name: eth1
-      observer_device: pc_2_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -505,8 +485,6 @@ failure:
       down_time: '1'
       host_name: server_access_router
       intf_name: eth1
-      observer_device: pc_2_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -675,8 +653,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth1
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '3'
     root_causes:
     - resource:
@@ -692,8 +668,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth2
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '3'
     root_causes:
     - resource:
@@ -743,8 +717,6 @@ failure:
       down_time: '1'
       host_name: router_core_3
       intf_name: eth2
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '3'
     root_causes:
     - resource:
@@ -760,8 +732,6 @@ failure:
       down_time: '1'
       host_name: router_dist_1_1
       intf_name: eth1
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -794,8 +764,6 @@ failure:
       down_time: '1'
       host_name: server_access_router
       intf_name: eth1
-      observer_device: pc_1_1_1_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -909,8 +877,6 @@ failure:
       down_time: '1'
       host_name: pc_1_1_1_1
       intf_name: eth0
-      observer_device: pc_1_2_1_2
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -1181,8 +1147,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth1
-      observer_device: pc_1_2_1_2
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -1197,8 +1161,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth2
-      observer_device: pc_1_2_1_2
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -1277,8 +1239,6 @@ failure:
       down_time: '1'
       host_name: router_core_3
       intf_name: eth2
-      observer_device: pc_1_2_1_2
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -1293,8 +1253,6 @@ failure:
       down_time: '1'
       host_name: router_dist_1_1
       intf_name: eth1
-      observer_device: pc_1_2_1_2
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -1421,8 +1379,6 @@ failure:
       down_time: '1'
       host_name: server_access_router
       intf_name: eth1
-      observer_device: pc_1_2_1_2
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -1533,8 +1489,6 @@ failure:
       down_time: '1'
       host_name: pc_1_1_1_1
       intf_name: eth0
-      observer_device: pc_2_2_2_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -3597,8 +3551,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth1
-      observer_device: pc_2_2_2_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -3613,8 +3565,6 @@ failure:
       down_time: '1'
       host_name: router_core_1
       intf_name: eth2
-      observer_device: pc_2_2_2_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -3757,8 +3707,6 @@ failure:
       down_time: '1'
       host_name: router_core_3
       intf_name: eth2
-      observer_device: pc_2_2_2_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -3773,8 +3721,6 @@ failure:
       down_time: '1'
       host_name: router_dist_1_1
       intf_name: eth1
-      observer_device: pc_2_2_2_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:
@@ -4285,8 +4231,6 @@ failure:
       down_time: '1'
       host_name: server_access_router
       intf_name: eth1
-      observer_device: pc_2_2_2_1
-      probe_dst_ip: 10.200.0.3
       up_time: '1'
     root_causes:
     - resource:

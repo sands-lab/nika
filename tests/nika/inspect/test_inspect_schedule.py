@@ -35,14 +35,14 @@ def task(tmp_path: Path) -> Path:
             "agent_start": 10,
             "events": [
                 {
-                    "problem": "link_down",
+                    "failure": "link_down",
                     "inject": {"host_name": "r1", "intf_name": "eth0"},
                     "at": 2,
                     "duration": 3,
                     "repeat": {"every": 10, "count": 2},
                 },
                 {
-                    "problem": "link_down",
+                    "failure": "link_down",
                     "inject": {"host_name": "r2", "intf_name": "eth0"},
                     "at": 8,
                 },
@@ -117,8 +117,11 @@ def test_inspect_schedule_live_and_finished(task: Path) -> None:
 
 
 def test_schedule_failure_and_partial_artifacts(task: Path) -> None:
+    _write(task / "run.json", {"remote_clock_offset_sec": 1e300})
     _journal(
         task,
+        {"status": "started", "event_index": []},
+        {"status": [], "event_index": 0, "occurrence_index": 0},
         {
             "status": "operation_failed",
             "event_index": 0,
@@ -126,15 +129,23 @@ def test_schedule_failure_and_partial_artifacts(task: Path) -> None:
             "error": "recovery failed",
         },
         {"status": "failed", "error": "recovery failed", "elapsed": 6},
+        {
+            "status": "verified",
+            "event_index": 0,
+            "occurrence_index": 0,
+            "elapsed": "NaN",
+        },
     )
     with (task / "schedule-events.jsonl").open("a") as handle:
         handle.write('{"status":')
     progress = read_schedule_progress(task)
     assert progress.state == "failed" and progress.error == "recovery failed"
     assert progress.occurrences[0].state == "failed"
+    assert progress.elapsed_sec == 6 and progress.started_at is None
     assert progress.next_label is None
-    (task / "schedule.json").write_text('{"events":')
-    assert read_schedule_progress(task) is None
+    for broken in (b'{"events":', b"\xff"):
+        (task / "schedule.json").write_bytes(broken)
+        assert read_schedule_progress(task) is None
     (task / "schedule.json").unlink()
     assert read_schedule_progress(task) is None
 
@@ -148,17 +159,27 @@ def test_schedule_event_and_terminal_stream(task: Path, capsys) -> None:
         "occurrence_index": 0,
         "summary": "link_down: host_name=r1, intf_name=eth0",
     }
+    for invalid in (
+        {"status": []},
+        {"elapsed": 10**400},
+        {"summary": {}, "error": "x"},
+    ):
+        row = {
+            "event": "schedule_event",
+            "data": event | invalid,
+            "message": "log text",
+        }
+        assert adapt_nika_event(row, index=0).summary == "log text"
     adapted = adapt_nika_event({"event": "schedule_event", "data": event}, index=0)
     assert adapted.title == "schedule: verified"
     assert "r1" in adapted.summary and "planned 2s" in adapted.summary
     with BenchmarkProgress(1, output_mode="agent") as progress:
-        progress.start_trials(["first"])
-        progress.attach_session("first", task)
+        progress.start_trial("a", "first", task)
         progress._poll_trajectories()
         _journal(task, event)
         progress._poll_trajectories()
         progress._poll_trajectories()
-        progress.finish_trial("first")
+        progress.finish_trial("a")
     output = capsys.readouterr().out
     assert output.count("first | schedule +2.80s verified") == 1
     assert "late 0.80s" in output
@@ -181,6 +202,7 @@ def test_elapsed_keeps_advancing_after_events_finish_until_session_close(
     task, monkeypatch
 ):
     from datetime import UTC, datetime
+
     import nika.inspect.schedule as reader
 
     class Clock(datetime):

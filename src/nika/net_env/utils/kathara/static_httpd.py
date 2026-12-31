@@ -80,7 +80,7 @@ class Handler(SimpleHTTPRequestHandler):
             if remaining is not None:
                 remaining -= len(block)
 
-    def log_message(self, fmt: str, *args) -> None:
+    def log_message(self, format: str, *args: object) -> None:
         return
 
 

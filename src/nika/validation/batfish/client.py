@@ -1,18 +1,87 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
 import time
 from collections import defaultdict
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from ipaddress import IPv4Address
-from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from nika.net_env.contract import ValidationSanityResult
 from nika.validation.base import ValidationSnapshot
 from nika.validation.batfish.compiler import BatfishQuestion
+
+if TYPE_CHECKING:
+    from pandas import DataFrame
+    from pybatfish.client.session import Session
+    from pybatfish.datamodel.route import BgpRoute
+
+
+QueryName = Literal[
+    "bidirectionalReachability",
+    "reachability",
+    "differentialReachability",
+    "bgpSessionCompatibility",
+    "bgpSessionStatus",
+    "bgpPeerConfiguration",
+    "ospfSessionCompatibility",
+    "ospfInterfaceConfiguration",
+    "ospfProcessConfiguration",
+    "interfaceProperties",
+    "routes",
+    "bgpRib",
+    "testRoutePolicies",
+    "edges",
+    "fileParseStatus",
+    "parseWarning",
+]
+
+
+def query_frame(
+    session: Session,
+    snapshot: str,
+    name: QueryName,
+    *,
+    reference_snapshot: str | None = None,
+    **parameters: object,
+) -> DataFrame:
+    """Pybatfish installs the server's question constructors on session.q at runtime."""
+    question = getattr(session.q, name)(**parameters)
+    return question.answer(
+        snapshot=snapshot, reference_snapshot=reference_snapshot
+    ).frame()
+
+
+def policy_route(
+    prefix: str,
+    *,
+    next_hop: str | None,
+    as_path: tuple[int, ...] = (),
+    communities: tuple[str, ...] = (),
+    local_preference: int = 0,
+) -> BgpRoute:
+    """Build an input advertisement using pybatfish's serialized route fields."""
+    from pybatfish.datamodel.route import BgpRoute
+
+    return BgpRoute.from_dict(
+        {
+            "network": prefix,
+            "originatorIp": "0.0.0.0",
+            "originType": "igp",
+            "protocol": "bgp",
+            "srcProtocol": "bgp",
+            "asPath": list(as_path),
+            "communities": list(communities),
+            "localPreference": local_preference,
+            "nextHopIp": next_hop,
+        }
+    )
 
 
 # Parse warnings whose statements do not change the routing Batfish models,
@@ -93,26 +162,44 @@ class BatfishClient:
             ) from exc
         self._session = Session(host=host, port_v2=port)
         self._empty_flows = set()
+        self._network: str | None = None
         self._snapshot_name: str | None = None
         self._snapshot_metadata: dict[str, Any] = {}
         self._question_cache: dict[str, list[dict[str, Any]]] = {}
 
     def initialize(self, snapshot: ValidationSnapshot) -> dict[str, Any]:
         identity = snapshot.snapshot_id.replace(".", "_")
-        network = f"nika_{identity}"
+        # A shared analyzer serves concurrent validations of the same snapshot
+        # ID; scope the network by process and snapshot path so none of them
+        # overwrites another's snapshot.
+        scope = hashlib.sha256(
+            f"{os.getpid()}:{snapshot.path.resolve()}".encode()
+        ).hexdigest()[:12]
+        network = f"nika_{identity}_{scope}"
         snapshot_name = f"snapshot_{identity}"
         self._session.set_network(network)
+        self._network = network
         self._snapshot_metadata = snapshot.metadata
         self._question_cache.clear()
         self._empty_flows.clear()
-        self._snapshot_name = self._session.init_snapshot(
-            str(snapshot.path), name=snapshot_name, overwrite=True
-        )
+        from nika.validation.batfish.snapshot import analysis_input
+
+        with analysis_input(snapshot) as path:
+            self._snapshot_name = self._session.init_snapshot(
+                str(path), name=snapshot_name, overwrite=True
+            )
         return {
             "network": network,
             "snapshot": self._snapshot_name,
             "components": dict(self._session.get_component_versions()),
         }
+
+    def close(self) -> None:
+        """Delete this validation's network so the shared analyzer does not keep it."""
+        network, self._network = self._network, None
+        if network is not None:
+            with suppress(Exception):
+                self._session.delete_network(network)
 
     def prefetch_flow_queries(self, questions):
         """Prove empty counterexample sets for unions of destination addresses.
@@ -145,8 +232,7 @@ class BatfishClient:
             )
             try:
                 counterexamples = self.execute(union)
-            except Exception:
-                # Report any backend errors on the individual predicates.
+            except Exception:  # noqa: BLE001 - report backend errors on individual predicates
                 continue
             if not counterexamples:
                 self._empty_flows.update(
@@ -175,59 +261,59 @@ class BatfishClient:
                 }
             )
             headers = HeaderConstraints(**parameters["headers"])
-            query = (
-                self._session.q.bidirectionalReachability(
+            frame = (
+                query_frame(
+                    self._session,
+                    snapshot,
+                    "bidirectionalReachability",
                     headers=headers,
                     pathConstraints=path,
                     returnFlowType=parameters["return_flow_type"],
                 )
                 if question.kind == "bidirectional_reachability"
-                else self._session.q.reachability(
+                else query_frame(
+                    self._session,
+                    snapshot,
+                    "reachability",
                     actions=parameters["actions"],
                     headers=headers,
                     pathConstraints=path,
                     maxTraces=parameters["max_traces"],
                 )
             )
-            frame = query.answer(snapshot).frame()
         elif question.kind == "bgp_adjacency":
-            compatibility = (
-                self._session.q.bgpSessionCompatibility().answer(snapshot).frame()
+            compatibility = query_frame(
+                self._session, snapshot, "bgpSessionCompatibility"
             )
-            status = self._session.q.bgpSessionStatus().answer(snapshot).frame()
+            status = query_frame(self._session, snapshot, "bgpSessionStatus")
             rows = [
-                {"analysis": "compatibility", **row} for row in _records(compatibility)
-            ] + [{"analysis": "establishment", **row} for row in _records(status)]
-            configured = self._session.q.bgpPeerConfiguration().answer(snapshot).frame()
+                {"analysis": "compatibility", **row}
+                for row in query_records(compatibility)
+            ] + [{"analysis": "establishment", **row} for row in query_records(status)]
             rows += [
-                {"analysis": "configuration", **row} for row in _records(configured)
+                {"analysis": "configuration", **row}
+                for row in self._peer_configuration(snapshot)
             ]
             self._question_cache[question.kind] = rows
             return rows
         elif question.kind == "ospf_adjacency":
-            frame = self._session.q.ospfSessionCompatibility().answer(snapshot).frame()
+            frame = query_frame(self._session, snapshot, "ospfSessionCompatibility")
         elif question.kind == "route_next_hops":
-            rows = _records(self._session.q.routes().answer(snapshot).frame())
+            rows = query_records(query_frame(self._session, snapshot, "routes"))
             self._question_cache[question.kind] = rows
             return rows
         elif question.kind == "bgp_route":
             # Best and backup paths; the verifier selects best paths when required.
-            rows = _records(
-                self._session.q.bgpRib(status="/.*/").answer(snapshot).frame()
+            rows = query_records(
+                query_frame(self._session, snapshot, "bgpRib", status="/.*/")
             )
             self._question_cache[question.kind] = rows
             return rows
         elif question.kind == "route_policy":
-            from pybatfish.datamodel.route import BgpRoute
-
             parameters = question.parameters
-            if "peer_configuration" not in self._question_cache:
-                self._question_cache["peer_configuration"] = _records(
-                    self._session.q.bgpPeerConfiguration().answer(snapshot).frame()
-                )
             configured = [
                 row
-                for row in self._question_cache["peer_configuration"]
+                for row in self._peer_configuration(snapshot)
                 if row.get("Node") == parameters["node"]
                 and str(row.get("Remote_IP")) == parameters["remote_address"]
             ]
@@ -239,44 +325,42 @@ class BatfishClient:
                 raise ValueError(
                     "External export checking requires one configured export policy."
                 )
-            frame = (
-                self._session.q.testRoutePolicies(
-                    nodes=json.dumps(parameters["node"]),
-                    policies=json.dumps(policies[0]),
-                    direction="out",
-                    inputRoutes=[
-                        BgpRoute(
-                            network=parameters["prefix"],
-                            originatorIp="0.0.0.0",
-                            originType="igp",
-                            protocol="bgp",
-                            sourceProtocol="bgp",
-                            nextHopIp="0.0.0.1",
-                        )
-                    ],
-                )
-                .answer(snapshot)
-                .frame()
+            frame = query_frame(
+                self._session,
+                snapshot,
+                "testRoutePolicies",
+                nodes=json.dumps(parameters["node"]),
+                policies=json.dumps(policies[0]),
+                direction="out",
+                inputRoutes=[policy_route(parameters["prefix"], next_hop="0.0.0.1")],
             )
         elif question.kind == "isis_adjacency":
-            frame = self._session.q.edges(edgeType="isis").answer(snapshot).frame()
+            frame = query_frame(self._session, snapshot, "edges", edgeType="isis")
         else:  # pragma: no cover - compiler constrains this field
             raise ValueError(f"unknown Batfish question kind {question.kind!r}")
-        rows = _records(frame)
+        rows = query_records(frame)
         if question.kind in {"ospf_adjacency", "isis_adjacency"}:
             rows = _normalize_interfaces(
                 rows, self._snapshot_metadata.get("interface_aliases", {})
             )
-        if question.kind in {"ospf_adjacency", "isis_adjacency"}:
             self._question_cache[question.kind] = rows
         return rows
+
+    def _peer_configuration(self, snapshot):
+        if "peer_configuration" not in self._question_cache:
+            self._question_cache["peer_configuration"] = query_records(
+                query_frame(self._session, snapshot, "bgpPeerConfiguration")
+            )
+        return self._question_cache["peer_configuration"]
 
     def sanity_checks(self) -> tuple[ValidationSanityResult, ...]:
         snapshot = self._require_snapshot()
         checks: list[ValidationSanityResult] = []
         started = time.monotonic()
         try:
-            rows = _records(self._session.q.fileParseStatus().answer(snapshot).frame())
+            rows = query_records(
+                query_frame(self._session, snapshot, "fileParseStatus")
+            )
             bad = [
                 row
                 for row in rows
@@ -292,7 +376,9 @@ class BatfishClient:
                 and str(row.get("File_Format")) != expected_format
             ]
             invalid = bad + wrong_format
-            warnings = _records(self._session.q.parseWarning().answer(snapshot).frame())
+            warnings = query_records(
+                query_frame(self._session, snapshot, "parseWarning")
+            )
             dropped = unaccepted_parse_warnings(
                 warnings,
                 unmodeled_protocols=self._snapshot_metadata.get(
@@ -329,8 +415,8 @@ class BatfishClient:
             # Additional, absent or misplaced duplicates must still fail.
             started = time.monotonic()
             try:
-                rows = _records(
-                    self._session.q.ospfProcessConfiguration().answer(snapshot).frame()
+                rows = query_records(
+                    query_frame(self._session, snapshot, "ospfProcessConfiguration")
                 )
                 checks.append(_check_ospf_router_ids(rows, expected_ids, started))
             except Exception as exc:  # noqa: BLE001 - recorded as verifier evidence
@@ -412,7 +498,7 @@ def _elapsed(started: float) -> float:
     return (time.monotonic() - started) * 1000
 
 
-def _records(frame: Any) -> list[dict[str, Any]]:
+def query_records(frame: Any) -> list[dict[str, Any]]:
     return [
         {str(key): _json_value(value) for key, value in row.items()}
         for row in frame.to_dict(orient="records")

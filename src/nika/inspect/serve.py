@@ -15,8 +15,9 @@ from typing import IO
 
 import uvicorn
 
-from nika.config import RUNTIME_DIR, resolve_results_root
+from nika.config import resolve_results_root, runtime_dir
 from nika.inspect.server import create_inspect_app
+from nika.utils.net import pick_free_port
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 7580
@@ -32,7 +33,10 @@ _background_server: uvicorn.Server | None = None
 # Cross-process singleton: only one foreground `nika inspect` dashboard may
 # run on the default port at a time. The flock is held for the life of the
 # process, so a crash (not just a clean exit) still releases it automatically.
-_SINGLETON_LOCK_PATH = RUNTIME_DIR / "inspect.lock"
+
+
+def _singleton_lock_path() -> Path:
+    return runtime_dir() / "inspect.lock"
 
 
 def validate_bind_host(host: str) -> str:
@@ -91,17 +95,12 @@ def _port_available(host: str, port: int) -> bool:
 
 
 def _pick_port(host: str, port: int) -> int:
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
     if port == 0:
-        with socket.socket(family, socket.SOCK_STREAM) as sock:
-            sock.bind((host, 0))
-            return int(sock.getsockname()[1])
+        return pick_free_port(host)
     if _port_available(host, port):
         return port
     # Fall back to an ephemeral port when the default is busy.
-    with socket.socket(family, socket.SOCK_STREAM) as sock:
-        sock.bind((host, 0))
-        return int(sock.getsockname()[1])
+    return pick_free_port(host)
 
 
 def _require_port(host: str, port: int) -> int:
@@ -163,7 +162,7 @@ def _print_startup(
 
 def _read_lock_info() -> dict:
     try:
-        raw = _SINGLETON_LOCK_PATH.read_text(encoding="utf-8").strip()
+        raw = _singleton_lock_path().read_text(encoding="utf-8").strip()
     except OSError:
         return {}
     try:
@@ -179,8 +178,9 @@ def _acquire_singleton_lock() -> IO:
     for any reason (including a crash), so a stale lock file left behind by
     a killed process never blocks a later start.
     """
-    _SINGLETON_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(_SINGLETON_LOCK_PATH, "a+")
+    lock_path = _singleton_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
@@ -289,9 +289,7 @@ def start_inspect_background(
 
         config = uvicorn.Config(app, host=host, port=bind_port, log_level="warning")
         server = uvicorn.Server(config)
-        # Keep Ctrl+C / signals on the owning CLI process (benchmark run).
-        server.install_signal_handlers = False
-
+        # Uvicorn only captures signals on the main thread. The CLI owns Ctrl+C.
         thread = threading.Thread(
             target=server.run,
             name="nika-inspect-background",

@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from ipaddress import IPv4Interface, IPv4Network
 
+from nika.net_env.routing.igp.frr import isis_net_from_router_id
+
 
 def render_base(name: str, addresses: Iterable[tuple[str, str]]) -> list[str]:
     """Set the identity and ``(RouterOS port, CIDR)`` addresses."""
@@ -119,3 +121,13 @@ def render_dhcp_relay(server: str, gateway: str) -> list[str]:
         "/ip dhcp-relay add name=relay-br0 interface=br0 "
         f"dhcp-server={server} local-address={IPv4Interface(gateway).ip} disabled=no"
     ]
+
+
+def isis_identity(router_id: str) -> tuple[str, str]:
+    """Return the (area, system-id) pair of the FRR NET for ``router_id``."""
+    parts = isis_net_from_router_id(router_id).split(".")
+    return ".".join(parts[:2]), ".".join(parts[2:5])
+
+
+def filter_rule(chain: str, rule: str) -> str:
+    return f'/routing filter rule add chain={chain} rule="{rule}"'

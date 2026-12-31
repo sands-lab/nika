@@ -6,27 +6,35 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
-import yaml
 from typing import ClassVar
 
+import yaml
+
 from nika.config import clab_workdir
-from nika.net_env.base import ProbePath
-from nika.net_env.utils.containerlab.base import ContainerlabNetworkEnv
+from nika.net_env.base import LinkTargets, ProbePath
+from nika.net_env.utils.containerlab.base import (
+    LINUX_CMD,
+    LINUX_IMAGE,
+    ContainerlabNetworkEnv,
+)
+from nika.net_env.utils.nokia_srlinux.common import gnmi_ready, wait_for_gnmi
 from nika.net_env.utils.sonic.deploy import SonicDeployMixin
+from nika.net_env.utils.sonic.render import (
+    SonicRouter,
+    translate_frr_design,
+)
+from nika.net_env.utils.sonic.render import (
+    clab_kind as sonic_clab_kind,
+)
+from nika.net_env.utils.sonic.render import (
+    write_node_files as write_sonic_node_files,
+)
+from nika.platforms.sonic.common import KIND as SONIC_KIND
+from nika.platforms.sonic.common import sonic_port
+from nika.platforms.srlinux.common import SRL_IMAGE
 from nika.runtime.containerlab import render_topology
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.spec import LabSpec
-from nika.net_env.utils.sonic.common import (
-    KIND as SONIC_KIND,
-    sonic_port,
-)
-from nika.net_env.utils.sonic.render import (
-    SonicRouter,
-    clab_kind as sonic_clab_kind,
-    translate_frr_design,
-    write_node_files as write_sonic_node_files,
-)
 
 
 class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
@@ -34,6 +42,11 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
     ROUTING_MODELS = frozenset({"srl-bgp"})
     # ref: https://containerlab.dev/lab-examples/min-clos/
     LAB_NAME = "min3clos"
+    LINK_TARGETS = LinkTargets(canonical_flap_only=True)
+    PROBE_PEERS = {
+        "client_1_1": "client_2_1",
+        "client_2_1": "client_1_1",
+    }
     TOPO_LEVEL = "easy"
     DESC = "3-node CLOS fabric with Nokia SR Linux (Containerlab min-clos / clos01)."
     ROUTERS: ClassVar[tuple[str, ...]] = ("leaf1", "leaf2", "spine")
@@ -74,7 +87,7 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
         self.routing_model = routing_model
         self.routing_documents = None
         if routing_model == "srl-bgp":
-            from nika.net_env.synthesis.srl import bgp_sketch, apply_srl_exports
+            from nika.net_env.synthesis.srl import apply_srl_exports, bgp_sketch
 
             documents = {
                 path.stem: yaml.safe_load(path.read_text())
@@ -117,11 +130,6 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
         self.servers = inventory.services()
 
     def topology_replacements(self, lab_name: str) -> dict[str, str]:
-        from nika.net_env.isp.containerlab.lab import (
-            LINUX_CMD,
-            LINUX_IMAGE,
-            SRL_IMAGE,
-        )
         from nika.net_env.utils.containerlab.mgmt_subnet import (
             mgmt_ipv4_address,
             mgmt_ipv4_subnet,
@@ -168,7 +176,9 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
             for name, index in (("leaf1", 2), ("leaf2", 3), ("spine", 4))
         }
 
-    def _prepare_runtime_files(self) -> None:
+    def prepare_runtime_files(self) -> None:
+        if self.topology_file is not None:
+            return
         lab_name = self.name
         if not lab_name:
             raise ValueError("Lab name is required before deploy.")
@@ -223,6 +233,8 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
         }
 
     def _convert_topology_to_sonic(self) -> None:
+        if self.topology_file is None:
+            raise RuntimeError("Missing Containerlab topology")
         document = yaml.safe_load(self.topology_file.read_text())
         self.topology_file.write_text(
             yaml.safe_dump(self._sonic_document(document), sort_keys=False)
@@ -258,51 +270,19 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
         return spec
 
     def _collect_lab_images(self) -> set[str]:
-        from nika.net_env.isp.containerlab.lab import LINUX_IMAGE
-
         return {LINUX_IMAGE}
 
     def _gnmi_ready(self, mgmt_ipv4: str) -> bool:
-        result = subprocess.run(
-            [
-                "gnmic",
-                "-a",
-                f"{mgmt_ipv4}:57400",
-                "--timeout",
-                "5s",
-                "-u",
-                "admin",
-                "-p",
-                "NokiaSrl1!",
-                "-e",
-                "json_ietf",
-                "--skip-verify",
-                "get",
-                "--path",
-                "/system/name/host-name",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode == 0
+        return gnmi_ready(mgmt_ipv4)
 
     def _wait_for_gnmi(self) -> None:
-        pending = set(self._mgmt_ipv4_for_srl().values())
-        deadline = time.time() + self.GNMI_WAIT_TIMEOUT_SEC
-        while time.time() < deadline and pending:
-            for addr in list(pending):
-                if self._gnmi_ready(addr):
-                    pending.discard(addr)
-            if pending:
-                time.sleep(5)
-        if pending:
-            raise RuntimeError(
-                f"gNMI not ready within {self.GNMI_WAIT_TIMEOUT_SEC}s on: {sorted(pending)}"
-            )
+        wait_for_gnmi(
+            self._mgmt_ipv4_for_srl().values(),
+            timeout_sec=self.GNMI_WAIT_TIMEOUT_SEC,
+        )
 
     def _run_setup(self) -> None:
-        self._ensure_runtime_files()
+        self.prepare_runtime_files()
         if self.runtime_workdir is None:
             raise ValueError("runtime_workdir is required for setup.")
         setup_script = self.runtime_workdir / "setup.sh"
@@ -323,15 +303,50 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
 
         # PingMesh starts before the normal, idempotent workload launch.
         if "pingmesh" in self.metadata.get("telemetry", {}).get("kinds", {}):
-            from nika.net_env.verify import http_ok
-            from nika.problems.support.polling import wait_until
+            from nika.probes.network import http_ok
+            from nika.utils.polling import wait_until
 
-            self.start_business_workload(services_only=True)
-            runtime = self._build_runtime()
+            workload = self.business_workload()
+            if workload is not None:
+                self.start_traffic_programs(workload.services_only())
+            runtime = self.get_runtime()
             for node, path in self.PINGMESH_HTTP_PATHS.items():
                 url = f"http://127.0.0.1{path}"
-                if not wait_until(lambda: http_ok(runtime, node, url), 30):
+                if not wait_until(
+                    lambda node=node, url=url: http_ok(runtime, node, url), 30
+                ):
                     raise RuntimeError(f"HTTP service on {node} did not serve {path}")
+
+    def link_probe_target(self, ctx):
+        from nika.net_env.min3clos.workload import CLIENT_IP
+        from nika.net_env.targets import CARRIER_FLAP_UP_SEC
+        from nika.topology.inventory import topology_for_targets
+
+        # Only the client-facing port recovers between flap cycles.
+        observer, peer = ctx.rng.sample(sorted(CLIENT_IP), 2)
+        leaf, port = next(
+            end.split(":", 1)
+            for link in topology_for_targets(self)
+            if f"{observer}:eth1" in link
+            for end in link
+            if end.startswith("leaf")
+        )
+        return {
+            "host_name": leaf,
+            "intf_name": port,
+            "up_time": CARRIER_FLAP_UP_SEC,
+            "probe_dst_ip": CLIENT_IP[peer],
+            "observer_device": observer,
+        }
+
+    def link_attachment_target(self, ctx, *, detach):
+        from nika.net_env.targets import choice_interface
+
+        host = ctx.host0 if detach else ctx.router0
+        return {
+            "host_name": host,
+            "intf_name": choice_interface(ctx.rng, self, host, ctx.backend),
+        }
 
     def target_roles(self) -> dict[str, list[str]]:
         roles = super().target_roles()
@@ -345,6 +360,8 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
             "routers": [r for r in roles["routers"] if "leaf" in r] or roles["routers"],
             "web": roles["web"],
             "l2_endpoints": clients,
+            # SONiC leaves announce no network statement that could go missing.
+            "bgp_originators": [] if self.sonic else roles["bgp_originators"],
         }
 
     def business_workload(self):
@@ -376,12 +393,12 @@ class ContainerlabMin3Clos(SonicDeployMixin, ContainerlabNetworkEnv):
         from nika.net_env.min3clos.verify import verify_min3clos_lab_startup
 
         return verify_min3clos_lab_startup(
-            self._build_runtime(), scenario_name=self.LAB_NAME, sonic=self.sonic
+            self.get_runtime(), scenario_name=self.LAB_NAME, sonic=self.sonic
         )
 
     def verify_lab(self) -> dict:
         from nika.net_env.min3clos.verify import verify_min3clos_lab
 
         return verify_min3clos_lab(
-            self._build_runtime(), scenario_name=self.LAB_NAME, sonic=self.sonic
+            self.get_runtime(), scenario_name=self.LAB_NAME, sonic=self.sonic
         )

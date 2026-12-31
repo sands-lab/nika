@@ -8,28 +8,23 @@ the task (see :mod:`nika.agents.sandbox.mcp_manifest`) and agents read it with
 from __future__ import annotations
 
 import json
-import os
 import socket
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from agent.protocols import SUBMISSION
 from agent.runtime.contract import (
     SESSION_HEADER,
     SESSION_TOKEN_HEADER,
+    SubmissionContext,
     filter_phase_servers,
 )
-from nika.agents.sandbox.config import (
-    ENV_GATEWAY_AGENT_URL,
-    ENV_GATEWAY_SERVERS,
-    ENV_GATEWAY_SESSION_TOKEN,
-    ENV_GATEWAY_URL,
-    SANDBOX_GATEWAY_HOST_BRIDGE,
-)
-from nika.benchmark_engine.protocol import AgentEndpoints, GatewayRequest
+from nika.agents.sandbox.config import SANDBOX_GATEWAY_HOST_BRIDGE
+from nika.engine_protocol import AgentEndpoints, GatewayRequest, TrialHandle
 from nika.mcp.registry import select_diagnosis_servers
 from nika.runtime.meta import device_profile_for
 from nika.telemetry import telemetry_for_session
@@ -42,108 +37,120 @@ __all__ = [
     "agent_facing_mcp_session_id",
     "agent_http_headers",
     "begin_submission_mcp_phase",
-    "client_mcp_config",
     "engine_gateway",
     "load_session_mcp_config",
-    "select_diagnosis_servers",
     "select_session_servers",
     "session_http_headers",
 ]
 
-# Per-session secret for the gateway phase-advance endpoint (host-only).
-PHASE_TOKEN_HEADER = "NIKA-Phase-Token"
-# The frontend receives the trial gateway's phase token here.
-ENV_GATEWAY_PHASE_TOKEN = "NIKA_MCP_GATEWAY_PHASE_TOKEN"
+# One gateway per execution context. Never export trial credentials to child processes.
+_trial_gateway: ContextVar[tuple[str, str, AgentEndpoints] | None] = ContextVar(
+    "trial_gateway", default=None
+)
 
 
-def agent_facing_mcp_session_id(
-    session_id: str, *, allow_internal: bool = False
-) -> str:
-    """Resolve a stored session's opaque ID. Host tools may use legacy IDs."""
+def agent_facing_mcp_session_id(session_id: str) -> str:
+    """Resolve the agent handle of an active gateway or stored session."""
+    from nika.mcp.gateway.session_registry import get_session
     from nika.utils.session_store import SessionStore
 
-    sid = (session_id or "").strip()
+    sid = session_id.strip()
+    active = _trial_gateway.get()
+    if active is not None:
+        _gateway_for(sid)
+        return active[1]
+    entry = get_session(sid)
+    if entry is not None:
+        return entry.agent_session_id
     try:
         row = SessionStore().get_session(sid)
     except FileNotFoundError:
         row = None
-    return resolve_agent_session_id(row, session_id=sid, allow_internal=allow_internal)
+    return resolve_agent_session_id(row, session_id=sid)
 
 
 @contextmanager
 def engine_gateway(
-    session_id: str, session_dir: str | Path, request: GatewayRequest
+    session_id: str,
+    session_dir: str | Path,
+    request: GatewayRequest,
+    agent_session_id: str | None = None,
+    trial_handle: TrialHandle | None = None,
 ) -> Iterator[AgentEndpoints]:
-    """Open the trial's MCP gateway on its benchmark engine for one agent run.
-
-    The gateway's URLs, tokens, and served MCP servers are exported to this
-    process's environment until the context closes, where the agent's MCP
-    config and the submission phase advance read them.
-    """
+    """Bind the engine response to this trial until its gateway closes."""
     from nika.benchmark_engine import benchmark_engine
-    from nika.benchmark_engine.protocol import TrialHandle
 
-    keys = (
-        ENV_GATEWAY_URL,
-        ENV_GATEWAY_AGENT_URL,
-        ENV_GATEWAY_PHASE_TOKEN,
-        ENV_GATEWAY_SESSION_TOKEN,
-        ENV_GATEWAY_SERVERS,
-    )
-    # Before opening: an in-process gateway exports its own URL when it starts.
-    prior = {key: os.environ.get(key) for key in keys}
     engine = benchmark_engine()
-    handle = TrialHandle(session_id=session_id, trial_dir=str(session_dir))
-    endpoints = engine.agent_endpoints(handle, request)
-    try:
-        os.environ.update(
-            {
-                ENV_GATEWAY_URL: endpoints.gateway_url,
-                ENV_GATEWAY_AGENT_URL: endpoints.agent_url,
-                # Host orchestration advances the phase; sandbox env filters
-                # NIKA_*TOKEN.
-                ENV_GATEWAY_PHASE_TOKEN: endpoints.phase_token,
-                ENV_GATEWAY_SESSION_TOKEN: endpoints.session_token,
-                ENV_GATEWAY_SERVERS: ",".join(endpoints.servers),
-            }
+    # A remote trial has no local session record. Use the engine's opaque ID.
+    agent_id = (
+        resolve_agent_session_id(
+            session_id=session_id, agent_session_id=agent_session_id
         )
+        if agent_session_id is not None
+        else agent_facing_mcp_session_id(session_id)
+    )
+    handle_agent_id = (
+        agent_id
+        if agent_session_id is not None or agent_id != session_id.strip()
+        else None
+    )
+    handle = trial_handle or TrialHandle(
+        session_id=session_id,
+        agent_session_id=handle_agent_id,
+        trial_dir=str(session_dir),
+    )
+    endpoints = engine.agent_endpoints(handle, request)
+    token = _trial_gateway.set((session_id, agent_id, endpoints))
+    try:
         yield endpoints
     finally:
-        try:
-            engine.close_agent_endpoints(handle)
-        finally:
-            for key, value in prior.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
+        _trial_gateway.reset(token)
+        engine.close_agent_endpoints(handle)
+
+
+def _gateway_for(session_id: str | None = None) -> AgentEndpoints | None:
+    active = _trial_gateway.get()
+    if active is None:
+        return None
+    host_id, agent_id, endpoints = active
+    if session_id is not None and session_id not in (host_id, agent_id):
+        raise ValueError("The requested session does not own the active gateway.")
+    return endpoints
 
 
 def select_session_servers(
     scenario_name: str,
     *,
+    session_id: str | None = None,
+    deployment: dict | None = None,
     backend: str | None = None,
-    telemetry: Iterable[str] = (),
+    telemetry: Iterable[str] | None = None,
     device_profile: str | None = None,
-    benchmark_version: str | None = None,
 ) -> list[str]:
-    """Return all MCP server names for a troubleshooting session.
+    """Use the active engine's catalog before interpreting local deployment metadata."""
+    from agent.runtime.contract import SUBMISSION_SERVER
+    from nika.runtime.factory import resolve_backend
+    from nika.utils.session_store import SessionStore
 
-    Inside :func:`engine_gateway`, these are the servers the benchmark
-    engine's gateway serves, since a release may serve other tools than this
-    NIKA.
-    """
-    from nika.mcp.registry import SUBMISSION_SERVER
-
-    served = os.environ.get(ENV_GATEWAY_SERVERS, "").strip()
-    if served:
-        return served.split(",")
+    gateway = _gateway_for(session_id)
+    if gateway is not None:
+        return list(gateway.servers)
+    if deployment is None and session_id is not None:
+        try:
+            deployment = SessionStore().get_session(session_id)
+        except OSError:
+            pass
+    if deployment is not None:
+        backend = backend or resolve_backend(deployment)
+        if telemetry is None:
+            telemetry = telemetry_for_session(deployment)
+        if device_profile is None:
+            device_profile = device_profile_for(deployment)
     servers = select_diagnosis_servers(
         scenario_name,
         backend=backend,
-        telemetry=telemetry,
+        telemetry=telemetry or (),
         device_profile=device_profile,
-        benchmark_version=benchmark_version,
     )
     if SUBMISSION_SERVER not in servers:
         servers.append(SUBMISSION_SERVER)
@@ -151,42 +158,41 @@ def select_session_servers(
 
 
 def session_http_headers(session_id: str) -> dict[str, str]:
-    """Build MCP headers for a host client, including legacy sessions."""
-    return agent_http_headers(
-        agent_facing_mcp_session_id(session_id, allow_internal=True)
-    )
+    """Build MCP headers for a host client using the agent handle."""
+    return agent_http_headers(agent_facing_mcp_session_id(session_id))
 
 
 def agent_http_headers(agent_session_id: str) -> dict[str, str]:
-    """Build MCP headers from an already resolved agent ID."""
-    agent_sid = resolve_agent_session_id(agent_session_id=agent_session_id)
-    return {
-        SESSION_HEADER: agent_sid,
-        SESSION_TOKEN_HEADER: gateway_session_token(agent_sid),
-    }
-
-
-def gateway_session_token(session_id: str) -> str:
-    """Return the token the MCP gateway requires from *session_id*'s clients.
-
-    A gateway in this process holds it in its session registry; a remote
-    gateway's token comes from the attach response through the environment.
-    """
+    """Build MCP headers for the active engine or a directly registered lab."""
     from nika.mcp.gateway.session_registry import get_session
 
+    active = _trial_gateway.get()
+    if active is not None:
+        _gateway_for(agent_session_id)
+        host_id, _, endpoints = active
+        token = endpoints.session_token
+    else:
+        entry = get_session(agent_session_id)
+        host_id = entry.canonical_session_id if entry else None
+        token = entry.access_token if entry else ""
+    agent_sid = resolve_agent_session_id(
+        session_id=host_id, agent_session_id=agent_session_id
+    )
+    return {SESSION_HEADER: agent_sid, SESSION_TOKEN_HEADER: token}
+
+
+def _gateway_base_url(session_id: str) -> str:
+    from nika.mcp.gateway.session_registry import get_session
+
+    gateway = _gateway_for(session_id)
+    if gateway is not None:
+        return gateway.gateway_url
     entry = get_session(session_id)
-    if entry is not None:
-        return entry.access_token
-    return os.environ.get(ENV_GATEWAY_SESSION_TOKEN, "").strip()
-
-
-def _gateway_base_url() -> str:
-    base = os.environ.get(ENV_GATEWAY_URL, "").strip().rstrip("/")
-    if not base:
+    if entry is None or not entry.gateway_url:
         raise RuntimeError(
-            f"{ENV_GATEWAY_URL} is not set. Start the MCP gateway before building HTTP config."
+            "Start the session's MCP gateway before building HTTP config."
         )
-    return base
+    return entry.gateway_url
 
 
 def mcp_read_timeout_seconds() -> float:
@@ -194,6 +200,21 @@ def mcp_read_timeout_seconds() -> float:
     from nika.run_config.loader import get_run_config
 
     return float(get_run_config().nika.mcp.read_timeout_sec)
+
+
+def http_server_entries(
+    server_names: Iterable[str], base_url: str, headers: dict[str, str]
+) -> dict:
+    """Build the same MCP transport manifest for host and sandbox clients."""
+    base = base_url.rstrip("/")
+    return {
+        name: {
+            "transport": "http",
+            "url": f"{base}/mcp/{name}/mcp",
+            "headers": dict(headers),
+        }
+        for name in server_names
+    }
 
 
 class MCPServerConfig:
@@ -209,22 +230,13 @@ class MCPServerConfig:
         """Return HTTP MCP client config for *server_names*.
 
         *base_url* is the gateway as the client reaches it (default: the
-        host-facing gateway, ``NIKA_MCP_GATEWAY_URL``).
+        host-facing gateway for this session).
         """
-        base = (base_url or _gateway_base_url()).rstrip("/")
-        headers = (
-            agent_http_headers(agent_facing_mcp_session_id(self.session_id))
-            if self.for_agent
-            else session_http_headers(self.session_id)
-        )
-        return {
-            name: {
-                "transport": "http",
-                "url": f"{base}/mcp/{name}/mcp",
-                "headers": dict(headers),
-            }
-            for name in server_names
-        }
+        base = base_url or _gateway_base_url(self.session_id)
+        if not self.for_agent:
+            base = _rewrite_gateway_base_for_client(base)
+        headers = session_http_headers(self.session_id)
+        return http_server_entries(server_names, base, headers)
 
     def load_session_http_config(
         self,
@@ -240,38 +252,14 @@ class MCPServerConfig:
         Omitted *backend*, *telemetry*, and *device_profile* come from the
         stored session so dual-backend labs keep the vendor CLI that ran.
         """
-        stored_backend, stored_telemetry, stored_profile, version = _session_deployment(
-            self.session_id
-        )
         server_names = select_session_servers(
             scenario_name,
-            backend=backend or stored_backend,
-            benchmark_version=version,
-            telemetry=stored_telemetry if telemetry is None else telemetry,
-            device_profile=(
-                stored_profile if device_profile is None else device_profile
-            ),
+            session_id=self.session_id,
+            backend=backend,
+            telemetry=telemetry,
+            device_profile=device_profile,
         )
         return self.load_http_config(server_names, base_url=base_url)
-
-
-def _session_deployment(
-    session_id: str,
-) -> tuple[str | None, tuple[str, ...], str | None, str | None]:
-    """Return the lab backend, telemetry and router platform of *session_id*."""
-    try:
-        from nika.runtime.factory import resolve_backend
-        from nika.utils.session_store import SessionStore
-
-        row = SessionStore().get_session(session_id)
-    except (FileNotFoundError, OSError):
-        return None, (), None, None
-    return (
-        resolve_backend(row),
-        telemetry_for_session(row),
-        device_profile_for(row),
-        row.get("benchmark_version"),
-    )
 
 
 def load_session_mcp_config(
@@ -281,6 +269,7 @@ def load_session_mcp_config(
     backend: str | None = None,
     phase: str | None = None,
     for_agent: bool = False,
+    base_url: str | None = None,
 ) -> dict:
     """Session-scoped HTTP MCP config for a client on the host.
 
@@ -292,7 +281,7 @@ def load_session_mcp_config(
     # session. The gateway only mounts servers for what was actually started.
     servers = MCPServerConfig(
         session_id=session_id, for_agent=for_agent
-    ).load_session_http_config(scenario_name, backend=backend)
+    ).load_session_http_config(scenario_name, backend=backend, base_url=base_url)
     return servers if phase is None else filter_phase_servers(servers, phase)
 
 
@@ -320,26 +309,6 @@ def _rewrite_gateway_base_for_client(base: str) -> str:
     return base
 
 
-def client_mcp_config(servers: dict) -> dict:
-    """Point session MCP servers at the gateway as this host process reaches it.
-
-    Sandbox task configs address the gateway as the sandbox reaches it
-    (``host.docker.internal``, or an E2B tunnel relay on the sandbox's
-    loopback). NIKA's unstructured submission runs on the host, so it dials
-    ``NIKA_MCP_GATEWAY_URL``, the host-facing gateway (local or on a remote lab
-    host).
-    """
-    base = _rewrite_gateway_base_for_client(
-        os.environ.get(ENV_GATEWAY_URL, "").strip().rstrip("/")
-    )
-    if not base:
-        return servers
-    return {
-        name: {**cfg, "url": base + cfg["url"][cfg["url"].rindex(f"/mcp/{name}/") :]}
-        for name, cfg in servers.items()
-    }
-
-
 def _phase_timeout_sec() -> float:
     try:
         return mcp_read_timeout_seconds()
@@ -355,6 +324,8 @@ def _http_advance_submission_phase(
     diagnosis_report: str = "",
 ) -> dict:
     """Freeze the report and advance the phase on the trial's gateway."""
+    from nika.mcp.gateway.phase import PHASE_TOKEN_HEADER
+
     url = f"{base}/gateway/sessions/{session_id}/phase"
     payload = {"phase": SUBMISSION, "diagnosis_report": diagnosis_report}
     request = urllib.request.Request(
@@ -380,8 +351,7 @@ def _http_advance_submission_phase(
             context = payload.get("submission_context")
             if (
                 not isinstance(context, dict)
-                or not {"diagnosis_report", "fault_ontology", "resources"}
-                <= context.keys()
+                or not SubmissionContext.__required_keys__ <= context.keys()
             ):
                 raise RuntimeError("MCP phase advance returned no submission context")
             return context
@@ -400,19 +370,15 @@ def begin_submission_mcp_phase(session_id: str, diagnosis_report: str = "") -> d
     resource catalog mid-diagnosis. The sandbox manager calls this between the
     agent's diagnosis and submission steps.
     """
-    # Agents / HTTP paths use the opaque handle; freeze/advance accept either key.
-    mcp_session_id = agent_facing_mcp_session_id(session_id, allow_internal=True)
-    # The gateway runs on the benchmark engine (or a NIKA Remote lab host); it
-    # freezes the report there.
-    base = _rewrite_gateway_base_for_client(
-        os.environ.get(ENV_GATEWAY_URL, "").strip().rstrip("/")
-    )
-    token = os.environ.get(ENV_GATEWAY_PHASE_TOKEN, "").strip()
-    if not base or not token:
+    gateway = _gateway_for(session_id)
+    if gateway is None or not gateway.gateway_url or not gateway.phase_token:
         raise RuntimeError(
-            f"{ENV_GATEWAY_URL} and {ENV_GATEWAY_PHASE_TOKEN} must be set for "
-            "an MCP phase advance."
+            "An active gateway with a phase token is required for an MCP phase advance."
         )
+    base = _rewrite_gateway_base_for_client(gateway.gateway_url.rstrip("/"))
     return _http_advance_submission_phase(
-        mcp_session_id, base, token=token, diagnosis_report=diagnosis_report
+        agent_facing_mcp_session_id(session_id),
+        base,
+        token=gateway.phase_token,
+        diagnosis_report=diagnosis_report,
     )

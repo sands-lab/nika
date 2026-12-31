@@ -7,14 +7,15 @@ configs or ground truth. Config and runtime state stay on the tool path.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from nika.net_env.probe_intent import ProbeIntent
 
 if TYPE_CHECKING:
-    from nika.net_env.isp.bgp.plan import BgpPlan
-    from nika.net_env.isp.igp.plan import IspPlan
-    from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+    from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
+    from nika.net_env.routing.bgp.plan import BgpPlan
+    from nika.net_env.routing.igp.plan import RoutingPlan
     from nika.traffic.workload import BusinessWorkload
 
 EBGP_SCOPE_NOTE = (
@@ -24,13 +25,13 @@ EBGP_SCOPE_NOTE = (
 )
 
 
-def ebgp_scope_note(bgp_plan: "BgpPlan | None") -> str:
+def ebgp_scope_note(bgp_plan: BgpPlan | None) -> str:
     """Design-intent sentence for eBGP ISPs, empty for other modes."""
     return EBGP_SCOPE_NOTE if bgp_plan is not None and bgp_plan.mode == "ebgp" else ""
 
 
 def stub_probe_intent(
-    bgp_plan: "BgpPlan | None", traffic: "IspTrafficAttachment"
+    bgp_plan: BgpPlan | None, traffic: IspTrafficAttachment
 ) -> ProbeIntent | None:
     """Under eBGP, edge stubs only reach stubs inside their own AS."""
     if bgp_plan is None or bgp_plan.mode != "ebgp":
@@ -74,10 +75,10 @@ def format_isp_network_info(
 
 
 def design_notes(
-    plan: "IspPlan", bgp_plan: "BgpPlan | None", *, workload: "BusinessWorkload"
+    plan: RoutingPlan, bgp_plan: BgpPlan | None, *, workload: BusinessWorkload
 ) -> str:
     """Design sentences for the scenario brief: tunnelled links and user traffic."""
-    from nika.net_env.isp.igp.plan import tunnel_links
+    from nika.net_env.routing.igp.plan import tunnel_links
 
     notes = [
         f"{a} reaches {b} over a GRE tunnel (IP MTU {mtu})."
@@ -102,7 +103,7 @@ def design_notes(
         if clients:
             notes.append(f"{role}: {', '.join(clients)}.")
     site = bgp_plan.customer_site if bgp_plan is not None else None
-    if site is not None:
+    if site is not None and bgp_plan is not None:
         asn_of = {node.device_name: node.asn for node in bgp_plan.nodes}
         notes.append(
             f"{site.host_name} is a customer site single-homed to "

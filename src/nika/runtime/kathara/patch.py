@@ -6,7 +6,6 @@ import contextlib
 import logging
 import threading
 from collections.abc import Iterator
-from typing import Optional
 
 _logger = logging.getLogger(__name__)
 
@@ -18,10 +17,10 @@ def patch_kathara_file_conversion() -> None:
     if getattr(utils.convert_win_2_linux, "_nika_closes_files", False):
         return
 
-    def convert_win_2_linux(filename: str, write: bool = False) -> Optional[bytes]:
+    def convert_win_2_linux(filename: str, write: bool = False) -> bytes | None:
         if not utils.is_binary(filename):
             try:
-                with open(filename, mode="r", encoding="utf-8-sig") as file_obj:
+                with open(filename, encoding="utf-8-sig") as file_obj:
                     file_content = (
                         file_obj.read().replace("\n\r", "\n").replace("\r\n", "\n")
                     )
@@ -32,8 +31,10 @@ def patch_kathara_file_conversion() -> None:
                 ) as file_obj_write:
                     file_obj_write.write(file_content)
                 return None
-            except Exception:
-                pass
+            except (OSError, UnicodeError):
+                _logger.debug(
+                    "Kathara text conversion failed for %s", filename, exc_info=True
+                )
 
         if not write:
             with open(filename, mode="rb") as file_obj:
@@ -58,7 +59,7 @@ def docker_engine_reachable() -> bool:
                     from nika.runtime.shared.containers import docker_client
 
                     docker_client().ping()
-                except Exception:
+                except Exception:  # noqa: BLE001 - treat any Docker ping failure as unreachable
                     return False  # retry on the next call
                 _docker_reachable = True
     return _docker_reachable
@@ -132,9 +133,9 @@ def patch_kathara_privileged_without_root() -> None:
 
 def patch_kathara_exec_output() -> None:
     """Preserve command output; report only the outer command's missing binary."""
-    from Kathara.exceptions import MachineBinaryError
-    from Kathara.manager.docker.DockerMachine import DockerMachine, OCI_RUNTIME_RE
     from docker.errors import APIError
+    from Kathara.exceptions import MachineBinaryError
+    from Kathara.manager.docker.DockerMachine import OCI_RUNTIME_RE, DockerMachine
 
     if getattr(DockerMachine._exec_run, "_nika_exec_output", False):
         return
@@ -178,7 +179,7 @@ def patch_kathara_exec_output() -> None:
                 demux=demux,
             )
         except APIError as error:
-            match = OCI_RUNTIME_RE.search(error.explanation)
+            match = OCI_RUNTIME_RE.search(error.explanation or "")
             if match:
                 raise MachineBinaryError(
                     match.group(3) or match.group(4), container.labels["name"]
@@ -206,6 +207,37 @@ def patch_kathara_exec_output() -> None:
     DockerMachine._exec_run = exec_run
 
 
+def patch_kathara_network_list_not_found() -> None:
+    """Skip Kathara networks that another lab removes while they are listed.
+
+    A greedy Docker network list reloads each network after listing it, so a
+    network removed by a concurrent teardown in between raises ``NotFound``.
+    """
+    from docker.errors import NotFound
+    from Kathara.manager.docker.DockerLink import DockerLink
+
+    if getattr(DockerLink.get_links_api_objects_by_filters, "_nika_not_found", False):
+        return
+
+    def get_links_api_objects_by_filters(
+        self, lab_hash: str | None = None, link_name: str | None = None, user=None
+    ) -> list:
+        labels = ["app=kathara"]
+        labels += [f"user={user}"] if user else []
+        labels += [f"lab_hash={lab_hash}"] if lab_hash else []
+        labels += [f"name={link_name}"] if link_name else []
+        networks = []
+        for network in self.client.networks.list(filters={"label": labels}):
+            with contextlib.suppress(NotFound):
+                network.reload()
+                networks.append(network)
+        return networks
+
+    get_links_api_objects_by_filters._nika_not_found = True  # type: ignore[attr-defined]
+    DockerLink.get_links_api_objects_by_filters = get_links_api_objects_by_filters  # type: ignore[method-assign]
+
+
 patch_kathara_file_conversion()
 patch_kathara_privileged_without_root()
 patch_kathara_exec_output()
+patch_kathara_network_list_not_found()

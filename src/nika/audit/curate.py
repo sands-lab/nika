@@ -13,18 +13,22 @@ are merged.
 from __future__ import annotations
 
 import copy
-import re
 import json
+import re
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from nika.audit.detectors import TrialContext, run_trial
-from nika.audit.kb import Issue, KnowledgeBase
-from nika.audit.trace import Trial
+from nika.audit.detectors import TrialContext, in_scope, run_trial, text_hits
+from nika.audit.kb import (
+    Issue,
+    KnowledgeBase,
+    Signature,
+    unique_issue_id,
+    write_issue_yaml,
+)
 from nika.audit.source import SourceUnavailable, verified_provider
+from nika.audit.trace import Trial
 
 PREFIX = {
     "shortcut": "LEAK",
@@ -95,15 +99,12 @@ def _slug(claim: str, used: set[str], prefix: str) -> str:
         if w.lower() not in _STOP
     ][:4]
     base = f"{prefix}-" + "-".join(words or ["FINDING"])
-    issue_id, n = base, 2
-    while issue_id in used:
-        issue_id, n = f"{base}-{n}", n + 1
-    return issue_id
+    return unique_issue_id(base, used)
 
 
 def _parse_ref(ref: Any) -> tuple[str, int] | None:
-    trial, step = ref if isinstance(ref, (list, tuple)) else str(ref).rsplit(":", 1)
     try:
+        trial, step = ref if isinstance(ref, (list, tuple)) else str(ref).rsplit(":", 1)
         return str(trial), int(step)
     except (TypeError, ValueError):
         return None
@@ -124,9 +125,22 @@ def recorded_by(
     for trial, step in refs:
         for hit in hits.get(trial, []):
             issue = hit.get("issue")
-            if exact.get(issue) == group.get("class") and hit.get("step") == step:
+            if (
+                isinstance(issue, str)
+                and exact.get(issue) == group.get("class")
+                and hit.get("step") == step
+            ):
                 return str(issue)
     return None
+
+
+def _cited_steps(group: dict, trials: dict[str, Trial]) -> list[tuple[str, int]]:
+    parsed = filter(None, map(_parse_ref, group.get("all_refs") or []))
+    return [
+        (tid, step)
+        for tid, step in parsed
+        if tid in trials and 0 <= step < len(trials[tid].steps)
+    ]
 
 
 def covered_by_signature(
@@ -138,22 +152,21 @@ def covered_by_signature(
     repo: Path | None = None,
 ) -> str | None:
     """Match a cited step under the learned detector's complete conditions."""
-    refs = [r for r in map(_parse_ref, group.get("all_refs") or []) if r]
-    refs = [(t, s) for t, s in refs if t in trials and 0 <= s < len(trials[t].steps)]
+    refs = _cited_steps(group, trials)
     for issue in issues:
         for sig in issue.detect:
             if sig.kind not in {"text", "source_text"}:
                 continue
-            matched_issue = issue.model_copy(
-                update={"detect": [sig.model_copy(update={"kind": "text"})]}
-            )
             if group.get("counterfactuals") and not _rejects_controls(
-                matched_issue, group, trials, kb
+                issue, sig, group, trials, kb
             ):
                 continue
-            single = kb.model_copy(update={"issues": [matched_issue]})
             for tid, step in refs:
-                if not any(h.step == step for h in run_trial(single, trials[tid])):
+                trial = trials[tid]
+                if not in_scope(issue, trial):
+                    continue
+                ctx = TrialContext(trial, kb.policy)
+                if not any(h.step == step for h in text_hits(issue, sig, ctx)):
                     continue
                 if sig.kind == "source_text":
                     if repo is None:
@@ -162,10 +175,7 @@ def covered_by_signature(
                         verified_provider(
                             str(repo.resolve()),
                             str(trials[tid].run.get("nika_git_commit") or ""),
-                            tuple(
-                                tuple(sorted(f.items()))
-                                for f in sig.source_fingerprints
-                            ),
+                            sig.provider_versions,
                         )
                     except SourceUnavailable:
                         continue
@@ -184,48 +194,109 @@ def observation_capsule(trial, step: int, text: str, policy):
 
 
 def _rejects_controls(
-    issue: Issue, group: dict, trials: dict, kb: KnowledgeBase
+    issue: Issue, sig: Signature, group: dict, trials: dict, kb: KnowledgeBase
 ) -> bool:
-    single = kb.model_copy(update={"issues": [issue]})
-    return all(
-        not run_trial(
-            single,
-            observation_capsule(
-                trials[row["trial"]], row["step"], row["text"], kb.policy
-            ),
+    for row in group.get("counterfactuals", []):
+        trial = observation_capsule(
+            trials[row["trial"]], row["step"], row["text"], kb.policy
         )
-        for row in group.get("counterfactuals", [])
+        if in_scope(issue, trial) and text_hits(
+            issue, sig, TrialContext(trial, kb.policy)
+        ):
+            return False
+    return True
+
+
+def _controlled_signature(
+    data: dict, group: dict, trials: dict[str, Trial], kb: KnowledgeBase, refs
+):
+    """Constrain a measured signature until it rejects every counterfactual."""
+    # Measured leaf behavior transfers only within the reviewed release.
+    releases = sorted(
+        {
+            str(trials[t].run.get("benchmark_version"))
+            for t, _ in refs
+            if trials[t].run.get("benchmark_version")
+        }
     )
+    data.setdefault("scope", {})["releases"] = releases
+    data["summary"] = _ws(group["claim"])
+    data["evidence"] = [
+        json.dumps(receipt["request"], sort_keys=True)
+        for receipt in group["confirmation"]
+    ]
+    candidate = Issue(**data)
+    if not _rejects_controls(candidate, candidate.detect[0], group, trials, kb):
+        observations = {trials[t].steps[s].text for t, s in refs}
+        if any(len(text) > 2500 for text in observations):
+            return {
+                "written": None,
+                "why": "controlled signature needs a bounded complete observation",
+            }
+        tools = {
+            TrialContext(trials[t], kb.policy).tool_of(trials[t].steps[s])
+            for t, s in refs
+        }
+        if len(tools) != 1 or not all(tools):
+            return {
+                "written": None,
+                "why": "controlled signature needs one producing tool",
+            }
+        data["detect"] = [
+            {
+                "kind": "text",
+                "where": ["tool_result"],
+                "tool": re.escape(next(iter(tools))),
+                "pattern": r"\A(?:"
+                + "|".join(to_pattern(text) for text in sorted(observations))
+                + r")\Z",
+            }
+        ]
+        candidate = Issue(**data)
+        if not _rejects_controls(candidate, candidate.detect[0], group, trials, kb):
+            return {
+                "written": None,
+                "why": "signature still fires on a measured counterfactual",
+            }
+    bindings = group.get("confirmation_bindings")
+    if bindings:
+        data["detect"][0]["tool"] = "exec_shell"
+    return None
 
 
-def curate_group(
-    group: dict[str, Any],
+def _fires_on_citations(
+    candidate: Issue, cited, trials: dict[str, Trial], kb: KnowledgeBase
+) -> bool:
+    for tid, steps in cited.items():
+        trial = trials[tid]
+        if not in_scope(candidate, trial):
+            return False
+        ctx = TrialContext(trial, kb.policy)
+        if not any(
+            hit.step in steps
+            for sig in candidate.detect
+            for hit in text_hits(candidate, sig, ctx)
+        ):
+            return False
+    return True
+
+
+def _proposal(
+    group: dict,
+    refs,
+    text: str,
     trials: dict[str, Trial],
     kb: KnowledgeBase,
     kb_dir: Path,
-    *,
     source: str,
     date: str,
-    min_share: float = 0.5,
-    write: bool = True,
-) -> dict[str, Any]:
-    """Write one issue file for *group*, or say why not."""
-    refs = [r for r in map(_parse_ref, group.get("all_refs") or []) if r]
-    refs = [(t, s) for t, s in refs if t in trials and 0 <= s < len(trials[t].steps)]
-    if group.get("confirmation"):
-        verified = {(r["trial"], r["step"]) for r in group.get("counterfactuals", [])}
-        refs = [r for r in refs if r in verified]
-    if not refs:
-        return {"written": None, "why": "no cited step in the trials"}
-    text = common_text(group.get("excerpts") or [])
-    if len(text) < _MIN_PATTERN:
-        return {"written": None, "why": "excerpts share no text to match"}
+) -> dict:
     kinds = sorted({trials[t].steps[s].kind for t, s in refs})
     used = {i.id for i in kb.issues} | {p.stem for p in (kb_dir / "issues").glob("*")}
     prefix = PREFIX.get(group["class"], "ISSUE")
     issue_id = _slug(group["claim"], used, prefix)
     envs = group.get("environments") or []
-    data: dict[str, Any] = {
+    data: dict = {
         "id": issue_id,
         "title": _ws(group["claim"])[:120],
         "class": group["class"],
@@ -250,67 +321,39 @@ def curate_group(
     }
     if envs and len(envs) <= 3:
         data["scope"] = {"scenarios": sorted(envs)}
-    if group.get("confirmation"):
-        # Measured leaf behavior transfers only within the reviewed release.
-        releases = sorted(
-            {
-                str(trials[t].run.get("benchmark_version"))
-                for t, _ in refs
-                if trials[t].run.get("benchmark_version")
-            }
-        )
-        data.setdefault("scope", {})["releases"] = releases
-        data["summary"] = _ws(group["claim"])
-        data["evidence"] = [
-            json.dumps(receipt["request"], sort_keys=True)
-            for receipt in group["confirmation"]
-        ]
-        candidate = Issue(**data)
-        if not _rejects_controls(candidate, group, trials, kb):
-            observations = {trials[t].steps[s].text for t, s in refs}
-            if any(len(text) > 2500 for text in observations):
-                return {
-                    "written": None,
-                    "why": "controlled signature needs a bounded complete observation",
-                }
-            tools = {
-                TrialContext(trials[t], kb.policy).tool_of(trials[t].steps[s])
-                for t, s in refs
-            }
-            if len(tools) != 1 or not all(tools):
-                return {
-                    "written": None,
-                    "why": "controlled signature needs one producing tool",
-                }
-            data["detect"] = [
-                {
-                    "kind": "text",
-                    "where": ["tool_result"],
-                    "tool": re.escape(next(iter(tools))),
-                    "pattern": r"\A(?:"
-                    + "|".join(to_pattern(text) for text in sorted(observations))
-                    + r")\Z",
-                }
-            ]
-            if not _rejects_controls(Issue(**data), group, trials, kb):
-                return {
-                    "written": None,
-                    "why": "signature still fires on a measured counterfactual",
-                }
-        bindings = group.get("confirmation_bindings")
-        if bindings:
-            data["detect"][0]["tool"] = "exec_shell"
-    sources = sorted({t for t, _ in refs})
+    return data
 
-    def fires_on_citations(candidate):
-        single = kb.model_copy(update={"issues": [candidate]})
-        return all(
-            any(
-                h.step in {s for tid, s in refs if tid == t}
-                for h in run_trial(single, trials[t])
-            )
-            for t in sources
-        )
+
+def curate_group(
+    group: dict[str, Any],
+    trials: dict[str, Trial],
+    kb: KnowledgeBase,
+    kb_dir: Path,
+    *,
+    source: str,
+    date: str,
+    min_share: float = 0.5,
+    write: bool = True,
+) -> dict[str, Any]:
+    """Write one issue file for *group*, or say why not."""
+    refs = _cited_steps(group, trials)
+    if group.get("confirmation"):
+        verified = {(r["trial"], r["step"]) for r in group.get("counterfactuals", [])}
+        refs = [r for r in refs if r in verified]
+    if not refs:
+        return {"written": None, "why": "no cited step in the trials"}
+    text = common_text(group.get("excerpts") or [])
+    if len(text) < _MIN_PATTERN:
+        return {"written": None, "why": "excerpts share no text to match"}
+    data = _proposal(group, refs, text, trials, kb, kb_dir, source, date)
+    issue_id = data["id"]
+    if group.get("confirmation"):
+        rejected = _controlled_signature(data, group, trials, kb, refs)
+        if rejected:
+            return rejected
+    cited: dict[str, set[int]] = {}
+    for trial_id, step in refs:
+        cited.setdefault(trial_id, set()).add(step)
 
     issue = None
     # A match the agent typed itself is skipped by default; evidence the scan
@@ -321,7 +364,9 @@ def curate_group(
             candidate = Issue(**data)
         except (TypeError, ValueError) as exc:
             return {"written": None, "why": f"invalid issue: {exc}"}
-        if candidate.issue_class in kb.classes() and fires_on_citations(candidate):
+        if candidate.issue_class in kb.classes() and _fires_on_citations(
+            candidate, cited, trials, kb
+        ):
             issue = candidate
             break
     if issue is None:
@@ -330,8 +375,7 @@ def curate_group(
         del data["detect"][0]["exclude_authored"]
     single = kb.model_copy(update={"issues": [issue]})
     fired = {tid for tid, trial in trials.items() if run_trial(single, trial)}
-    mine = {t for t, _ in refs}
-    share = len(fired & mine) / len(fired) if fired else 0.0
+    share = len(fired & cited.keys()) / len(fired) if fired else 0.0
     if share < min_share and not group.get("confirmation"):
         return {
             "written": None,
@@ -352,14 +396,7 @@ def curate_group(
             for binding in group["confirmation_bindings"]
         ]
         bound = Issue(**data)
-        matched = bound.model_copy(
-            update={
-                "detect": [
-                    sig.model_copy(update={"kind": "text"}) for sig in bound.detect
-                ]
-            }
-        )
-        if not fires_on_citations(matched):
+        if not _fires_on_citations(bound, cited, trials, kb):
             return {
                 "written": None,
                 "why": "source-bound signature does not fire on its cited steps",
@@ -371,9 +408,5 @@ def curate_group(
             "fires_on": len(fired),
             "group_share": round(share, 2),
         }
-    path = kb_dir / "issues" / f"{issue_id}.yaml"
-    path.write_text(
-        yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100),
-        encoding="utf-8",
-    )
+    write_issue_yaml(kb_dir, issue_id, data)
     return {"written": issue_id, "fires_on": len(fired), "group_share": round(share, 2)}

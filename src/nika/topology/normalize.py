@@ -2,16 +2,33 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Literal
 
-from nika.topology.errors import SndlibValidationError
+from nika.topology.errors import SndlibParseError, SndlibValidationError
 from nika.topology.models import (
     NetworkTopology,
     TopoDemand,
     TopoLink,
     TopoNode,
 )
+
+
+def parse_number(raw: str | None, *, field: str, topology: str | None) -> float | None:
+    """Read an optional finite value from SNDlib or GraphML."""
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise SndlibParseError(
+            f"invalid float for {field!r}: {raw!r}", topology=topology
+        ) from exc
+    if not math.isfinite(value):
+        raise SndlibValidationError(f"{field} must be finite", topology=topology)
+    return value
 
 
 def _unique_sorted_by_id(
@@ -59,15 +76,7 @@ def normalize_topology(
                 topology=name,
             )
         normalized_demands.append(
-            TopoDemand(
-                id=demand.id,
-                source=demand.source,
-                target=demand.target,
-                demand_value=demand.demand_value,
-                routing_unit=demand.routing_unit,
-                max_path_length=demand.max_path_length,
-                admissible_paths=paths,
-            )
+            replace(demand, admissible_paths=paths) if paths else demand
         )
     sorted_demands = _unique_sorted_by_id(
         normalized_demands, kind="demand", topology=name

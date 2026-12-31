@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-import pytest
 from collections import defaultdict
 from unittest.mock import MagicMock
+
+import pytest
+
+from nika.runtime.spec import MachineInventory, NodeIdentity, NodeRole
 from nika.service.pingmesh.endpoints import (
     discover_endpoints,
     is_endpoint_node_name,
     is_excluded_node_name,
 )
-from nika.runtime.spec import MachineInventory, NodeIdentity, NodeRole
 
 pytestmark = pytest.mark.unit
 

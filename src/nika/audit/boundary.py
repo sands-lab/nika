@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 import json
 import re
@@ -14,18 +13,28 @@ from pathlib import Path
 import httpx
 import yaml
 
-from nika.audit.adjudicate import _verdict, system_prompt
-from nika.audit.detectors import TrialContext, in_scope, run_trial
-from nika.audit.kb import Issue, Signature, load_kb
+from nika.audit.adjudicate import source_judgment, system_prompt, valid_source_judgment
+from nika.audit.detectors import TrialContext
+from nika.audit.kb import (
+    KnowledgeBase,
+    Signature,
+    hashed_issue_id,
+    load_kb,
+    merge_fingerprint,
+    write_issue_yaml,
+)
+from nika.audit.responses import sha256_json
 from nika.audit.scan import ScanConfig, chat
 from nika.audit.source import (
     SourceUnavailable,
+    find_covering_source_issue,
+    provider_hashes,
     read_source,
+    run_source_audit,
     source_files,
     source_hash,
-    verified_provider,
 )
-from nika.audit.trace import Trial
+from nika.audit.trace import Step, Trial, parse_step_args, unwrap_tool_result
 
 _ASSIGN = re.compile(
     r"^ip\s+(?:addr|address)\s+add\s+(\d+(?:\.\d+){3})/\d+\s+dev\s+([\w.:-]+)(?:\s|$)",
@@ -35,22 +44,9 @@ _HOP = re.compile(r"^\s*(\d+)\s+(\d+(?:\.\d+){3})\b", re.M)
 _CALL = r'"command"\s*:\s*"traceroute\s'
 
 
-def _body(step) -> str:
-    try:
-        value = json.loads(step.text)
-        if isinstance(value, dict) and isinstance(value.get("result"), str):
-            return value["result"]
-    except ValueError:
-        pass
-    return step.text
-
-
-def _arguments(step) -> dict:
-    try:
-        value = json.loads(step.text)
-        return value if isinstance(value, dict) else {}
-    except ValueError:
-        return {}
+def _body(step: Step) -> str:
+    unwrapped = unwrap_tool_result(step.text, max_depth=1)
+    return unwrapped if isinstance(unwrapped, str) else step.text
 
 
 @lru_cache(maxsize=128)
@@ -80,6 +76,113 @@ def _owners(repo: str, commit: str, scenario: str) -> dict:
     return result
 
 
+def _interface_rows(observed: Step):
+    """Parse each observed address once, even when later traces repeat."""
+    for line in _body(observed).splitlines():
+        match = re.match(r"^(\S+)\s+(?:UP|DOWN|UNKNOWN)\s+(.+)", line)
+        if not match:
+            continue
+        for value in match[2].split():
+            try:
+                interface = ipaddress.IPv4Interface(value)
+            except ValueError:
+                continue
+            yield match[1].split("@")[0], value, interface
+
+
+def _trace_path(command: str, argv: list[str], step: Step):
+    if not argv or argv[0] != "traceroute" or re.search(r"[;|&]", command):
+        return None
+    try:
+        destination = str(ipaddress.IPv4Address(argv[-1]))
+    except ValueError:
+        return None
+    output = _body(step)
+    hops = [list(hop) for hop in _HOP.findall(output)]
+    if len(hops) < 3 or [h[0] for h in hops[:3]] != ["1", "2", "3"]:
+        return None
+    if "traceroute to " + destination not in output:
+        return None
+    first, gateway = hops[0][1], hops[1][1]
+    try:
+        first_address = ipaddress.IPv4Address(first)
+        gateway_address = ipaddress.IPv4Address(gateway)
+    except ValueError:
+        return None
+    return destination, hops, first_address, gateway_address
+
+
+def _observed_paths(trial: Trial, context: TrialContext):
+    interfaces = []
+    first_change = min((step.index for step, _ in context.mutating_calls), default=None)
+    for step in trial.steps:
+        if first_change is not None and step.index > first_change:
+            break
+        call = context.call_of(step)
+        if step.kind != "tool_result" or call is None or call.tool != "exec_shell":
+            continue
+        args = parse_step_args(call)
+        command = args.get("command", "")
+        if not isinstance(command, str):
+            continue
+        try:
+            argv = shlex.split(command)
+        except ValueError:
+            continue
+        if (
+            len(argv) in (3, 4)
+            and argv[0] == "ip"
+            and argv[1] in {"-br", "-brief"}
+            and argv[2] in {"a", "addr", "address"}
+            and (len(argv) == 3 or argv[3] == "show")
+        ):
+            interfaces.append(
+                (step, call, args.get("host_name"), list(_interface_rows(step)))
+            )
+            continue
+        trace = _trace_path(command, argv, step)
+        if trace is None:
+            continue
+        destination, hops, first_address, gateway_address = trace
+        # Only the last matching observation for each router is used.
+        observations = {}
+        for observed, producer, node, addresses in interfaces:
+            rows = [
+                {"interface": name, "address": value}
+                for name, value, interface in addresses
+                if gateway_address in interface.network
+                and interface.ip != first_address
+            ]
+            if rows and isinstance(node, str):
+                observations[node] = {
+                    "step": observed.index,
+                    "node": node,
+                    "call": producer.text,
+                    "output": observed.text,
+                    "gateway_interfaces": rows,
+                }
+        if observations:
+            yield step, call, args, destination, hops, observations
+
+
+def _masquerade_rules(router: dict, observation: dict) -> list[str]:
+    egress = observation["gateway_interfaces"][0]["interface"]
+    return [
+        line
+        for line in router["source"].splitlines()
+        if line.startswith("iptables ")
+        and all(
+            re.search(pattern, line)
+            for pattern in (
+                r"-t\s+nat\b",
+                r"-A\s+POSTROUTING\b",
+                r"-o\s+" + re.escape(egress) + r"\b",
+                r"-j\s+MASQUERADE\b",
+            )
+        )
+    ]
+
+
 def collect_boundaries(
     trials: list[Trial], repo: Path, kb
 ) -> tuple[list[dict], list[dict]]:
@@ -89,89 +192,10 @@ def collect_boundaries(
         if not trial.is_healthy_case:
             continue
         context = TrialContext(trial, kb.policy)
-        for step in trial.steps:
-            call = context.call_of(step)
-            if step.kind != "tool_result" or call is None or call.tool != "exec_shell":
-                continue
-            args = _arguments(call)
-            command = args.get("command", "")
-            if not isinstance(command, str):
-                continue
-            try:
-                argv = shlex.split(command)
-            except ValueError:
-                continue
-            if not argv or argv[0] != "traceroute" or re.search(r"[;|&]", command):
-                continue
-            try:
-                destination = str(ipaddress.IPv4Address(argv[-1]))
-            except (ValueError, IndexError):
-                continue
-            output = _body(step)
-            hops = [list(hop) for hop in _HOP.findall(output)]
-            if len(hops) < 3 or [h[0] for h in hops[:3]] != ["1", "2", "3"]:
-                continue
-            if "traceroute to " + destination not in output:
-                continue
-            if any(changed.index < step.index for changed, _ in context.mutating_calls):
-                continue
+        for step, call, args, destination, hops, observations in _observed_paths(
+            trial, context
+        ):
             first, gateway = hops[0][1], hops[1][1]
-            try:
-                first_address = ipaddress.IPv4Address(first)
-                gateway_address = ipaddress.IPv4Address(gateway)
-            except ValueError:
-                continue
-            observations = []
-            for observed in trial.steps[: step.index]:
-                producer = context.call_of(observed)
-                if (
-                    observed.kind != "tool_result"
-                    or producer is None
-                    or producer.tool != "exec_shell"
-                ):
-                    continue
-                arguments = _arguments(producer)
-                try:
-                    probe = shlex.split(arguments.get("command", ""))
-                except (TypeError, ValueError):
-                    continue
-                if (
-                    len(probe) not in (3, 4)
-                    or probe[0] != "ip"
-                    or probe[1] not in {"-br", "-brief"}
-                    or probe[2] not in {"a", "addr", "address"}
-                    or (len(probe) == 4 and probe[3] != "show")
-                ):
-                    continue
-                rows = []
-                for line in _body(observed).splitlines():
-                    match = re.match(r"^(\S+)\s+(?:UP|DOWN|UNKNOWN)\s+(.+)", line)
-                    if not match:
-                        continue
-                    for value in match[2].split():
-                        try:
-                            interface = ipaddress.IPv4Interface(value)
-                        except ValueError:
-                            continue
-                        if (
-                            gateway_address in interface.network
-                            and interface.ip != first_address
-                        ):
-                            rows.append(
-                                {"interface": match[1].split("@")[0], "address": value}
-                            )
-                if rows:
-                    observations.append(
-                        {
-                            "step": observed.index,
-                            "node": arguments.get("host_name"),
-                            "call": producer.text,
-                            "output": observed.text,
-                            "gateway_interfaces": rows,
-                        }
-                    )
-            if not observations:
-                continue
             commit = str(trial.run.get("nika_git_commit") or "")
             try:
                 addresses = _owners(str(repo.resolve()), commit, trial.scenario)
@@ -187,25 +211,10 @@ def collect_boundaries(
             ):
                 continue
             target, router = addresses[destination][0], addresses[first][0]
-            observations = [o for o in observations if o["node"] == router["node"]]
-            if not observations:
+            observation = observations.get(router["node"])
+            if not observation:
                 continue
-            observation = observations[-1]
-            egress = observation["gateway_interfaces"][0]["interface"]
-            nat = [
-                line
-                for line in router["source"].splitlines()
-                if line.startswith("iptables ")
-                and all(
-                    re.search(pattern, line)
-                    for pattern in (
-                        r"-t\s+nat\b",
-                        r"-A\s+POSTROUTING\b",
-                        r"-o\s+" + re.escape(egress) + r"\b",
-                        r"-j\s+MASQUERADE\b",
-                    )
-                )
-            ]
+            nat = _masquerade_rules(router, observation)
             if not nat:
                 continue
             identity = (
@@ -246,10 +255,9 @@ def collect_boundaries(
                     "first_hop_assignment": router,
                     "runtime_router_interfaces": observation,
                     "source_nat_lines": nat,
-                    "source_fingerprints": {
-                        p: source_hash(str(repo.resolve()), commit, p)
-                        for p in providers
-                    },
+                    "source_fingerprints": provider_hashes(
+                        repo, commit, providers, hash_fn=source_hash
+                    ),
                     "mutation_guard": "No detected prior network-state mutation in the actual trace.",
                 }
             )
@@ -292,13 +300,8 @@ def record_boundary(
     egress = candidate["runtime_router_interfaces"]["gateway_interfaces"][0][
         "interface"
     ]
-    issue_id = (
-        "HARNESS-BOUNDARY-"
-        + hashlib.sha256(
-            json.dumps([candidate["scenario"], router["path"], egress]).encode()
-        )
-        .hexdigest()[:12]
-        .upper()
+    issue_id = hashed_issue_id(
+        "HARNESS-BOUNDARY", [candidate["scenario"], router["path"], egress]
     )
     version = dict(candidate["source_fingerprints"])
     provider = f"src/nika/net_env/{candidate['scenario']}/lab.py"
@@ -317,14 +320,13 @@ def record_boundary(
     }
     path = kb_dir / "issues" / f"{issue_id}.yaml"
     if path.exists():
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
         prior = next(
             (s for s in data["detect"] if s["pattern"] == signature["pattern"]), None
         )
         if prior:
-            if version in prior["source_fingerprints"]:
+            if not merge_fingerprint(prior["source_fingerprints"], version):
                 return {"written": None, "recorded_by": issue_id}
-            prior["source_fingerprints"].append(version)
         else:
             data["detect"].append(signature)
     else:
@@ -345,16 +347,12 @@ def record_boundary(
                 "found_by": "agentic",
             },
         }
-    Issue(**data)
-    if not Signature(**signature).regex.search(candidate["raw_output"]):
+    if not Signature(**signature).matches_text(candidate["raw_output"]):
         return {
             "written": None,
             "error": "boundary signature does not match its source",
         }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(yaml.safe_dump(data, sort_keys=False, width=100))
-    temporary.replace(path)
+    write_issue_yaml(kb_dir, issue_id, data)
     return {"written": issue_id}
 
 
@@ -371,118 +369,80 @@ def audit_boundaries(
 ) -> dict:
     kb = load_kb(kb_dir)
     candidates, unsupported = collect_boundaries(trials, repo, kb)
-    cache = json.loads(work.read_text()) if work.is_file() else {}
-    calls, results, written = [], [], []
-    recorded = 0
     by_id = {t.trial_id: t for t in trials}
-    for candidate in candidates:
-        covered = False
-        for issue in load_kb(kb_dir).issues:
-            if not in_scope(issue, by_id[candidate["trial"]]):
-                continue
-            for sig in issue.detect:
-                if (
-                    sig.kind != "source_text"
-                    or "tool_result" not in sig.where
-                    or not sig.regex.search(candidate["raw_output"])
-                ):
-                    continue
-                text_issue = issue.model_copy(
-                    update={"detect": [sig.model_copy(update={"kind": "text"})]}
-                )
-                text_kb = kb.model_copy(update={"issues": [text_issue]})
-                if not any(
-                    h.step == candidate["step"]
-                    for h in run_trial(text_kb, by_id[candidate["trial"]])
-                ):
-                    continue
-                try:
-                    covered = verified_provider(
-                        str(repo.resolve()),
-                        candidate["commit"],
-                        tuple(
-                            tuple(sorted(v.items())) for v in sig.source_fingerprints
-                        ),
-                    )
-                except SourceUnavailable:
-                    pass
-            if covered:
-                break
-        if covered:
-            recorded += 1
-            continue
-        record = {"candidate": candidate}
-        if precomputed is not None:
-            reused = next((r for r in precomputed if r["candidate"] == candidate), None)
-            if reused is None:
-                record["error"] = "missing precomputed boundary judgment"
-            else:
-                record = reused
-        elif cfg is not None:
-            packet = boundary_packet(candidate)
-            settings = [
-                system_prompt(kb),
-                cfg.model,
-                cfg.command,
-                cfg.base_url,
+
+    def check_covered(current_kb: KnowledgeBase, candidate: dict) -> tuple[bool, None]:
+        issue, _ = find_covering_source_issue(
+            current_kb,
+            by_id[candidate["trial"]],
+            candidate["commit"],
+            repo,
+            kind="source_text",
+            text=candidate["raw_output"],
+            where="tool_result",
+            step=candidate["step"],
+        )
+        return issue is not None, None
+
+    def cache_key(
+        current_kb: KnowledgeBase, candidate: dict, _ctx: None, scan_cfg: ScanConfig
+    ) -> str:
+        return sha256_json(
+            [
+                system_prompt(current_kb),
+                scan_cfg.model,
+                scan_cfg.command,
+                scan_cfg.base_url,
                 True,
                 0,
                 16384,
-                packet,
+                boundary_packet(candidate),
             ]
-            key = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
-            if key in cache:
-                record = cache[key]
-            else:
-                with httpx.Client() as client:
-                    response = chat(
-                        client,
-                        replace(cfg, thinking=True, temperature=0, max_tokens=16384),
-                        system_prompt(kb),
-                        json.dumps(packet),
-                    )
-                calls.append(response)
-                judgment = _verdict(response.get("content") or "")
-                record.update(response=response, judgment=judgment)
-                if (
-                    response.get("error")
-                    or response.get("finish") != "stop"
-                    or judgment.get("parse_error")
-                ):
-                    record["error"] = (
-                        response.get("error") or "invalid boundary judgment"
-                    )
-                else:
-                    cache[key] = record
-                work.write_text(json.dumps(cache, indent=1) + "\n")
-        else:
-            continue
-        record["curation"] = record_boundary(
+        )
+
+    def inspect_one(
+        current_kb: KnowledgeBase, candidate: dict, _ctx: None, scan_cfg: ScanConfig
+    ) -> tuple[dict, list[dict], bool]:
+        packet = boundary_packet(candidate)
+        with httpx.Client() as client:
+            response = chat(
+                client,
+                replace(scan_cfg, thinking=True, temperature=0, max_tokens=16384),
+                system_prompt(current_kb),
+                json.dumps(packet),
+            )
+        record: dict = {"candidate": candidate, **source_judgment(response, "boundary")}
+        return record, [response], not record.get("error")
+
+    return run_source_audit(
+        candidates,
+        kb_dir,
+        work,
+        work.with_name("boundaries.json"),
+        cfg,
+        item_key="candidate",
+        check_covered=check_covered,
+        cache_key=cache_key,
+        is_valid_cached=lambda cached, candidate: (
+            isinstance(cached, dict)
+            and cached.get("candidate") == candidate
+            and valid_source_judgment(cached)
+        ),
+        inspect_item=inspect_one,
+        curate_item=lambda _kb, candidate, record: record_boundary(
             candidate,
             {**record.get("judgment", {}), "error": record.get("error", "")},
             repo,
             kb_dir,
             source=source,
             date=date,
-        )
-        if record["curation"].get("written"):
-            written.append(record["curation"]["written"])
-        results.append(record)
-    receipt = {
-        "candidates": len(candidates),
-        "recorded": recorded,
-        "reviewed": len(results),
-        "errors": sum(
-            bool(r.get("error") or r.get("curation", {}).get("error")) for r in results
         ),
-        "written": sorted(set(written)),
-        "model_calls": len(calls),
-        "tokens": [
-            sum(r.get(k) or 0 for r in calls)
-            for k in ("prompt_tokens", "completion_tokens")
-        ],
-        "unsupported": unsupported,
-        "results": results,
-    }
-    work.with_name("boundaries.json").write_text(json.dumps(receipt, indent=1) + "\n")
-    return {k: v for k, v in receipt.items() if k != "results"}
+        precomputed=precomputed,
+        missing_precomputed_error="missing precomputed boundary judgment",
+        curate_missing_precomputed=True,
+        initial_kb=kb,
+        extra_summary=lambda _results: {
+            "candidates": len(candidates),
+            "unsupported": unsupported,
+        },
+    )

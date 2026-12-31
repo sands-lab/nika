@@ -16,19 +16,97 @@ defaults here. Other environments provide the same hooks as methods:
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
+import shutil
+import stat
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import BaseModel, Field, model_validator
 
 from nika.config import pkg_path
 from nika.net_env.synthesis.configuration import RouterConfigs
+from nika.utils.errors import NikaScenarioError
 
 MANIFEST = "manifest.json"
+_Name = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")]
 
 
-class StaleRenderedConfigs(ValueError):
-    """The stored configurations were rendered from a different design."""
+class StaleRenderedConfigs(NikaScenarioError, ValueError):
+    """The stored configurations are missing, incomplete or out of date."""
+
+    http_status = 500
+
+
+def _read(path: Path) -> str:
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise OSError(f"Expected regular file: {path}")
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise ValueError(f"Empty rendered file: {path}")
+    return text
+
+
+class _Manifest(BaseModel, extra="forbid"):
+    digest: str
+    netlab: str
+    routers: list[_Name] = Field(min_length=1)
+    scripts: dict[_Name, list[_Name]] = Field(default_factory=dict)
+
+    @property
+    def files(self) -> set[str]:
+        return {f"{name}.conf" for name in self.routers} | {
+            f"{name}.{module}.sh"
+            for name, modules in self.scripts.items()
+            for module in modules
+        }
+
+    @model_validator(mode="after")
+    def check_inventory(self):
+        if not self.scripts.keys() <= set(self.routers) or not all(
+            self.scripts.values()
+        ):
+            raise ValueError("Scripts must belong to a declared router")
+        if len(self.files) != len(self.routers) + sum(map(len, self.scripts.values())):
+            raise ValueError("Duplicate rendered filename")
+        return self
+
+    def check_design(self, topology: dict) -> None:
+        if "nodes" not in topology:
+            return
+        if set(self.routers) != set(topology["nodes"]):
+            raise ValueError("Router inventory differs from the design")
+        expected = {
+            (endpoint["node"], f"tunnel.{mode}")
+            for link in topology.get("links", ())
+            if (mode := link.get("tunnel", {}).get("mode"))
+            for endpoint in link["interfaces"]
+        }
+        if expected != {(r, m) for r, modules in self.scripts.items() for m in modules}:
+            raise ValueError("Script inventory differs from the design")
+
+    @classmethod
+    def read(cls, directory: Path):
+        return cls.model_validate_json(_read(directory / MANIFEST))
+
+
+@contextmanager
+def _bundle_lock(directory: Path, mode: int):
+    # Lock the parent so a first publish and optional readers share the same
+    # lock even before the variant exists. Readers never need write access.
+    fd = os.open(directory.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, mode)
+        if directory.is_symlink():
+            raise OSError(f"Expected a rendered variant directory: {directory}")
+        yield
+    finally:
+        os.close(fd)
 
 
 def variant(env) -> str:
@@ -48,38 +126,86 @@ def renderable(env) -> bool:
     """Whether netlab generates every router of this deployment."""
     if hasattr(env, "netlab_renderable"):
         return env.netlab_renderable()
-    from nika.net_env.native_routers import native_platform
+    from nika.net_env.native_routers import native_validation
 
     return all(
-        native_platform(profile).validation.netlab_device is not None
+        native_validation(profile).netlab_device is not None
         for profile in getattr(env, "native_routers", {}).values()
     )
 
 
-def _netlab_input(env) -> str:
-    if hasattr(env, "netlab_render_input"):
-        return json.dumps(env.netlab_render_input(), sort_keys=True, default=str)
-    from nika.net_env.synthesis.netlab_kathara import kathara_topology
-
-    topology, _ = kathara_topology(env)
-    payload = json.dumps(topology, sort_keys=True, default=str)
-    return f"{payload}\n{sorted(env.routing_design.routers.items())!r}"
-
-
-def design_digest(env) -> str:
-    """Digest of the netlab input, the routing design and the netlab version."""
+def _design(env) -> tuple[str, dict]:
+    """Hash exactly the input used for rendering and retain its node inventory."""
     from nika.net_env.synthesis.netlab import NETLAB_VERSION
 
-    text = f"{NETLAB_VERSION}\n{_netlab_input(env)}"
-    return hashlib.sha256(text.encode()).hexdigest()
+    if hasattr(env, "netlab_render_input"):
+        data = env.netlab_render_input()
+        payload = json.dumps(data, sort_keys=True, default=str)
+        topology = data.get("topology", data) if isinstance(data, dict) else {}
+    else:
+        from nika.net_env.synthesis.netlab_kathara import kathara_topology
+
+        topology, _ = kathara_topology(env)
+        payload = json.dumps(topology, sort_keys=True, default=str)
+        payload += f"\n{sorted(env.routing_design.routers.items())!r}"
+    digest = hashlib.sha256(f"{NETLAB_VERSION}\n{payload}".encode()).hexdigest()
+    return digest, topology if isinstance(topology, dict) else {}
 
 
-def _generate(env, directory: Path) -> dict[str, str]:
-    if hasattr(env, "render_netlab_configs"):
-        return env.render_netlab_configs(directory)
-    from nika.net_env.synthesis.netlab_kathara import generate_kathara_configs
+def _publish(directory: Path, files: dict[str, str], digest: str) -> None:
+    """Stage every byte first, then replace only files owned by these manifests."""
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory.parent) as work:
+        staged = Path(work) / "new"
+        staged.mkdir()
+        for name, text in files.items():
+            if not text.strip():
+                raise ValueError(f"Empty rendered file: {name}")
+            (staged / name).write_text(text, encoding="utf-8")
 
-    return generate_kathara_configs(env, None, directory)
+        with _bundle_lock(directory, fcntl.LOCK_EX):
+            if not directory.exists():
+                staged.rename(directory)
+                return
+            try:
+                old = _Manifest.read(directory)
+            except (FileNotFoundError, ValueError):
+                old = None
+            # Only a design change can retire files. Repair a damaged
+            # inventory without deleting unrelated paths it claims to own.
+            owned = (
+                old.files | {MANIFEST} if old and old.digest != digest else set(files)
+            )
+            targets = owned | files.keys()
+            existing = [p for p in directory.iterdir() if p.name in targets]
+            for path in existing:
+                if path.name not in owned or not stat.S_ISREG(path.lstat().st_mode):
+                    raise FileExistsError(f"Refusing to overwrite {path}")
+
+            # A failed restore must survive cleanup of the staging area.
+            previous = Path(tempfile.mkdtemp(dir=directory.parent, prefix=".backup-"))
+            try:
+                for path in existing:
+                    path.rename(previous / path.name)
+                for name in files:
+                    (staged / name).rename(directory / name)
+            except BaseException as exc:
+                for name in targets:
+                    try:
+                        if (previous / name).exists():
+                            (previous / name).replace(directory / name)
+                        elif name in files and not (staged / name).exists():
+                            (directory / name).unlink(missing_ok=True)
+                    except OSError as error:
+                        exc.add_note(
+                            f"Could not restore {name} from {previous}: {error}"
+                        )
+                try:
+                    previous.rmdir()
+                except OSError as error:
+                    exc.add_note(f"Backup retained at {previous}: {error}")
+                raise
+            shutil.rmtree(previous)
 
 
 def render(env) -> Path:
@@ -87,67 +213,84 @@ def render(env) -> Path:
     from nika.net_env.synthesis.netlab import NETLAB_VERSION
 
     with tempfile.TemporaryDirectory() as work:
-        configs = _generate(env, Path(work))
-    directory = store(env)
-    directory.mkdir(parents=True, exist_ok=True)
-    for previous in [*directory.glob("*.conf"), *directory.glob("*.sh")]:
-        previous.unlink()
-    for name, config in sorted(configs.items()):
-        (directory / f"{name}.conf").write_text(config)
+        if hasattr(env, "render_netlab_configs"):
+            configs = env.render_netlab_configs(Path(work))
+        else:
+            from nika.net_env.synthesis.netlab_kathara import generate_kathara_configs
+
+            configs = generate_kathara_configs(env, None, Path(work))
     scripts = getattr(configs, "scripts", {})
+    digest, topology = _design(env)
+    manifest = _Manifest(
+        digest=digest,
+        netlab=NETLAB_VERSION,
+        routers=sorted(configs),
+        scripts={name: sorted(m) for name, m in sorted(scripts.items())},
+    )
+    manifest.check_design(topology)
+    files = {f"{name}.conf": text for name, text in configs.items()}
     for name, modules in scripts.items():
         for module, script in modules.items():
-            (directory / f"{name}.{module}.sh").write_text(script)
-    manifest = {
-        "digest": design_digest(env),
-        "netlab": NETLAB_VERSION,
-        "routers": sorted(configs),
-    }
-    if scripts:
-        manifest["scripts"] = {name: sorted(m) for name, m in sorted(scripts.items())}
-    (directory / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
+            files[f"{name}.{module}.sh"] = script
+    files[MANIFEST] = (
+        manifest.model_dump_json(indent=2, exclude_defaults=True, ensure_ascii=True)
+        + "\n"
+    )
+    directory = store(env)
+    _publish(directory, files, digest)
     return directory
 
 
-def _scenario(env) -> str:
-    return getattr(env, "scenario_id", None) or env.LAB_NAME
+def _load(env, *, required: bool) -> RouterConfigs | None:
+    from nika.net_env.synthesis.netlab import NETLAB_VERSION
 
+    directory = store(env)
+    scenario = getattr(env, "scenario_id", None) or env.LAB_NAME
+    label = f"{scenario} {directory.name}"
+    command = f"run `uv run nika env render --scenario {scenario}`"
 
-def _label(env) -> str:
-    return f"{_scenario(env)} {variant(env)}"
-
-
-def _command(env) -> str:
-    return f"uv run nika env render --scenario {_scenario(env)}"
-
-
-def is_stored(env) -> bool:
-    return (store(env) / MANIFEST).exists()
+    try:
+        with _bundle_lock(directory, fcntl.LOCK_SH):
+            if not required and not directory.exists():
+                return None
+            manifest = _Manifest.read(directory)
+            digest, topology = _design(env)
+            if manifest.netlab == NETLAB_VERSION and manifest.digest == digest:
+                manifest.check_design(topology)
+                return RouterConfigs(
+                    {
+                        name: _read(directory / f"{name}.conf")
+                        for name in manifest.routers
+                    },
+                    scripts={
+                        name: {m: _read(directory / f"{name}.{m}.sh") for m in modules}
+                        for name, modules in manifest.scripts.items()
+                    },
+                )
+    except FileNotFoundError as exc:
+        if exc.filename == str(directory.parent) and not required:
+            return None
+        name = Path(exc.filename).name
+        problem = (
+            "No rendered configurations" if name == MANIFEST else f"Missing {name}"
+        )
+        raise StaleRenderedConfigs(f"{problem} for {label}; {command}") from exc
+    except (OSError, UnicodeError) as exc:
+        raise StaleRenderedConfigs(
+            f"Unreadable configurations for {label}; {command}"
+        ) from exc
+    except ValueError as exc:
+        raise StaleRenderedConfigs(f"Invalid manifest for {label}; {command}") from exc
+    raise StaleRenderedConfigs(
+        f"Rendered configurations for {label} are stale; {command}"
+    )
 
 
 def stored_configs(env) -> RouterConfigs:
-    """Return the stored configurations, or raise when they are missing or stale."""
-    directory = store(env)
-    if not is_stored(env):
-        raise StaleRenderedConfigs(
-            f"No rendered configurations for {_label(env)}; run `{_command(env)}`"
-        )
-    manifest = json.loads((directory / MANIFEST).read_text())
-    if manifest["digest"] != design_digest(env):
-        raise StaleRenderedConfigs(
-            f"Rendered configurations for {_label(env)} are stale; "
-            f"run `{_command(env)}`"
-        )
-    return RouterConfigs(
-        {
-            name: (directory / f"{name}.conf").read_text()
-            for name in manifest["routers"]
-        },
-        scripts={
-            name: {m: (directory / f"{name}.{m}.sh").read_text() for m in modules}
-            for name, modules in manifest.get("scripts", {}).items()
-        },
-    )
+    """Read a single complete generation or raise if it is missing or stale."""
+    configs = _load(env, required=True)
+    assert configs is not None
+    return configs
 
 
 def stores_configs(scenario: str) -> bool:
@@ -165,11 +308,11 @@ def rendered_variants(env_cls, scenario: str) -> list[dict]:
     """Deployment options of every variant whose configurations are stored."""
     if hasattr(env_cls, "rendered_variants"):
         return env_cls.rendered_variants(scenario)
-    from nika.net_env.native_routers import native_platform
+    from nika.net_env.native_routers import native_validation
 
     variants = [{"topo_size": size} for size in ("s", "m", "l")]
     for profile in getattr(env_cls, "NATIVE_PROFILE_ROLES", {}):
-        if native_platform(profile).validation.netlab_device is None:
+        if native_validation(profile).netlab_device is None:
             continue
         sizes = getattr(env_cls, "NATIVE_PROFILE_SIZES", {}).get(
             profile, ("s", "m", "l")
@@ -189,11 +332,9 @@ def rendered_variants(env_cls, scenario: str) -> list[dict]:
     return variants
 
 
-def current_configs(env) -> RouterConfigs | None:
-    """Return the stored configurations, or None when the variant has none."""
-    if not renderable(env) or not is_stored(env):
-        return None
-    return stored_configs(env)
+def current_configs(env, *, required: bool = False) -> RouterConfigs | None:
+    """Load renderable variants, allowing absent bundles unless required."""
+    return _load(env, required=required) if renderable(env) else None
 
 
 def use_rendered_configs(env, *, required: bool = True) -> bool:
@@ -203,11 +344,12 @@ def use_rendered_configs(env, *, required: bool = True) -> bool:
     NIKA's rendering; stale configurations still raise. Returns whether the
     stored configurations were deployed.
     """
-    if not renderable(env) or (not required and not is_stored(env)):
+    configs = current_configs(env, required=required)
+    if configs is None:
         return False
     from nika.net_env.synthesis.configuration import apply_routing_configs
 
-    apply_routing_configs(env, stored_configs(env))
+    apply_routing_configs(env, configs)
     return True
 
 

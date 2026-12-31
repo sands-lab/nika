@@ -61,6 +61,8 @@ for c in 8 16 24; do
 done
 ```
 
+---
+
 ## Single-lab baseline
 
 Every one of the 49 lab variants passed 3 of 3 runs. Values are medians over the 3
@@ -230,7 +232,7 @@ The case file is one healthy row per variant. ISP rows set `topo_size: s`, `rpki
 ```bash
 uv run python - <<'EOF'
 import yaml
-cases = [{"scenario": "min3clos", "problem": "healthy",
+cases = [{"scenario": "min3clos", "failure": "healthy",
           "backend": "containerlab", "device_profile": "sonic"}]
 for scenario, igp, bgp_mode in (
     ("isp_dfn-bwin", "ospf", "ebgp"),
@@ -242,7 +244,7 @@ for scenario, igp, bgp_mode in (
     ("isp_pdh", "isis", "none"),
     ("isp_pdh", "ospf", "ebgp"),
 ):
-    cases.append({"scenario": scenario, "problem": "healthy", "topo_size": "s",
+    cases.append({"scenario": scenario, "failure": "healthy", "topo_size": "s",
                   "igp": igp, "bgp_mode": bgp_mode, "rpki": False,
                   "backend": "containerlab", "device_profile": "sonic"})
 yaml.safe_dump({"seed": 42, "cases": cases}, open("cases-sonic-containerlab.yaml", "w"), sort_keys=False)

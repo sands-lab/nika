@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import json
 from functools import partial
-from uuid import uuid4
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from nika.net_env.contract import ValidationContract
 from nika.validation.consistency import (
@@ -27,25 +27,34 @@ from nika.validation.consistency import (
 
 def consistency_snapshot_builder(env, routing_model: str | None = None):
     """Select the platform's Batfish export, or the documented projection."""
-    from nika.net_env.isp.igp.plan import IspPlan
+    from nika.net_env.routing.igp.plan import RoutingPlan
+    from nika.platforms import (
+        all_platforms,
+        native_kathara_profiles,
+        platform_for_routing_model,
+        require_platform,
+    )
 
     if routing_model is None:
         if getattr(env, "device_profile", None) == "sonic":
             routing_model = "sonic"
-        elif isinstance(getattr(env, "plan", None), IspPlan):
+        elif isinstance(getattr(env, "plan", None), RoutingPlan):
             profile = env.device_profile
             routing_model = (
                 "srl-isp"
                 if profile == "nokia_srlinux"
                 else f"{profile}-isp"
-                if profile in {"iosxr", "routeros"}
+                if profile in native_kathara_profiles()
                 else "frr-isis"
                 if env.plan.igp == "isis"
                 else "frr"
             )
         elif hasattr(env, "BGP_ROUTERS"):
+            native_bgp_models = {
+                f"{p.profile}-bgp" for p in all_platforms() if p.native_kathara
+            }
             (routing_model,) = sorted(
-                m for m in env.ROUTING_MODELS if m in {"iosxr-bgp", "routeros-bgp"}
+                m for m in env.ROUTING_MODELS if m in native_bgp_models
             )
         elif env.backend == "containerlab":
             routing_model = "srl-bgp"
@@ -57,19 +66,16 @@ def consistency_snapshot_builder(env, routing_model: str | None = None):
         from nika.validation.batfish.sonic import build_sonic_snapshot
 
         return routing_model, build_sonic_snapshot
-    if routing_model in {
-        "srl-isp",
-        "srl-bgp",
-        "routeros-isp",
-        "routeros-bgp",
-        "frr-isis",
-    }:
+    platform = platform_for_routing_model(routing_model)
+    if (
+        platform is not None and not platform.batfish_supported
+    ) or routing_model == "frr-isis":
         # Batfish models neither platform nor FRR IS-IS; their static analysis
         # reads the design rendered by netlab, the same for both generators.
         raise ValueError(
             f"Generator consistency needs a Batfish parser; {routing_model} has none"
         )
-    if routing_model in {"iosxr-isp", "iosxr-bgp"}:
+    if routing_model in require_platform("iosxr").routing_models:
         from nika.validation.batfish.vendor_bgp import build_vendor_snapshot
 
         return routing_model, partial(
@@ -92,7 +98,7 @@ def declared_routing_inputs(env) -> tuple[set[str], tuple[str, ...]]:
     communities: tuple[str, ...] = ()
     plan = getattr(env, "bgp_plan", None)
     if plan is not None:
-        from nika.net_env.isp.bgp.policy import business_prefixes
+        from nika.net_env.routing.bgp.policy import business_prefixes
 
         prefixes.update(business_prefixes(o.prefix for o in plan.originated))
         prefixes.update(plan.inventory.get("leak_prefixes") or ())
@@ -139,8 +145,8 @@ def compare_config_generators(
     """
     from nika.net_env.net_env_pool import get_net_env_instance
     from nika.net_env.synthesis.configuration import apply_routing_configs
-    from nika.net_env.synthesis.rendered import stores_configs
     from nika.net_env.synthesis.netlab import NETLAB_VERSION
+    from nika.net_env.synthesis.rendered import stores_configs
     from nika.workflows.validation.netlab import check_netlab_scope, generate_configs
 
     deployment = {k: v for k, v in (deployment or {}).items() if v is not None}
@@ -154,11 +160,9 @@ def compare_config_generators(
         kwargs["routing_parameters"] = parameters.model_dump(mode="json")
 
     # Compare NIKA's own rendering, not the stored netlab configurations.
-    native_env = get_net_env_instance(
-        scenario,
-        **kwargs,
-        **({"rendered": False} if stores_configs(scenario) else {}),
-    )
+    if stores_configs(scenario):
+        kwargs["rendered"] = False
+    native_env = get_net_env_instance(scenario, **kwargs)
     routing_model, builder = consistency_snapshot_builder(native_env, routing_model)
     if getattr(native_env, "native_routers", None):
         from nika.net_env.native_routers import require_native_validation
@@ -170,11 +174,9 @@ def compare_config_generators(
             )
         require_native_validation(native_env)
     # The candidate's configurations are replaced by the generated ones below.
-    candidate_env = get_net_env_instance(
-        scenario, **kwargs, **({"rendered": False} if stores_configs(scenario) else {})
-    )
-    check_netlab_scope(None, candidate_env)
-    generated = generate_configs(None, candidate_env, parameters, output / "netlab")
+    candidate_env = get_net_env_instance(scenario, **kwargs)
+    check_netlab_scope(candidate_env)
+    generated = generate_configs(candidate_env, parameters, output / "netlab")
     apply_routing_configs(candidate_env, generated)
 
     snapshots = {

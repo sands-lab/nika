@@ -6,14 +6,14 @@ into helper containers that do not have NIKA installed.
 
 from __future__ import annotations
 
-import json
 import errno
+import json
 import os
-from pathlib import Path
 import select
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 
 def process_source() -> str:

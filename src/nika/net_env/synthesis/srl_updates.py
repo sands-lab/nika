@@ -6,6 +6,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from nika.utils.yaml_io import load_yaml
+
 _LIST_KEYS = {
     "network-instance": {"name"},
     "dns-instance": {"name"},
@@ -210,9 +212,7 @@ def assemble_srl_updates(operations: Sequence[Mapping[str, Any]]) -> dict[str, A
 
 def srl_config_document(text: str) -> dict:
     """Read upstream operations or replay a saved JSON-IETF configuration tree."""
-    import yaml
-
-    document = yaml.safe_load(text)
+    document = load_yaml(text)
     if not isinstance(document, dict):
         raise ValueError("SR Linux configuration must be a mapping")
     if set(document) == {"operations"}:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
-from typing import Any
+from typing import Any, Protocol
 
 _STAT_KEYS = (
     "tx",
@@ -20,7 +20,13 @@ _STAT_KEYS = (
 )
 
 
-class PingReachabilityMixin:
+class _PingHost(Protocol):
+    async def exec_cmd_async(
+        self, host_name: str, command: str, timeout: float = 10
+    ) -> str: ...
+
+
+class PingReachabilityMixin(_PingHost):
     """Sampled ping reachability for host APIs that provide ``exec_cmd_async``."""
 
     async def _check_ping_success_async(self, host: str, dst_ip: str) -> dict:
@@ -55,7 +61,7 @@ class PingReachabilityMixin:
         responses = await asyncio.gather(*coroutines)
 
         results = []
-        for (src, dst), stats in zip(pairs, responses):
+        for (src, dst), stats in zip(pairs, responses, strict=True):
             entry: dict[str, Any] = {
                 "src": src,
                 "dst": dst,

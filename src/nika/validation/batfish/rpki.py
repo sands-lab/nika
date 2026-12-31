@@ -82,7 +82,9 @@ def project_frr_rpki(config, slurm, *, cache):
         factor = len(names) + 1
         config = re.sub(
             r"^route-map " + re.escape(policy) + r" (permit|deny) ([0-9]+)$",
-            lambda m: f"route-map {policy} {m[1]} {int(m[2]) * factor}",
+            lambda m, policy=policy, factor=factor: (
+                f"route-map {policy} {m[1]} {int(m[2]) * factor}"
+            ),
             config,
             flags=re.MULTILINE,
         )

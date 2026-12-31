@@ -1,242 +1,138 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
-from nika.problems.registry import (
+from nika.failures.registry import (
     compatible_columns,
-    get_problem_class,
-    list_avail_problem_instances,
+    failure_classes,
+    get_failure_class,
 )
-from nika.workflows.benchmark.candidate_context import (
+from nika.incident import HEALTHY_FAILURE
+from nika.release.candidate_context import (
     collapse_candidates,
     deployment_environment_key,
-    enrich_candidate,
+    selection_context_key,
 )
 from nika.workflows.benchmark.coverage_report import build_coverage_report
-from nika.workflows.benchmark.healthy import HEALTHY_PROBLEM
-from nika.workflows.benchmark.load_config import load_candidate_catalog
 from nika.workflows.benchmark.selection import (
     baseline_one_per_failure,
     compute_gain,
     select_benchmark_cases,
-    selection_context_key,
-    selection_fingerprints,
-    CoverageState,
 )
 
 pytestmark = pytest.mark.contract
 
 
 def _synthetic_pool() -> list[dict]:
-    scenarios = ("dc_clos", "campus_lan", "enterprise_branch")
-    failures = ("link_down", "link_flap", "bgp_hijacking")
-    pool: list[dict] = []
-    option = 0
-    for failure in failures:
-        for scenario in scenarios:
-            for scale in ("s", "m"):
-                option += 1
-                pool.append(
-                    enrich_candidate(
-                        {
-                            "scenario": scenario,
-                            "problem": failure,
-                            "topo_size": scale,
-                            "inject": {"host_name": "host_a", "intf_name": "eth0"},
-                            "root_causes": [
-                                {
-                                    "resource": {
-                                        "kind": "interface",
-                                        "node": "host_a",
-                                        "name": "eth0",
-                                    },
-                                    "fault_type": failure,
-                                }
-                            ],
-                            "candidate_option_id": f"opt-{option:04d}",
-                        }
-                    )
+    rows = []
+    for scenario in ("dc_clos", "campus_lan", "enterprise_branch"):
+        for failure in ("link_down", "link_flap", "bgp_hijacking"):
+            for size in ("s", "m"):
+                rows.append(
+                    {
+                        "scenario": scenario,
+                        "failure": failure,
+                        "topo_size": size,
+                        "inject": {"host_name": "host_a", "intf_name": "eth0"},
+                        "root_causes": [
+                            {
+                                "resource": {
+                                    "kind": "interface",
+                                    "node": "host_a",
+                                    "name": "eth0",
+                                },
+                                "fault_type": failure,
+                            }
+                        ],
+                        "candidate_option_id": f"{failure}-{scenario}-{size}",
+                    }
                 )
-    for scenario in scenarios:
-        pool.append(
-            enrich_candidate(
-                {
-                    "scenario": scenario,
-                    "problem": HEALTHY_PROBLEM,
-                    "topo_size": "s",
-                    "inject": {},
-                    "root_causes": [],
-                    "candidate_option_id": f"healthy-{scenario}",
-                }
-            )
+        rows.append(
+            {
+                "scenario": scenario,
+                "failure": HEALTHY_FAILURE,
+                "topo_size": "s",
+                "inject": {},
+                "root_causes": [],
+                "candidate_option_id": f"healthy-{scenario}",
+            }
         )
-    return pool
+    return rows
 
 
 def test_selection_prefers_opposite_backend_for_second_env() -> None:
-    pool = [
-        enrich_candidate(
-            {
-                "scenario": "isp_abilene",
-                "problem": "link_down",
-                "topo_size": "s",
-                "igp": "isis",
-                "bgp_mode": "ibgp_rr",
-                "rpki": False,
-                "backend": "kathara",
-                "device_profile": "frr",
-                "inject": {"host_name": "Atlanta", "intf_name": "eth1"},
-                "candidate_option_id": "link-kathara",
-            }
-        ),
-        enrich_candidate(
-            {
-                "scenario": "isp_abilene",
-                "problem": "link_down",
-                "topo_size": "s",
-                "igp": "isis",
-                "bgp_mode": "ibgp_rr",
-                "rpki": False,
-                "backend": "containerlab",
-                "device_profile": "nokia_srlinux",
-                "inject": {"host_name": "Atlanta", "intf_name": "e1-1"},
-                "candidate_option_id": "link-clab",
-            }
-        ),
-        enrich_candidate(
-            {
-                "scenario": "isp_polska",
-                "problem": "link_down",
-                "topo_size": "s",
-                "igp": "isis",
-                "bgp_mode": "ibgp_rr",
-                "rpki": False,
-                "backend": "kathara",
-                "device_profile": "frr",
-                "inject": {"host_name": "Warsaw", "intf_name": "eth1"},
-                "candidate_option_id": "link-polska-kathara",
-            }
-        ),
-        enrich_candidate(
-            {
-                "scenario": "isp_abilene",
-                "problem": HEALTHY_PROBLEM,
-                "topo_size": "s",
-                "igp": "isis",
-                "bgp_mode": "ibgp_rr",
-                "rpki": False,
-                "backend": "kathara",
-                "device_profile": "frr",
-                "inject": {},
-                "candidate_option_id": "healthy-abilene-kathara",
-            }
-        ),
-        enrich_candidate(
-            {
-                "scenario": "isp_abilene",
-                "problem": HEALTHY_PROBLEM,
-                "topo_size": "s",
-                "igp": "isis",
-                "bgp_mode": "ibgp_rr",
-                "rpki": False,
-                "backend": "containerlab",
-                "device_profile": "nokia_srlinux",
-                "inject": {},
-                "candidate_option_id": "healthy-abilene-clab",
-            }
-        ),
-        enrich_candidate(
-            {
-                "scenario": "isp_polska",
-                "problem": HEALTHY_PROBLEM,
-                "topo_size": "s",
-                "igp": "isis",
-                "bgp_mode": "ibgp_rr",
-                "rpki": False,
-                "backend": "kathara",
-                "device_profile": "frr",
-                "inject": {},
-                "candidate_option_id": "healthy-polska-kathara",
-            }
-        ),
-    ]
+    # A second Kathara environment competes with switching backends on Abilene.
+    pool = []
+    for scenario, backend, profile, host, port in (
+        ("isp_abilene", "kathara", "frr", "Atlanta", "eth1"),
+        ("isp_abilene", "containerlab", "nokia_srlinux", "Atlanta", "e1-1"),
+        ("isp_polska", "kathara", "frr", "Warsaw", "eth1"),
+    ):
+        for failure in ("link_down", HEALTHY_FAILURE):
+            pool.append(
+                {
+                    "scenario": scenario,
+                    "failure": failure,
+                    "topo_size": "s",
+                    "igp": "isis",
+                    "bgp_mode": "ibgp_rr",
+                    "rpki": False,
+                    "backend": backend,
+                    "device_profile": profile,
+                    "inject": {}
+                    if failure == HEALTHY_FAILURE
+                    else {"host_name": host, "intf_name": port},
+                    "candidate_option_id": f"{failure}-{scenario}-{backend}",
+                }
+            )
     cases, _ = select_benchmark_cases(pool, seed=42)
-    link_cases = [row for row in cases if row["problem"] == "link_down"]
-    backends = {str(row.get("backend") or "") for row in link_cases}
-    assert backends == {"kathara", "containerlab"}
-    assert len(link_cases) == 2
+    backends = sorted(row["backend"] for row in cases if row["failure"] == "link_down")
+    assert backends == ["containerlab", "kathara"]
 
 
-def test_selection_covers_all_failures_and_healthy_scenarios() -> None:
+def test_selection_matches_controls_and_exports_independent_tasks() -> None:
     pool = _synthetic_pool()
-    cases, state = select_benchmark_cases(pool, seed=42)
-    failures = {row["problem"] for row in cases if row["problem"] != HEALTHY_PROBLEM}
-    assert failures == {"link_down", "link_flap", "bgp_hijacking"}
-    failure_environments = {
-        deployment_environment_key(row)
-        for row in cases
-        if row["problem"] != HEALTHY_PROBLEM
+    cases, state = select_benchmark_cases(pool, seed=7)
+    assert cases == select_benchmark_cases(list(reversed(pool)), seed=7)[0]
+    assert len(cases) < len(pool)
+    faulty = [row for row in cases if row["failure"] != HEALTHY_FAILURE]
+    assert {row["failure"] for row in faulty} == {
+        "link_down",
+        "link_flap",
+        "bgp_hijacking",
     }
-    assert state.healthy_environment == failure_environments
-
-
-def test_duplicate_failure_requires_distinct_context() -> None:
-    pool = _synthetic_pool()
-    cases, _state = select_benchmark_cases(pool, seed=42)
-    by_failure: dict[str, list[tuple]] = {}
-    for row in cases:
-        if row["problem"] == HEALTHY_PROBLEM:
-            continue
-        by_failure.setdefault(row["problem"], []).append(selection_context_key(row))
-    for problem, items in by_failure.items():
-        assert len(items) == len(set(items)), problem
-
-
-def test_selection_is_reproducible_with_seed() -> None:
-    pool = _synthetic_pool()
-    cases_a, _ = select_benchmark_cases(pool, seed=7)
-    cases_b, _ = select_benchmark_cases(pool, seed=7)
-    assert selection_fingerprints(cases_a) == selection_fingerprints(cases_b)
+    assert state.healthy_environment == {
+        deployment_environment_key(row) for row in faulty
+    }
+    assert len({selection_context_key(row) for row in faulty}) == len(faulty)
+    assert compute_gain(faulty[0], state) < 0
+    faulty[0]["root_causes"][0]["resource"]["node"] = "edited"
+    assert state.selected[0]["root_causes"][0]["resource"]["node"] == "host_a"
+    state.selected[0]["root_causes"][0]["resource"]["node"] = "changed"
+    assert cases != select_benchmark_cases(pool, seed=7)[0]
+    assert all(
+        row["root_causes"][0]["resource"]["node"] == "host_a"
+        for row in pool
+        if row["root_causes"]
+    )
 
 
 def test_selection_rejects_failure_without_matched_healthy_control() -> None:
     pool = [
-        enrich_candidate(
-            {
-                "scenario": "dc_clos",
-                "problem": "link_down",
-                "topo_size": "m",
-                "inject": {"host_name": "host_a", "intf_name": "eth0"},
-                "candidate_option_id": "failure-m",
-            }
-        ),
-        enrich_candidate(
-            {
-                "scenario": "dc_clos",
-                "problem": HEALTHY_PROBLEM,
-                "topo_size": "s",
-                "inject": {},
-                "root_causes": [],
-                "candidate_option_id": "healthy-s",
-            }
-        ),
+        row
+        for row in _synthetic_pool()
+        if row["topo_size"] == "m" or row["failure"] == HEALTHY_FAILURE
     ]
-
     with pytest.raises(ValueError, match="no environment-matched healthy control"):
-        select_benchmark_cases(pool, seed=42)
-
-
-def test_selected_smaller_than_pool() -> None:
-    pool = _synthetic_pool()
-    cases, _ = select_benchmark_cases(pool, seed=42)
-    assert len(cases) < len(pool)
+        select_benchmark_cases(pool)
 
 
 def test_coverage_beats_baseline_on_synthetic_pool() -> None:
     pool = _synthetic_pool()
     cases, _ = select_benchmark_cases(pool, seed=42)
+    baseline = baseline_one_per_failure(pool)
+    assert len(baseline) == 3
+    assert all(row["failure"] != HEALTHY_FAILURE for row in baseline)
     report = build_coverage_report(selected_cases=cases, pool_candidates=pool)
     comparison = report["comparison_vs_baseline"]
     assert comparison["failure_scenario_pairs_delta"] >= 0
@@ -244,69 +140,64 @@ def test_coverage_beats_baseline_on_synthetic_pool() -> None:
     assert report["selection_contract"]["passed"] is True
     assert report["healthy_control_coverage"]["coverage_rate"] == 1.0
 
+    incomplete = [row for row in cases if row["failure"] != HEALTHY_FAILURE]
+    failed = build_coverage_report(selected_cases=incomplete, pool_candidates=pool)
+    assert not failed["selection_contract"]["passed"]
+    assert failed["healthy_control_coverage"]["missing_environments"]
 
-def test_compute_gain_rejects_duplicate_context() -> None:
-    pool = _synthetic_pool()
-    state = CoverageState()
-    first = next(row for row in pool if row["problem"] == "link_down")
-    state.add(first)
-    gain = compute_gain(first, state)
-    assert gain < 0
-
-
-def test_baseline_one_per_failure_count() -> None:
-    pool = _synthetic_pool()
-    baseline = baseline_one_per_failure(pool)
-    assert len(baseline) == 3
+    for extra in (cases[0], dict(cases[0], topo_size="l")):
+        invalid = build_coverage_report(
+            selected_cases=[*cases, extra], pool_candidates=pool
+        )
+        assert not invalid["selection_contract"]["passed"]
+        assert invalid["scenario_scale_coverage"] == report["scenario_scale_coverage"]
 
 
-def test_real_catalog_selection_constraints() -> None:
-    catalog = Path("benchmark/working/pool")
-    if not catalog.is_dir():
-        return
-    collapsed = collapse_candidates(load_candidate_catalog(catalog))
+def test_real_catalog_selection_constraints(bundled_candidates) -> None:
+    collapsed = collapse_candidates(bundled_candidates)
     cases, _state = select_benchmark_cases(collapsed, seed=42)
-    registry = {
-        name for name in list_avail_problem_instances() if compatible_columns(name)
-    }
-    selected_failures = {
-        get_problem_class(row["problem"]).root_cause_name
+    registry = {name for name in failure_classes() if compatible_columns(name)}
+    selected = {
+        row["failure"]: get_failure_class(row["failure"])
         for row in cases
-        if row["problem"] != HEALTHY_PROBLEM
+        if row["failure"] != HEALTHY_FAILURE
     }
+    missing = sorted(name for name, cls in selected.items() if cls is None)
+    assert not missing, (
+        f"Unregistered failures selected from the working pool: {missing}"
+    )
+    selected_failures = {cls.root_cause_name for cls in selected.values()}
     assert registry <= selected_failures
     assert len(cases) < len(collapsed)
     healthy_environments = {
         deployment_environment_key(row)
         for row in cases
-        if row["problem"] == HEALTHY_PROBLEM
+        if row["failure"] == HEALTHY_FAILURE
     }
-    failure_environments_by_problem: dict[str, set[tuple]] = {}
-    feasible_environments_by_problem: dict[str, set[tuple]] = {}
+    environments_by_failure: dict[str, set[tuple]] = {}
+    feasible_environments_by_failure: dict[str, set[tuple]] = {}
     pool_healthy_environments = {
         deployment_environment_key(row)
         for row in collapsed
-        if row["problem"] == HEALTHY_PROBLEM
+        if row["failure"] == HEALTHY_FAILURE
     }
     for row in collapsed:
-        if row["problem"] == HEALTHY_PROBLEM:
+        if row["failure"] == HEALTHY_FAILURE:
             continue
         environment = deployment_environment_key(row)
         if environment in pool_healthy_environments:
-            feasible_environments_by_problem.setdefault(row["problem"], set()).add(
+            feasible_environments_by_failure.setdefault(row["failure"], set()).add(
                 environment
             )
     for row in cases:
-        if row["problem"] == HEALTHY_PROBLEM:
+        if row["failure"] == HEALTHY_FAILURE:
             continue
         environment = deployment_environment_key(row)
-        failure_environments_by_problem.setdefault(row["problem"], set()).add(
-            environment
-        )
+        environments_by_failure.setdefault(row["failure"], set()).add(environment)
         assert environment in healthy_environments
-    for problem, feasible in feasible_environments_by_problem.items():
-        assert len(failure_environments_by_problem[problem]) == min(2, len(feasible))
+    for failure, feasible in feasible_environments_by_failure.items():
+        assert len(environments_by_failure[failure]) == min(2, len(feasible))
     scales = {row.get("topo_size") or "fixed" for row in cases}
     assert {"s", "m", "l"} & scales
     for row in cases:
-        assert "scenario" in row and "problem" in row
+        assert "scenario" in row and "failure" in row

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from nika.problems.rca import RootCause
+from nika.failures.rca import RootCause
 
 
 class DetectionSubmission(BaseModel):

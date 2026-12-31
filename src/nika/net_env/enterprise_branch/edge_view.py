@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 
 from nika.net_env.enterprise_branch.topology import OverlayQosSpec, tc_rate
-from nika.net_env.verify import FRR_BGP_PEERS, BgpPeerQuery, ping_ok
-from nika.net_env.verify_collection import ping_command
+from nika.net_env.verify import FRR_BGP_PEERS, BgpPeerQuery
+from nika.probes.collection import ping_command
+from nika.probes.network import ping_ok
 
 
 class FrrEdgeView:

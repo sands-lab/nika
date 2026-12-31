@@ -2,35 +2,32 @@ from __future__ import annotations
 
 import functools
 import json
-import os
 import re
 import subprocess
 
 import pytest
-from agent.protocols import DIAGNOSIS
-from nika.agents.registry import get_agent_spec
+
 from nika.agents.sandbox.sbx.policy import sanitize_sandbox_name
+from nika.agents.sandbox.workspace import TEST_INCLUDE_SKILL_ENV
 from nika.run_config.loader import (
     load_run_config,
-    reset_run_config,
     set_run_config,
 )
 from nika.run_config.schema import RunConfig
 from nika.utils.agent_session_id import resolve_agent_session_id
-from nika.agents.sandbox.workspace import TEST_INCLUDE_SKILL_ENV
-from nika.utils.session_store import SessionStore
 from tests.agent._assertions import (
-    assert_phase_messages,
     assert_no_cli_native_mirrors,
     assert_no_codex_tool_item_mirrors,
+    assert_phase_messages,
     marker_before_first_mcp_tool,
     skill_invoked,
 )
 from tests.agent.sandbox_support import (
+    assert_sandbox_artifacts,
     sandbox_backend_available,
     sandbox_provider_credential_available,
 )
-from tests.support.integration_base import OrderedPipelineTestCase
+from tests.support.integration_base import PipelineMixin
 from tests.support.integration_pipeline import (
     CommonPipelineSteps,
     live_anthropic_test_config,
@@ -48,7 +45,6 @@ CLAUDE_PROVIDER, CLAUDE_MODEL = live_anthropic_test_config()
 OPENAI_PROVIDER, OPENAI_MODEL = live_openai_test_config()
 MAX_STEPS = 20
 _backend_available = functools.cache(sandbox_backend_available)
-_SENSITIVE_NAMES = ("auth.json", ".credentials.json", ".host_auth")
 # Nothing the agent sees may name the benchmark that runs it.
 _HOST_NAME = re.compile(rb"nika", re.IGNORECASE)
 _SHARED_SKILL_AGENTS = frozenset(
@@ -71,7 +67,6 @@ def _isolate_agent_run_config(
     Keeps the host's E2B service address (``nika.sandbox.url``), so the E2B
     variants run against the configured service, such as AgentENV.
     """
-    reset_run_config()
     sandbox: dict[str, object] = {
         "backend": backend,
         "offline_sdk_wheels": True,
@@ -110,15 +105,13 @@ def _host_name_mentions(texts: list[bytes]) -> list[str]:
     )
 
 
-class SandboxAgentPipelineBase(CommonPipelineSteps, OrderedPipelineTestCase):
+class SandboxAgentPipelineBase(CommonPipelineSteps, PipelineMixin):
     agent_type: str = ""
     sandbox_backend: str = "sbx"
     llm_provider: str = CLAUDE_PROVIDER
     model: str = CLAUDE_MODEL
-    _agent_run_failed: bool = False
-    # Request bodies the agent sent to a custom endpoint.
 
-    def setup_method(self) -> None:
+    def test_sandbox_agent(self, monkeypatch, subtests) -> None:
         backend = self.sandbox_backend
         if not _backend_available(backend):
             pytest.skip(f"{backend} sandbox runtime not available")
@@ -127,7 +120,7 @@ class SandboxAgentPipelineBase(CommonPipelineSteps, OrderedPipelineTestCase):
         ):
             pytest.skip(f"{self.llm_provider} credentials for {backend} not available")
         if self.agent_type in _SHARED_SKILL_AGENTS:
-            os.environ[TEST_INCLUDE_SKILL_ENV] = "1"
+            monkeypatch.setenv(TEST_INCLUDE_SKILL_ENV, "1")
         _isolate_agent_run_config(
             agent_type=self.agent_type,
             provider=self.llm_provider,
@@ -136,28 +129,8 @@ class SandboxAgentPipelineBase(CommonPipelineSteps, OrderedPipelineTestCase):
             base_url=live_custom_base_url(),
         )
 
-    def teardown_method(self) -> None:
-        os.environ.pop(TEST_INCLUDE_SKILL_ENV, None)
-        reset_run_config()
-
-    def test_step_01_start_env(self) -> None:
         self._step_start_env()
-
-    def test_step_02_inject_failure(self) -> None:
         self._step_inject_failure()
-
-    def test_step_03_run_sandbox_agent(self) -> None:
-        assert self.session_id is not None
-        type(self)._agent_run_failed = False
-        try:
-            self._run_sandbox_agent()
-            row = SessionStore().get_session(self.session_id)
-            assert row.get("agent_type") == self.agent_type
-        except FileNotFoundError as exc:
-            type(self)._agent_run_failed = True
-            pytest.skip(f"Session store missing during agent run: {exc}")
-
-    def _run_sandbox_agent(self) -> None:
         self._run_agent(
             agent_type=self.agent_type,
             llm_provider=self.llm_provider,
@@ -165,36 +138,18 @@ class SandboxAgentPipelineBase(CommonPipelineSteps, OrderedPipelineTestCase):
             max_steps=MAX_STEPS,
             reasoning_effort="low" if "codex" in self.agent_type else None,
         )
+        row = self._session_row()
+        assert row.get("agent_type") == self.agent_type
+        with subtests.test(check="sandbox artifacts"):
+            assert self.session_dir is not None
+            text = assert_sandbox_artifacts(self.session_dir, self.agent_type)
+            assert not _host_name_mentions([text.encode()])
+            self._assert_messages(self._load_jsonl("messages.jsonl"))
+        with subtests.test(check="agent view"):
+            self._assert_agent_view(row)
+        self._step_close_and_verify(self.agent_type)
 
-    def _assert_sandbox_artifacts(self) -> None:
-        assert self.session_dir is not None
-        manifest = self.session_dir / "sandbox_manifest.json"
-        assert manifest.is_file()
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-        assert data["agent_class"] == get_agent_spec(self.agent_type).class_path
-        text = manifest.read_text(encoding="utf-8")
-        assert not _host_name_mentions([text.encode()])
-        assert "OPENAI_API_KEY" not in text
-        assert "ANTHROPIC_API_KEY" not in text
-        assert not (self.session_dir / ".sandbox_run").exists()
-        for dirname in (
-            "codex_workspace",
-            "claude_workspace",
-            "opencode_workspace",
-            "dsh_workspace",
-            "codex_sdk_workspace",
-            "claude_sdk_workspace",
-        ):
-            assert not (self.session_dir / dirname).exists()
-        for path in self.session_dir.rglob("*"):
-            if path.name in _SENSITIVE_NAMES:
-                pytest.fail(f"credential file leaked into results: {path}")
-
-    def test_step_04_check_sandbox_artifacts(self) -> None:
-        if type(self)._agent_run_failed:
-            pytest.skip("Skipping sandbox artifact checks due to agent-run failure")
-        self._assert_sandbox_artifacts()
-        messages = self._load_jsonl("messages.jsonl")
+    def _assert_messages(self, messages: list[dict]) -> None:
         assert_phase_messages(
             messages,
             require_diagnosis_tools=True,
@@ -202,8 +157,6 @@ class SandboxAgentPipelineBase(CommonPipelineSteps, OrderedPipelineTestCase):
         )
         assert_no_codex_tool_item_mirrors(messages)
         assert_no_cli_native_mirrors(messages)
-        phases = {e["phase"] for e in messages}
-        assert DIAGNOSIS in phases
         if self.agent_type in _SHARED_SKILL_AGENTS:
             assert skill_invoked(messages), (
                 "diagnosis must invoke skill-loading-check "
@@ -213,10 +166,8 @@ class SandboxAgentPipelineBase(CommonPipelineSteps, OrderedPipelineTestCase):
                 "SKILL_LOADING_CHECK_ACTIVE must appear before the first MCP tool"
             )
 
-    def test_step_05_agent_view_names_no_host(self) -> None:
+    def _assert_agent_view(self, row: dict) -> None:
         """Neither the model traffic nor the sandbox names the benchmark."""
-        if type(self)._agent_run_failed:
-            pytest.skip("Skipping the agent view check due to agent-run failure")
         # The host's record of every model request, as the agent sent it.
         requests = [
             json.dumps(call["request"]).encode()
@@ -226,7 +177,6 @@ class SandboxAgentPipelineBase(CommonPipelineSteps, OrderedPipelineTestCase):
         assert _host_name_mentions(requests) == []
         if self.sandbox_backend != "sbx":
             return
-        row = SessionStore().get_session(self.session_id)
         sandbox = sanitize_sandbox_name(resolve_agent_session_id(row))
         probe = subprocess.run(
             [
@@ -262,11 +212,6 @@ class SandboxAgentPipelineBase(CommonPipelineSteps, OrderedPipelineTestCase):
             timeout=120,
         )
         assert egress.stdout.split() == ["403", "403", "403"], egress.stdout
-
-    def test_step_06_session_close(self) -> None:
-        if type(self)._agent_run_failed:
-            pytest.skip("Skipping session close verification due to agent-run failure")
-        self._step_close_and_verify(self.agent_type)
 
 
 class SandboxCodexCliPipelineTest(SandboxAgentPipelineBase):
@@ -325,24 +270,16 @@ class SandboxSadePipelineTest(SandboxAgentPipelineBase):
     agent_type = "community.sade"
     model = CLAUDE_MODEL
 
-    def test_step_04_check_sandbox_artifacts(self) -> None:
-        if type(self)._agent_run_failed:
-            pytest.skip("Skipping sandbox artifact checks due to agent-run failure")
-        self._assert_sandbox_artifacts()
-        messages = self._load_jsonl("messages.jsonl")
+    def _assert_messages(self, messages: list[dict]) -> None:
         assert messages, "SADE must emit messages.jsonl"
         tool_starts = [e for e in messages if e.get("event") == "tool_start"]
         assert tool_starts, "SADE must emit tool_start events"
 
 
 class _OnE2b:
-    """Run a pipeline class on the e2b backend, with its own session state."""
+    """Run the same agent workflow on the E2B backend."""
 
     sandbox_backend = "e2b"
-    session_id = None
-    session_dir = None
-    env_destroyed = False
-    _agent_run_failed = False
 
 
 class E2bCodexCliPipelineTest(_OnE2b, SandboxCodexCliPipelineTest):

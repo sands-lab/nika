@@ -1,0 +1,24 @@
+name: Prepare the lab host
+description: Enable amd64 emulation on ARM64 and probe WireGuard and VRF support.
+
+runs:
+  using: composite
+  steps:
+    - name: Enable amd64 binfmt (ONOS foreign stage)
+      if: runner.arch == 'ARM64'
+      shell: bash
+      run: docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64
+    - name: Load lab kernel modules
+      shell: bash
+      run: |
+        sudo modprobe wireguard || true
+        # Azure GitHub runners often lack vrf.ko; probe create instead of failing.
+        if sudo modprobe vrf 2>/dev/null; then
+          echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
+        elif sudo ip link add nika_vrf_probe type vrf table 110 2>/dev/null; then
+          sudo ip link del nika_vrf_probe
+          echo "NIKA_CI_VRF=1" >> "$GITHUB_ENV"
+        else
+          echo "NIKA_CI_VRF=0" >> "$GITHUB_ENV"
+          echo "Linux VRF unavailable on this runner; enterprise_branch VRF cases will skip."
+        fi

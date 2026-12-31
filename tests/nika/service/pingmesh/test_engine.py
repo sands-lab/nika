@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
 from nika.net_env.probe_intent import ProbeIntent
 from nika.service.pingmesh.engine import (
     _build_pairs,
@@ -42,7 +44,7 @@ class RunPingmeshSnapshotTest:
 
         assert snapshot["summary"]["total_pairs"] == 2
 
-        assert all((row["status"] == "ok" for row in snapshot["results"]))
+        assert all(row["status"] == "ok" for row in snapshot["results"])
 
     async def test_unreachable_pair(self) -> None:
         api = self._make_api()
@@ -249,6 +251,7 @@ async def test_probe_scheduling_preserves_samples_and_latency_detection(
     monkeypatch, count, pairs, expand
 ):
     import asyncio
+
     from nika.service.pingmesh import engine
 
     monkeypatch.setattr(engine.os, "cpu_count", lambda: 4)
@@ -300,15 +303,24 @@ async def test_snapshot_budget_returns_completed_pairs_and_cancels_stalled_probe
     monkeypatch,
 ):
     import asyncio
+    import shlex
+
     from nika.service.pingmesh import engine
 
     monkeypatch.setattr(engine, "PROBE_BUDGET_SEC", 0.05)
-    blocked = asyncio.Event()
+
+    blocked = {}
 
     async def execute(host, command, timeout):
         if host == "pc1":
             return OK_OUTPUT
-        await blocked.wait()
+        action, pidfile = shlex.split(command)[3:5]
+        if action == "cancel":
+            blocked.pop((host, pidfile)).set()
+            return ""
+        stopped = blocked[host, pidfile] = asyncio.Event()
+        await stopped.wait()
+        return ""
 
     api = MagicMock()
     api.hosts = ["pc1", "pc2", "pc3"]
@@ -320,4 +332,5 @@ async def test_snapshot_budget_returns_completed_pairs_and_cancels_stalled_probe
     assert result["summary"]["total_pairs"] == 6
     assert result["summary"]["reachable_pairs"] == 2
     assert result["summary"]["unknown"] == 4
+    assert not blocked
     assert asyncio.all_tasks() == before

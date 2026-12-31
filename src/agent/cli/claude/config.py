@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from agent.llm.endpoints import (
+from agent.runtime.contract import (
     ENV_ANTHROPIC_API_KEY,
     ENV_ANTHROPIC_AUTH_TOKEN,
     ENV_CLAUDE_CODE_OAUTH_TOKEN,
@@ -53,13 +53,6 @@ def isolation_args() -> list[str]:
 def sdk_isolation_options() -> dict[str, Any]:
     """``ClaudeAgentOptions`` fields matching :func:`isolation_args`."""
     return {"strict_mcp_config": True, "disallowed_tools": list(NETWORK_TOOLS)}
-
-
-def resolve_claude_model(model: str | None) -> str:
-    """Use *model* when set; otherwise raise."""
-    if model and model.strip():
-        return model.strip()
-    raise ValueError("The run has no Claude model.")
 
 
 def subscription_mode() -> bool:

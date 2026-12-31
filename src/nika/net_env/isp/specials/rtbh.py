@@ -1,54 +1,17 @@
-"""Named ISP specials that bake topology + RTBH policy overlays."""
+"""Fixed eBGP labs with an RTBH community policy."""
 
-from __future__ import annotations
-
-from nika.net_env.isp.kathara.lab import Isp
+from nika.net_env.isp.specials import FixedEbgp
 
 
-class _IspEbgpRtbh(Isp):
-    TOPOLOGY: str
-    DESCRIPTION_NAME: str
-
-    def __init__(self, **kwargs) -> None:
-        for key in (
-            "topo",
-            "topo_size",
-            "igp",
-            "bgp_mode",
-            "rpki",
-            "rtbh",
-            "size",
-            "scenario_id",
-        ):
-            kwargs.pop(key, None)
-        super().__init__(
-            topo=self.TOPOLOGY,
-            igp="ospf",
-            bgp_mode="ebgp",
-            rtbh=True,
-            rpki=False,
-            scenario_id=self.LAB_NAME,
-            **kwargs,
-        )
-        self.name = self.LAB_NAME
-        self.desc = (
-            f"{self.DESCRIPTION_NAME} ISP topology with OSPF inside each AS, "
-            "eBGP between three AS regions, and an RTBH community policy (FRR)."
-        )
-        self.desc += self.design_note
-
-
-class IspAbileneEbgpRtbh(_IspEbgpRtbh):
+class IspAbileneEbgpRtbh(FixedEbgp):
     """Abilene eBGP lab with an RTBH community blackhole profile."""
 
     LAB_NAME = "isp_abilene_ebgp_rtbh"
-    TOPOLOGY = "abilene"
     DESCRIPTION_NAME = "Abilene"
 
 
-class IspDfnBwinEbgpRtbh(_IspEbgpRtbh):
+class IspDfnBwinEbgpRtbh(FixedEbgp):
     """DFN-BWIN eBGP lab with an RTBH community blackhole profile."""
 
     LAB_NAME = "isp_dfn-bwin_ebgp_rtbh"
-    TOPOLOGY = "dfn-bwin"
     DESCRIPTION_NAME = "DFN-BWIN"

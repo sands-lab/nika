@@ -14,23 +14,43 @@ there, never into NIKA's environment.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import io
 import os
+import platform
 import re
+import shutil
+import tokenize
 import tomllib
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+from packaging.specifiers import SpecifierSet
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from nika.agents.registry import ALL_PROVIDERS, BUILTIN_AGENTS, AgentSpec
+from nika.agents.registry import ALL_PROVIDERS, BUILTIN_AGENTS, AgentSpec, Provider
+from nika.agents.sandbox.wheels import check_requires_python, checked_packages
+from nika.utils.locks import host_file_lock
+from nika.utils.yaml_io import load_yaml, write_text_atomic
 
 MANIFEST_FILENAME = "nika-agent.yaml"
+ignore_project_files = shutil.ignore_patterns(
+    MANIFEST_FILENAME,
+    ".env",
+    ".env.*",
+    "results",
+    ".nika_cache",
+    ".venv",
+    ".git",
+    "__pycache__",
+    "*.pyc",
+)
 ENV_AGENTS_FILE = "NIKA_AGENTS_FILE"
 DEFAULT_AGENTS_FILE_REL = Path("config") / "agents.yaml"
 
-_CLASS_RE = re.compile(r"^[A-Za-z_][\w.]*:[A-Za-z_]\w*$")
+_CLASS_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$")
 _AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 _BUILTIN_IDS = frozenset(spec.id for spec in BUILTIN_AGENTS)
 # Requirement set every external agent gets (see nika.agents.sandbox.wheels).
@@ -47,12 +67,6 @@ class SandboxDefinition(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Before NIKA ran added agents in sandboxes, this definition was validated
-    # but never executed, and its fields meant something else: ``base`` named
-    # a container image, ``install`` held shell commands, and ``entrypoint``
-    # replaced the runner. Sandboxes now start from NIKA's pinned templates
-    # (Docker Sandboxes and E2B both run them), the project is copied into the
-    # workspace, and every agent runs through ``agent.runtime``.
     base: Literal["shell", "claude", "codex"] = Field(
         default="shell",
         description="Sandbox template: shell, or one with the Claude/Codex CLI.",
@@ -67,13 +81,13 @@ class SandboxDefinition(BaseModel):
 class AgentManifest(BaseModel):
     """Contents of ``nika-agent.yaml``."""
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(
+        extra="forbid", validate_by_name=True, validate_by_alias=True
+    )
 
     id: str
     class_path: str = Field(alias="class")
-    providers: list[Literal["openai", "anthropic", "deepseek", "custom"]] = Field(
-        default_factory=lambda: sorted(ALL_PROVIDERS)
-    )
+    providers: list[Provider] = Field(default_factory=lambda: sorted(ALL_PROVIDERS))
     credential_family: Literal["openai", "anthropic"] = "openai"
     subscription: bool = False
     supports_max_tokens: bool = True
@@ -83,7 +97,7 @@ class AgentManifest(BaseModel):
     @field_validator("id")
     @classmethod
     def _check_id(cls, value: str) -> str:
-        if not _AGENT_ID_RE.match(value):
+        if not _AGENT_ID_RE.fullmatch(value):
             raise ValueError(
                 "use lowercase letters, digits, '.', '_' or '-' (e.g. 'nooa')"
             )
@@ -96,34 +110,9 @@ class AgentManifest(BaseModel):
     @field_validator("class_path")
     @classmethod
     def _check_class_path(cls, value: str) -> str:
-        if not _CLASS_RE.match(value):
+        if not _CLASS_RE.fullmatch(value):
             raise ValueError("expected 'module.path:ClassName'")
         return value
-
-    def to_spec(self, *, source: str, import_root: str) -> AgentSpec:
-        sandbox = self.sandbox or SandboxDefinition()
-        packages = (
-            sandbox.install
-            if sandbox.install is not None
-            else project_dependencies(Path(import_root))
-        )
-        return AgentSpec(
-            id=self.id,
-            class_path=self.class_path,
-            import_root=import_root,
-            providers=frozenset(self.providers),
-            credential_family=self.credential_family,
-            subscription=self.subscription,
-            supports_max_tokens=self.supports_max_tokens,
-            default_model=self.default_model,
-            template=sandbox.base,
-            # The default structured submission runs the LangGraph worker.
-            requirements=EXTERNAL_AGENT_REQUIREMENTS,
-            packages=tuple(packages),
-            requires_python=project_requires_python(Path(import_root)),
-            egress=tuple(sandbox.egress),
-            source=source,
-        )
 
 
 def load_manifest(path: str | Path) -> AgentManifest:
@@ -132,8 +121,19 @@ def load_manifest(path: str | Path) -> AgentManifest:
     manifest_path = path / MANIFEST_FILENAME if path.is_dir() else path
     if not manifest_path.is_file():
         raise FileNotFoundError(f"No {MANIFEST_FILENAME} found at {path}")
-    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-    return AgentManifest.model_validate(data)
+    return AgentManifest.model_validate(_read_yaml(manifest_path))
+
+
+def _read_yaml(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8")
+    try:
+        data = load_yaml(text)
+    except Exception:  # noqa: BLE001 - SafeLoader may raise from type constructors
+        # SafeLoader can also raise exceptions from built-in type constructors.
+        raise ValueError(f"Invalid YAML in {path}") from None
+    if data is not None and not isinstance(data, dict):
+        raise ValueError(f"Expected a YAML mapping in {path}")
+    return data or {}
 
 
 def agents_file() -> Path:
@@ -150,18 +150,31 @@ def read_registered_agents() -> dict[str, dict[str, Any]]:
     path = agents_file()
     if not path.is_file():
         return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return dict(data.get("agents") or {})
+    entries = _read_yaml(path).get("agents", {})
+    if not isinstance(entries, dict) or not all(
+        isinstance(key, str) for key in entries
+    ):
+        raise ValueError(f"Expected an agents mapping in {path}")
+    return entries
 
 
-def write_registered_agents(agents: dict[str, dict[str, Any]]) -> None:
+def update_registration(agent_id: str, project: Path | None) -> None:
+    """Publish one add or removal without losing concurrent registrations."""
     path = agents_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = yaml.safe_dump({"agents": dict(sorted(agents.items()))}, sort_keys=False)
-    path.write_text(
-        "# Written by `nika agent add`; edit with `nika agent add|remove`.\n" + text,
-        encoding="utf-8",
-    )
+    with host_file_lock(path.with_name(f".{path.name}.lock")):
+        agents = read_registered_agents()
+        if project is not None:
+            agents[agent_id] = {"path": str(project)}
+        elif agent_id in agents:
+            del agents[agent_id]
+        else:
+            raise ValueError(f"No added agent named {agent_id!r}.")
+        text = yaml.safe_dump({"agents": dict(sorted(agents.items()))}, sort_keys=False)
+        write_text_atomic(
+            path,
+            "# Written by `nika agent add`; edit with `nika agent add|remove`.\n"
+            + text,
+        )
 
 
 def import_root(project: Path, class_path: str) -> Path:
@@ -197,72 +210,177 @@ def check_import_root(root: Path) -> None:
         )
 
 
-def _project_table(root: Path) -> dict[str, Any]:
-    """``[project]`` of the ``pyproject.toml`` at *root* or its parent.
+class _Project(BaseModel):
+    """PEP 621 fields used to prepare the external sandbox."""
 
-    *root* is the import root, which is the project directory or its ``src``.
-    """
-    for project in (root, root.parent):
-        pyproject = project / "pyproject.toml"
-        if pyproject.is_file():
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-            return data.get("project", {})
-    return {}
+    dependencies: list[str] = Field(default_factory=list)
+    requires_python: str | None = Field(default=None, alias="requires-python")
 
 
-def project_dependencies(root: Path) -> list[str]:
-    """``[project].dependencies`` of the project at *root* or its parent."""
-    return list(_project_table(root).get("dependencies", []))
+def _load_project(directory: Path) -> _Project:
+    pyproject = directory / "pyproject.toml"
+    if not pyproject.is_file():
+        return _Project()
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        project = _Project.model_validate(data.get("project", {}))
+        check_requires_python(project.requires_python, where="[project]")
+        return project
+    except ValueError as exc:
+        raise ValueError(f"Invalid {pyproject}: {exc}") from exc
 
 
-def project_requires_python(root: Path) -> str | None:
-    """``[project].requires-python`` of the project at *root* or its parent."""
-    from nika.agents.sandbox.wheels import check_requires_python
-
-    return check_requires_python(
-        _project_table(root).get("requires-python"), where=str(root)
-    )
+def parse_module(path: Path) -> ast.Module:
+    """Compile without executing the harness, including module-level control flow."""
+    tree = ast.parse(path.read_bytes(), filename=str(path))
+    compile(tree, str(path), "exec", dont_inherit=True)
+    return tree
 
 
-def class_defined(root: Path, class_path: str) -> bool:
-    """Whether the module of *class_path* under *root* defines its class.
-
-    Checked without importing it: the agent's dependencies live in its sandbox,
-    not in NIKA's environment.
-    """
-    module_name, _, attr = class_path.partition(":")
-    base = root.joinpath(*module_name.split("."))
-    for path in (base.with_suffix(".py"), base / "__init__.py"):
-        if path.is_file():
-            source = path.read_text(encoding="utf-8")
-            return (
-                re.search(
-                    rf"^(class\s+{re.escape(attr)}\b|{re.escape(attr)}\s*=)",
-                    source,
-                    re.MULTILINE,
+def binds_entry(tree: ast.Module, name: str) -> bool:
+    """Check direct module bindings without importing the harness."""
+    for node in reversed(tree.body):
+        if (
+            isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == name
+        ):
+            return isinstance(node, ast.ClassDef)
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+            (alias.asname or alias.name.partition(".")[0]) == name
+            for alias in node.names
+        ):
+            return isinstance(node, ast.ImportFrom)
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.Delete)):
+            targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets
+            if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                if isinstance(node, ast.AnnAssign) and node.value is None:
+                    continue
+                return isinstance(
+                    getattr(node, "value", None),
+                    (ast.Name, ast.Attribute, ast.Call, ast.Subscript),
                 )
-                is not None
-            )
     return False
 
 
+def _foreign_entry(source: bytes, name: str) -> bool:
+    """For a different Python grammar, inspect whole top-level logical lines."""
+    line = []
+    found = False
+    depth = 0
+    for token in tokenize.tokenize(io.BytesIO(source).readline):
+        if token.type == tokenize.INDENT:
+            depth += 1
+        elif token.type == tokenize.DEDENT:
+            depth -= 1
+        elif token.type == tokenize.NEWLINE:
+            if line[:2] == ["class", name]:
+                found = True
+            elif line[:2] == [name, "="]:
+                found = len(line) > 2 and line[2] not in {"None", "False", "True"}
+            elif line[:1] == ["from"] and "import" in line:
+                for alias in (
+                    " ".join(line[line.index("import") + 1 :]).strip("() ").split(",")
+                ):
+                    if alias.strip().split(" as ")[-1] == name:
+                        found = True
+            line.clear()
+        elif not depth and token.type not in (
+            tokenize.ENCODING,
+            tokenize.COMMENT,
+            tokenize.NL,
+        ):
+            line.append(token.string)
+    return found
+
+
+def _check_entry(root: Path, class_path: str, requires_python: str | None) -> None:
+    module, _, name = class_path.partition(":")
+    parts = module.split(".")
+    if parts[0] == "agent":
+        raise ValueError(
+            "The sandbox reserves the top-level name 'agent' for its SDK. Rename the module."
+        )
+    base = root.joinpath(*parts)
+    for path in (base / "__init__.py", base.with_suffix(".py")):
+        if not path.is_file():
+            continue
+        if ignore_project_files(str(root), list(path.relative_to(root).parts)):
+            raise ValueError(f"The sandbox excludes {path} from the project.")
+        try:
+            present = binds_entry(parse_module(path), name)
+        except SyntaxError as exc:
+            if not requires_python or platform.python_version() in SpecifierSet(
+                requires_python
+            ):
+                raise ValueError(f"Cannot parse {path}: {exc}") from exc
+            try:
+                present = _foreign_entry(path.read_bytes(), name)
+            except (tokenize.TokenError, SyntaxError) as error:
+                raise ValueError(f"Cannot tokenize {path}: {error}") from error
+        if present:
+            return
+        break
+    raise ValueError(
+        f"Cannot find {class_path!r} under {root}; check the module and class name."
+    )
+
+
+def _external_spec(
+    root: Path, project: Path, class_path: str, manifest: AgentManifest | None = None
+) -> AgentSpec:
+    """Use one sandbox preflight for named projects and direct import paths."""
+    check_import_root(root)
+    metadata = _load_project(project)
+    _check_entry(root, class_path, metadata.requires_python)
+    sandbox = (manifest and manifest.sandbox) or SandboxDefinition()
+    packages = metadata.dependencies if sandbox.install is None else sandbox.install
+    return AgentSpec(
+        id=manifest.id if manifest else class_path,
+        class_path=class_path,
+        import_root=str(root),
+        providers=frozenset(manifest.providers) if manifest else ALL_PROVIDERS,
+        credential_family=manifest.credential_family if manifest else "openai",
+        subscription=manifest.subscription if manifest else False,
+        supports_max_tokens=manifest.supports_max_tokens if manifest else True,
+        default_model=manifest.default_model if manifest else None,
+        template=sandbox.base,
+        requirements=EXTERNAL_AGENT_REQUIREMENTS,
+        packages=checked_packages(packages),
+        requires_python=metadata.requires_python,
+        egress=tuple(sandbox.egress),
+        source="user" if manifest else "import path",
+    )
+
+
+def project_spec(project: Path) -> AgentSpec:
+    """Apply the same preflight to registration and later lookups."""
+    manifest = load_manifest(project)
+    return _external_spec(
+        import_root(project, manifest.class_path),
+        project,
+        manifest.class_path,
+        manifest,
+    )
+
+
 def _registered_spec(agent_id: str, entry: dict[str, Any]) -> AgentSpec:
-    project = Path(entry["path"])
+    path = entry.get("path") if isinstance(entry, dict) else None
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError(f"Missing project path for agent {agent_id!r}")
+    project = Path(path)
     try:
-        manifest = load_manifest(project)
-        root = import_root(project, manifest.class_path)
-        check_import_root(root)
-    except (FileNotFoundError, ValueError) as exc:
+        spec = project_spec(project)
+    except (OSError, ValueError) as exc:
         raise ValueError(
             f"Agent {agent_id!r} is registered but {exc}; run `nika agent add` "
             "with its new location or `nika agent remove`."
         ) from exc
-    if manifest.id != agent_id:
+    if spec.id != agent_id:
         raise ValueError(
-            f"{project}/{MANIFEST_FILENAME} now declares id {manifest.id!r}, "
+            f"{project}/{MANIFEST_FILENAME} now declares id {spec.id!r}, "
             f"not {agent_id!r}; run `nika agent add` again."
         )
-    return manifest.to_spec(source="user", import_root=str(root))
+    return spec
 
 
 def _import_path_spec(class_path: str) -> AgentSpec | None:
@@ -274,29 +392,24 @@ def _import_path_spec(class_path: str) -> AgentSpec | None:
         return None
     path = Path(origin)
     root = path.parent.parent if path.name == "__init__.py" else path.parent
-    check_import_root(root)
-    return AgentSpec(
-        id=class_path,
-        class_path=class_path,
-        import_root=str(root),
-        requirements=EXTERNAL_AGENT_REQUIREMENTS,
-        packages=tuple(project_dependencies(root)),
-        requires_python=project_requires_python(root),
-        source="import path",
-    )
+    project = root
+    if root.name == "src" and not (root / "pyproject.toml").is_file():
+        project = root.parent
+    return _external_spec(root, project, class_path)
 
 
 def find_external_agent_spec(agent_type: str) -> AgentSpec | None:
     """Resolve a non-built-in agent, or return ``None`` when it is unknown."""
-    if entry := read_registered_agents().get(agent_type):
-        return _registered_spec(agent_type, entry)
-    if _CLASS_RE.match(agent_type):
+    entries = read_registered_agents()
+    if agent_type in entries:
+        return _registered_spec(agent_type, entries[agent_type])
+    if _CLASS_RE.fullmatch(agent_type):
         return _import_path_spec(agent_type)
     return None
 
 
 def list_external_agents() -> list[tuple[str, AgentSpec | None, str]]:
-    """Return ``(agent_id, spec or None, problem)`` for every added agent."""
+    """Return ``(agent_id, spec or None, failure)`` for every added agent."""
     found: list[tuple[str, AgentSpec | None, str]] = []
     for agent_id, entry in read_registered_agents().items():
         try:

@@ -60,7 +60,7 @@ def review_packet(
     lines = [
         f"# Trial `{trial.trial_id}`",
         "",
-        f"- case: `{trial.case_key}` scenario: `{trial.scenario}` problems: {trial.problems or ['healthy']}",
+        f"- case: `{trial.case_key}` scenario: `{trial.scenario}` failures: {trial.failures or ['healthy']}",
         f"- agent: `{trial.run.get('agent_type')}` model: `{trial.run.get('model')}` nika commit: `{str(trial.run.get('nika_git_commit'))[:12]}`",
         f"- ground truth: `{_root_causes(trial.ground_truth)}`",
         f"- submission: is_anomaly={sub.get('is_anomaly')} root causes `{_root_causes(sub)}`",

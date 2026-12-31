@@ -28,36 +28,37 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from agent.protocols import DIAGNOSIS, SUBMISSION
-from agent.runtime.contract import ERROR_PREFIX
+from agent.runtime.contract import ERROR_PREFIX, is_report_text
 from agent.runtime.task import current_task, workspace_dir
 from agent.utils.display import agent_output
 from agent.utils.loggers import MessageLogger
+from agent.utils.reports import max_steps_report as max_steps_report
 
-
-def max_steps_report(logger: MessageLogger, *, max_steps: int, latest_text: str) -> str:
-    """Report for a phase that used its whole ``max_steps`` budget.
-
-    Returns the latest assistant text; with none, an ``ERROR:`` report so the
-    pipeline fails the same way for every agent.
-    """
-    logger.log("max_steps_reached", {"max_steps": max_steps})
-    text = (latest_text or "").strip()
-    if text:
-        return text
-    return (
-        f"{ERROR_PREFIX} {logger.phase} phase reached max_steps ({max_steps}) "
-        "without an assistant report"
-    )
+__all__ = [
+    "DiagnosisAgent",
+    "max_steps_report",
+    "print_phase",
+    "run_submission_phase",
+]
 
 
 def print_phase(stream_output: bool, phase: str, message: str) -> None:
     if not stream_output:
         return
+    message = message.encode("utf-8", "backslashreplace").decode("utf-8")
     banner = f" [{phase.upper()}] {message} "
     width = max(60, len(banner) + 4)
     print(f"\n{'=' * width}", file=sys.stderr, flush=True)
     print(banner.center(width), file=sys.stderr, flush=True)
     print(f"{'=' * width}\n", file=sys.stderr, flush=True)
+
+
+def _phase_text(value: object, phase: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{phase} must return text, got {type(value).__name__}")
+    # Catch invalid Unicode before recording success or writing report.json.
+    value.encode("utf-8")
+    return value
 
 
 async def run_submission_phase(
@@ -73,7 +74,7 @@ async def run_submission_phase(
     logger.log_agent_start(**start_fields)
     try:
         with agent_output(stream_output):
-            result = await answer()
+            result = _phase_text(await answer(), SUBMISSION)
     except BaseException as exc:
         logger.log_agent_error(exc)
         print_phase(stream_output, SUBMISSION, f"failed ({str(exc)[:120]})")
@@ -118,6 +119,15 @@ class DiagnosisAgent:
         self.session_dir = self.trace_dir = str(workspace_dir())
         self.scenario_name = current_task().scenario_name
 
+    def message_logger(self, phase: str = "diagnosis") -> MessageLogger:
+        """Return the phase logger for actual model and tool interactions.
+
+        Use log() for llm_start and llm_end, and pair each tool_start with a
+        tool_end or tool_error using the same tool_call_id. The runner handles
+        phase start, completion and failure.
+        """
+        return MessageLogger(phase=phase, session_dir=self.trace_dir)
+
     async def diagnose(self, task_description: str) -> str:
         """Investigate the network and return the diagnosis report.
 
@@ -143,24 +153,22 @@ class DiagnosisAgent:
         return session_mcp_config(DIAGNOSIS)
 
     async def run_diagnosis(self, task_description: str) -> str:
-        logger = MessageLogger(phase=DIAGNOSIS, session_dir=self.trace_dir)
+        logger = self.message_logger()
         self.print_phase(DIAGNOSIS, "starting network fault analysis")
         logger.log_agent_start()
         try:
             with agent_output(self.stream_output):
-                report = await self.diagnose(task_description)
+                report = _phase_text(await self.diagnose(task_description), DIAGNOSIS)
+                if not is_report_text(report):
+                    raise RuntimeError(
+                        f"{ERROR_PREFIX} diagnosis phase produced an empty report"
+                    )
+                if report.startswith(ERROR_PREFIX):
+                    raise RuntimeError(report)
         except BaseException as exc:
             logger.log_agent_error(exc)
             self.print_phase(DIAGNOSIS, f"failed ({str(exc)[:120]})")
             raise
-        report = report or ""
-        if not report.strip():
-            # Never freeze an empty report: submission would run on nothing.
-            report = f"{ERROR_PREFIX} diagnosis phase produced an empty report"
-        if report.startswith(ERROR_PREFIX):
-            logger.log_agent_error(report)
-            self.print_phase(DIAGNOSIS, f"failed ({report[:120]})")
-            raise RuntimeError(report)
         logger.log_agent_done(report_length=len(report))
         self.print_phase(DIAGNOSIS, "completed")
         return report

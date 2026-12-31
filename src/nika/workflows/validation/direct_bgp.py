@@ -3,14 +3,15 @@
 from ipaddress import IPv4Interface
 
 from nika.net_env.contract import ValidationContract, ValidationIntent
-from nika.net_env.net_env_pool import get_net_env_instance
-from nika.net_env.synthesis.changes import DesignChange
-from nika.workflows.validation.scenario_spec import (
-    ScenarioExperiment,
-    ScenarioIncident,
+from nika.net_env.experiment_spec import (
     RoutingMutation,
     RoutingRuntimeMutation,
+    ScenarioExperiment,
+    ScenarioIncident,
 )
+from nika.net_env.net_env_pool import get_net_env_instance
+from nika.net_env.synthesis.changes import DesignChange
+from nika.net_env.synthesis.completion import BgpFabricCompletion
 
 
 def build_direct_bgp_experiment(scenario, *, routing_model):
@@ -22,6 +23,10 @@ def build_direct_bgp_experiment(scenario, *, routing_model):
     env = get_net_env_instance(scenario)
     if routing_model not in env.ROUTING_MODELS:
         raise ValueError("Routing model does not match scenario capabilities")
+    from nika.net_env.simple_bgp import SimpleBGP
+
+    if not isinstance(env, SimpleBGP):
+        raise ValueError("Direct BGP experiment requires a two-router BGP environment")
     routers = env.BGP_ROUTERS
     by_address = {str(r["link_ip"].ip): name for name, r in routers.items()}
     if len(by_address) != len(routers):
@@ -51,10 +56,11 @@ def build_direct_bgp_experiment(scenario, *, routing_model):
         )
     from nika.validation.batfish.kathara import startup_addresses
 
+    lab = env.require_lab()
     hosts = {}
-    for node in set(env.lab.machines) - set(routers):
-        if env.lab.fs.exists(f"{node}.startup"):
-            addresses = startup_addresses(env.lab.fs.readtext(f"{node}.startup"))
+    for node in set(lab.machines) - set(routers):
+        if lab.fs.exists(f"{node}.startup"):
+            addresses = startup_addresses(lab.fs.readtext(f"{node}.startup"))
             if len(addresses) == 1:
                 hosts[node] = str(IPv4Interface(addresses[0][0]).ip)
     if len(hosts) < 2:
@@ -97,10 +103,9 @@ def build_direct_bgp_experiment(scenario, *, routing_model):
     # Larger graphs need independently authored partition/redundancy requirements.
     if len(routers) != 2:
         raise ValueError("Automatic sole-transit outage requirements need two routers")
+    peering = getattr(env, "BGP_PEERING_INTERFACE", None)
     interface = next(
-        i
-        for i, native in env.BGP_INTERFACE_MAP.items()
-        if native == env.BGP_PEERING_INTERFACE
+        i for i, native in env.BGP_INTERFACE_MAP.items() if native == peering
     )
     outage = tuple(
         i.model_copy(update={"property": "isolation", "expected": "unreachable"})
@@ -155,7 +160,9 @@ def build_direct_bgp_experiment(scenario, *, routing_model):
         scenario=scenario,
         routing_model=routing_model,
         healthy=contract,
-        completion={"kind": "bgp_fabric", "origins": env.bgp_origin_prefixes()},
+        completion=BgpFabricCompletion(
+            kind="bgp_fabric", origins=env.bgp_origin_prefixes()
+        ),
         convergence_timeout_sec=600,
         counterexamples=(
             RoutingMutation(

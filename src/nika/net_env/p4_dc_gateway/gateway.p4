@@ -190,7 +190,9 @@ control GatewayIngress(inout headers hdr, inout metadata meta,
     @name("set_pool_dip") action setPoolDip(ipv4_t dip) { meta.lbDip = dip; }
     // DIP of each translated VIP flow, indexed by the client address and
     // port, so only replies of those flows get the VIP source back.
-    @name("lb_flow_dip") register<ipv4_t>(4096) lbFlowDip;
+    // The index XORs the client port with the low 16 address bits, so the
+    // flows of one client never share a slot.
+    @name("lb_flow_dip") register<ipv4_t>(65536) lbFlowDip;
     @name("lb_pool") table lbPool {
         key = { meta.lbPoolVersion: exact; meta.lbBucket: exact; }
         actions = { setPoolDip; NoAction; } size = 256; default_action = NoAction();
@@ -257,15 +259,13 @@ control GatewayIngress(inout headers hdr, inout metadata meta,
                     lbPool.apply();
                 }
                 if (meta.lbDip != 0) {
-                    hash(meta.lbFlowIndex, HashAlgorithm.crc32, (bit<32>)0,
-                         {hdr.ipv4.srcAddr, meta.srcPort}, (bit<32>)4096);
+                    meta.lbFlowIndex = (bit<32>)(meta.srcPort ^ hdr.ipv4.srcAddr[15:0]);
                     lbFlowDip.write(meta.lbFlowIndex, meta.lbDip);
                     rewriteTcpAddr(hdr.ipv4.dstAddr, meta.lbDip);
                 }
             } else if (hdr.tcp.flags[1:1] == 1 && hdr.tcp.flags[4:4] == 0) {
                 // A new connection that bypasses the VIP reuses no VIP mapping.
-                hash(meta.lbFlowIndex, HashAlgorithm.crc32, (bit<32>)0,
-                     {hdr.ipv4.srcAddr, meta.srcPort}, (bit<32>)4096);
+                meta.lbFlowIndex = (bit<32>)(meta.srcPort ^ hdr.ipv4.srcAddr[15:0]);
                 lbFlowDip.write(meta.lbFlowIndex, 0);
             }
         }
@@ -323,8 +323,7 @@ control GatewayIngress(inout headers hdr, inout metadata meta,
         // Replies of translated VIP flows leave with the VIP as source.
         if (meta.role == ROLE_GATEWAY && hdr.tcp.isValid() && meta.lbVip == 0
             && hdr.tcp.srcPort == VIP_PORT) {
-            hash(meta.lbFlowIndex, HashAlgorithm.crc32, (bit<32>)0,
-                 {hdr.ipv4.dstAddr, meta.dstPort}, (bit<32>)4096);
+            meta.lbFlowIndex = (bit<32>)(meta.dstPort ^ hdr.ipv4.dstAddr[15:0]);
             lbFlowDip.read(meta.lbFlowDip, meta.lbFlowIndex);
             if (meta.lbFlowDip == hdr.ipv4.srcAddr) { rewriteTcpAddr(hdr.ipv4.srcAddr, VIP_ADDR); }
         }

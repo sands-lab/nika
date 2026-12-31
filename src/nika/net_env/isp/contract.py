@@ -15,9 +15,13 @@ from nika.net_env.contract import (
     ValidationContract,
     ValidationIntent,
 )
-from nika.net_env.isp.bgp.plan import BgpPlan
-from nika.net_env.isp.igp.plan import IspPlan, active_igp_links, shortest_distances
-from nika.net_env.isp.traffic.stubs import IspTrafficAttachment
+from nika.net_env.isp.traffic_stubs import IspTrafficAttachment
+from nika.net_env.routing.bgp.plan import BgpPlan
+from nika.net_env.routing.igp.plan import (
+    RoutingPlan,
+    active_igp_links,
+    shortest_distances,
+)
 
 
 @dataclass(frozen=True)
@@ -27,12 +31,15 @@ class IspValidationPolicy:
     denied_external_prefixes: tuple[str, ...] = ("192.0.2.0/24",)
 
 
+_DEFAULT_VALIDATION_POLICY = IspValidationPolicy()
+
+
 def build_isp_validation_contract(
-    plan: IspPlan,
+    plan: RoutingPlan,
     *,
     traffic: IspTrafficAttachment,
     bgp_plan: BgpPlan | None = None,
-    policy: IspValidationPolicy = IspValidationPolicy(),
+    policy: IspValidationPolicy = _DEFAULT_VALIDATION_POLICY,
     scenario: str | None = None,
 ) -> ValidationContract:
     """Compile stable concrete intents from ISP topology and routing design."""
@@ -208,7 +215,7 @@ def bgp_adjacency_intents(
 
 
 def _catalog(
-    plan: IspPlan,
+    plan: RoutingPlan,
     traffic: IspTrafficAttachment,
     bgp_plan: BgpPlan | None,
     policy: IspValidationPolicy,
@@ -262,7 +269,7 @@ def _catalog(
 
 
 def _path_constraint(
-    plan: IspPlan, source_node: str | None, destination_node: str | None
+    plan: RoutingPlan, source_node: str | None, destination_node: str | None
 ) -> PathConstraint | None:
     if (
         source_node is None

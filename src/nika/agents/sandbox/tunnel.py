@@ -90,8 +90,8 @@ class TunnelBridge:
             self.ready.set()
             return
         try:
-            conn_id = int(frame.get("id"))
-        except (TypeError, ValueError):
+            conn_id = int(frame["id"])
+        except (KeyError, TypeError, ValueError):
             return
         if kind == "open":
             self._open(conn_id, frame.get("port"))

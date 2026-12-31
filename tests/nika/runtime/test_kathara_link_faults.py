@@ -9,12 +9,11 @@ from uuid import uuid4
 
 import pytest
 
+from nika.failures.link_interface.link import _link_peer
+from nika.net_env.net_env_pool import get_net_env_instance
 from nika.runtime.kathara.runtime import KatharaRuntime
 from nika.runtime.shared.host_tc import HostTcController
-from nika.net_env.net_env_pool import get_net_env_instance
-from nika.problems.link_interface.link import _link_peer
 from tests.support.prerequisites import docker_available
-
 
 pytestmark = pytest.mark.integration
 
@@ -37,7 +36,7 @@ def _throughput(runtime: KatharaRuntime, *, reverse: bool) -> float:
     for _ in range(2):
         runtime.exec("router2", "timeout 15 iperf3 -s -1 -p 42001 >/dev/null 2>&1 &")
         command = "iperf3 -c 193.10.11.2 -p 42001 -t 2 -J" + (" -R" if reverse else "")
-        for attempt in range(5):
+        for _attempt in range(5):
             result = json.loads(runtime.exec("router1", command, timeout=10))
             if "error" not in result:
                 break
@@ -116,7 +115,7 @@ def test_link_faults_preserve_interfaces_and_recover() -> None:
         assert ", 0% packet loss" in runtime.exec(
             "router1", "ping -c 2 -W 2 193.10.11.2"
         )
-        for reverse, baseline in zip((False, True), native_rates):
+        for reverse, baseline in zip((False, True), native_rates, strict=True):
             rate = _throughput(runtime, reverse=reverse)
             assert 0.5 < rate / baseline < 2, (reverse, baseline, rate)
         final = json.loads(runtime.exec("router1", "ip -j -s link show dev eth0"))[0]

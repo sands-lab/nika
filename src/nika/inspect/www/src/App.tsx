@@ -159,7 +159,6 @@ function sessionOpenId(s: Pick<SessionSummary, "session_key" | "session_id">): s
   return s.session_key || s.session_id;
 }
 
-/** Human title: failure / problem names, not the encoded session id. */
 function sessionTitle(s: Pick<SessionSummary, "problem_names" | "scenario_name" | "session_id">): string {
   if (s.problem_names?.length) return s.problem_names.join(", ");
   return "—";
@@ -507,7 +506,7 @@ type SessionColumnFilters = {
   status: string;
   trial: string;
   scenario: string;
-  problem: string;
+  failure: string;
   topoSize: string;
   agent: string;
   model: string;
@@ -516,7 +515,7 @@ type SessionColumnFilters = {
   onStatus: (v: string) => void;
   onTrial: (v: string) => void;
   onScenario: (v: string) => void;
-  onProblem: (v: string) => void;
+  onFailure: (v: string) => void;
   onTopoSize: (v: string) => void;
   onAgent: (v: string) => void;
   onModel: (v: string) => void;
@@ -549,7 +548,7 @@ function enumFilters(cf: SessionColumnFilters): Partial<Record<SessionSortKey, E
         label: `t${String(idx).padStart(2, "0")}`,
       })),
     },
-    failure: { value: cf.problem, allValue: "", onChange: cf.onProblem, options: plain(cf.facets.problems) },
+    failure: { value: cf.failure, allValue: "", onChange: cf.onFailure, options: plain(cf.facets.problems) },
     scenario: { value: cf.scenario, allValue: "", onChange: cf.onScenario, options: plain(cf.facets.scenarios) },
     size: { value: cf.topoSize, allValue: "", onChange: cf.onTopoSize, options: plain(cf.facets.topo_sizes) },
     agent: { value: cf.agent, allValue: "", onChange: cf.onAgent, options: plain(cf.facets.agents) },
@@ -1822,7 +1821,7 @@ function ViewShell({
   const [scenario, setScenario] = useState("");
   const [agent, setAgent] = useState("");
   const [model, setModel] = useState("");
-  const [problem, setProblem] = useState("");
+  const [failure, setFailure] = useState("");
   const [topoSize, setTopoSize] = useState("");
   const [tag, setTag] = useState("");
   const [q, setQ] = useState("");
@@ -1896,7 +1895,7 @@ function ViewShell({
     if (scenario) params.set("scenario", scenario);
     if (agent) params.set("agent", agent);
     if (model) params.set("model", model);
-    if (problem) params.set("problem", problem);
+    if (failure) params.set("problem", failure);
     if (topoSize) params.set("topo_size", topoSize);
     if (trial) params.set("trial_index", trial);
     if (tag) params.set("tag", tag);
@@ -1930,7 +1929,7 @@ function ViewShell({
     scenario,
     agent,
     model,
-    problem,
+    failure,
     topoSize,
     tag,
     debouncedQ,
@@ -2076,7 +2075,7 @@ function ViewShell({
     status,
     trial,
     scenario,
-    problem,
+    failure,
     topoSize,
     agent,
     model,
@@ -2085,7 +2084,7 @@ function ViewShell({
     onStatus: setStatus,
     onTrial: setTrial,
     onScenario: setScenario,
-    onProblem: setProblem,
+    onFailure: setFailure,
     onTopoSize: setTopoSize,
     onAgent: setAgent,
     onModel: setModel,
@@ -2103,7 +2102,7 @@ function ViewShell({
   // Keep the table (and its filter row) on screen while column filters hide every row.
   const columnFiltersActive =
     status !== "all" ||
-    Boolean(trial || scenario || problem || topoSize || agent || model || tag) ||
+    Boolean(trial || scenario || failure || topoSize || agent || model || tag) ||
     Object.keys(numericFilters).length > 0;
 
   const toggleColumn = (id: SessionSortKey) => {

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from nika.workflows.benchmark import official_release
-from nika.workflows.benchmark.official_release import (
+from nika.release import official as official_release
+from nika.release.catalog import releases_dir
+from nika.release.official import (
     RELEASES_RELPATH,
     OfficialReleaseUnavailable,
 )
-from nika.workflows.benchmark.release import releases_dir
 
 
 class FakeOfficialRepo:
@@ -68,7 +68,6 @@ class FakeOfficialRepo:
 
 def install(monkeypatch) -> FakeOfficialRepo:
     fake = FakeOfficialRepo()
-    official_release._release_files_at.cache_clear()
     official_release._MATERIALIZED.clear()
     monkeypatch.setattr(official_release, "resolve_release_commit", fake.resolve)
     monkeypatch.setattr(official_release, "_read_release_file", fake.read)

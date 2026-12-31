@@ -13,17 +13,17 @@ model quota or credits ran out.
 
 from __future__ import annotations
 
-from collections import defaultdict
 import argparse
 import base64
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+from collections import defaultdict
+from pathlib import Path
 
 # Quota and credit markers that Letta Code treats as non-retryable
 # (src/agent/turn-recovery-policy.ts in letta-ai/letta-code).
@@ -539,7 +539,8 @@ def review_local_branch(base_ref: str) -> int:
     files = [
         file
         for file in changed.split("\0")
-        if file.startswith("docs/") or Path(file).name == "README.md"
+        if not file.startswith("specs/")
+        and (file.startswith("docs/") or Path(file).name == "README.md")
     ]
     if not files:
         print("No changed documentation in the committed branch.")

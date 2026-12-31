@@ -17,10 +17,9 @@ from uuid import uuid4
 
 import pytest
 
-from tests.support.prerequisites import docker_available
 from tests.support.schedule_assertions import assert_schedule_timing
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("docker_daemon")]
 
 
 @pytest.fixture
@@ -40,13 +39,13 @@ def _worker(root, tag, plan, start, ready, remote=None):
         with remote_override(remote):
             return _worker(root, tag, plan, start, ready)
 
+    from nika.execution.env_start import start_net_env
+    from nika.execution.schedule import SessionScheduler
+    from nika.execution.session_close import close_session
     from nika.remote.config import is_remote_enabled
     from nika.remote.schedule import RemoteSessionScheduler
     from nika.schedule import normalize_schedule
     from nika.workflows.benchmark._trial_worker import _raise_on_sigterm
-    from nika.workflows.env.start import start_net_env
-    from nika.workflows.schedule import SessionScheduler
-    from nika.workflows.session.close import close_session
 
     signal.signal(signal.SIGTERM, _raise_on_sigterm)
     sid, scheduler = None, None
@@ -55,7 +54,7 @@ def _worker(root, tag, plan, start, ready, remote=None):
         scheduler_type = (
             RemoteSessionScheduler if is_remote_enabled() else SessionScheduler
         )
-        scheduler = scheduler_type(sid, normalize_schedule(plan, "dc_clos"))
+        scheduler = scheduler_type(sid, normalize_schedule(plan))
         scheduler.prepare()
         ready.put((sid, str(scheduler.directory)))
         if not start.wait(120):
@@ -96,9 +95,12 @@ def _wait(predicate, timeout=60):
     raise AssertionError("Scheduled runtime condition did not become true")
 
 
+_CLI = (sys.executable, "-m", "nika.cli.main")
+
+
 def _exec(sid, host, command):
     result = subprocess.run(
-        ["uv", "run", "nika", "exec", "--session_id", sid, host, command],
+        [*_CLI, "exec", "--session_id", sid, host, command],
         capture_output=True,
         text=True,
         timeout=20,
@@ -107,21 +109,31 @@ def _exec(sid, host, command):
     return result.stdout
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
+def _close_session_cli(sid):
+    closed = subprocess.run(
+        [*_CLI, "session", "close", "--yes", "--session_id", sid],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=90,
+    )
+    assert closed.returncode == 0, closed.stdout + closed.stderr
+
+
 def test_remote_schedule_defers_business_traffic_and_restores_the_link(
     tmp_path, fabric
 ):
     env, dns = fabric
     client = env.model.client_endpoints()[0].name
     from nika.config import REPO_ROOT
+    from nika.execution.env_start import start_net_env
+    from nika.execution.session_close import close_session
     from nika.remote.client import RemoteClient
     from nika.remote.config import RemoteConfig, remote_override
     from nika.remote.schedule import RemoteSessionScheduler
     from nika.schedule import normalize_schedule
     from nika.utils.session_store import SessionStore
     from nika.workflows.agent.run import start_agent
-    from nika.workflows.env.start import start_net_env
-    from nika.workflows.session.close import close_session
 
     # A separate package root gives the daemon its own session store, as on a lab host.
     remote_root = tmp_path / "lab-host"
@@ -188,7 +200,7 @@ def test_remote_schedule_defers_business_traffic_and_restores_the_link(
                             "events": [
                                 {"traffic": "business", "at": 2},
                                 {
-                                    "problem": "link_down",
+                                    "failure": "link_down",
                                     "inject": {
                                         "host_name": client,
                                         "intf_name": "eth0",
@@ -198,7 +210,6 @@ def test_remote_schedule_defers_business_traffic_and_restores_the_link(
                                 },
                             ],
                         },
-                        "dc_clos",
                     ),
                 )
                 scheduler.prepare()
@@ -284,7 +295,7 @@ def test_remote_schedule_defers_business_traffic_and_restores_the_link(
                         "agent_start": 0,
                         "events": [
                             {
-                                "problem": "link_down",
+                                "failure": "link_down",
                                 "inject": {
                                     "host_name": client,
                                     "intf_name": "eth0",
@@ -316,22 +327,7 @@ def test_remote_schedule_defers_business_traffic_and_restores_the_link(
                         ).upper()
                     )
                 )
-                subprocess.run(
-                    [
-                        "uv",
-                        "run",
-                        "nika",
-                        "session",
-                        "close",
-                        "--yes",
-                        "--session_id",
-                        cancelled_sid,
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
-                )
+                _close_session_cli(cancelled_sid)
                 worker.join(timeout=60)
                 assert not worker.is_alive()
                 assert any(
@@ -367,21 +363,20 @@ def test_remote_schedule_defers_business_traffic_and_restores_the_link(
                 daemon.wait(timeout=30)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
 def test_default_initial_events_keep_distinct_targets_for_the_same_failure(
     tmp_path, fabric
 ):
     env, dns = fabric
     client = env.model.client_endpoints()[0].name
     dns_host = dns["host_name"]
+    from nika.execution.session_close import close_session
     from nika.runtime.factory import runtime_for_session
-    from nika.workflows.session.close import close_session
 
     ctx = multiprocessing.get_context("spawn")
     ready, start = ctx.Queue(), ctx.Event()
     plan = {
         "events": [
-            {"problem": "link_down", "inject": {"host_name": host, "intf_name": "eth0"}}
+            {"failure": "link_down", "inject": {"host_name": host, "intf_name": "eth0"}}
             for host in (client, dns_host)
         ]
     }
@@ -418,13 +413,12 @@ def test_default_initial_events_keep_distinct_targets_for_the_same_failure(
             close_session(session_id=sid, session_dir=directory)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
 def test_timed_dns_recovery_preserves_another_active_failure(tmp_path, fabric):
     env, dns = fabric
     client = env.model.client_endpoints()[0].name
     dns_host = dns["host_name"]
+    from nika.execution.session_close import close_session
     from nika.runtime.factory import runtime_for_session
-    from nika.workflows.session.close import close_session
 
     ctx = multiprocessing.get_context("spawn")
     ready, start = ctx.Queue(), ctx.Event()
@@ -432,7 +426,7 @@ def test_timed_dns_recovery_preserves_another_active_failure(tmp_path, fabric):
         "agent_start": 0,
         "events": [
             {
-                "problem": "dns_record_error",
+                "failure": "dns_record_error",
                 "inject": {
                     **dns,
                     "wrong_ip": "203.0.113.99",
@@ -442,7 +436,7 @@ def test_timed_dns_recovery_preserves_another_active_failure(tmp_path, fabric):
                 "repeat": {"every": 16, "count": 2},
             },
             {
-                "problem": "link_down",
+                "failure": "link_down",
                 "inject": {"host_name": client, "intf_name": "eth0"},
                 "at": 2,
                 "duration": 31,
@@ -464,7 +458,7 @@ def test_timed_dns_recovery_preserves_another_active_failure(tmp_path, fabric):
         for occurrence in range(2):
             for status in ("verified", "recovered"):
                 _wait(
-                    lambda: any(
+                    lambda status=status, occurrence=occurrence: any(
                         e["status"] == status
                         and e.get("event_index") == 0
                         and e.get("occurrence_index") == occurrence
@@ -492,21 +486,20 @@ def test_timed_dns_recovery_preserves_another_active_failure(tmp_path, fabric):
             close_session(session_id=sid, session_dir=directory)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker required")
 def test_session_timing_cancellation_and_bursts_are_isolated(tmp_path, fabric):
     env, dns = fabric
     client = env.model.client_endpoints()[0].name
     dns_host = dns["host_name"]
     web = next(host for host in env.servers["web"] if host != dns_host)
-    from nika.utils.session_store import SessionStore
+    from nika.execution.session_close import close_session
     from nika.runtime.factory import runtime_for_session
-    from nika.workflows.session.close import close_session
+    from nika.utils.session_store import SessionStore
 
     ctx = multiprocessing.get_context("spawn")
     ready = ctx.Queue()
     starts = [ctx.Event(), ctx.Event()]
     failure = {
-        "problem": "link_down",
+        "failure": "link_down",
         "inject": {"host_name": client, "intf_name": "eth0"},
     }
     plans = [
@@ -596,14 +589,7 @@ def test_session_timing_cancellation_and_bursts_are_isolated(tmp_path, fabric):
             ),
             timeout=10,
         )
-        closed = subprocess.run(
-            ["uv", "run", "nika", "session", "close", "--yes", "--session_id", sid_a],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=90,
-        )
-        assert closed.returncode == 0, closed.stdout + closed.stderr
+        _close_session_cli(sid_a)
         workers[0].join(timeout=60)
         assert not workers[0].is_alive()
         assert any(

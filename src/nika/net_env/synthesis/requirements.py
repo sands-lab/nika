@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
+
+if TYPE_CHECKING:
+    from nika.net_env.routing.bgp.plan import BgpPlan
 
 from pydantic import Field, model_validator
 
@@ -54,8 +57,11 @@ class OspfPathRequirement(ContractModel):
                 raise ValueError("State paths must preserve the original endpoints")
         return self
 
-    def path_in(self, state: str):
+    def path_in(self, state: str) -> tuple[str, ...]:
         return self.state_paths.get(state, self.path)
+
+    def paths_in(self, state: str) -> tuple[tuple[str, ...], ...]:
+        return (self.path_in(state),)
 
 
 class LinkStatePathsRequirement(ContractModel):
@@ -86,7 +92,7 @@ class LinkStatePathsRequirement(ContractModel):
                     raise ValueError("State paths must preserve the original endpoints")
         return self
 
-    def paths_in(self, state: str):
+    def paths_in(self, state: str) -> tuple[tuple[str, ...], ...]:
         return self.state_paths.get(state, self.paths)
 
 
@@ -100,23 +106,31 @@ class IsisPathsRequirement(LinkStatePathsRequirement):
     level: Literal[2] = 2
 
 
-def link_state_paths_intents(requirement, paths, adjacencies):
+def adjacency_addresses(intents) -> dict[tuple[str, str, str], list[str]]:
+    """Index each state's physical next hops, retaining parallel adjacencies."""
+    addresses = defaultdict(list)
+    for intent in intents:
+        if edge := intent.adjacency:
+            addresses[edge.protocol, edge.local_node, edge.remote_node].append(
+                edge.remote_address
+            )
+    return addresses
+
+
+def link_state_paths_intents(requirement, paths, addresses):
     """Bind permitted router edges to every physical next hop in the sketch."""
+    protocol = "isis" if isinstance(requirement, IsisPathsRequirement) else "ospf"
     neighbors = defaultdict(set)
     for path in paths:
-        for node, following in zip(path, path[1:]):
-            found = [
-                a
-                for a in adjacencies
-                if (a.local_node, a.remote_node) == (node, following)
-            ]
+        for node, following in zip(path, path[1:], strict=False):
+            found = addresses.get((protocol, node, following))
             if not found:
                 raise ValueError("Routing path traverses an undeclared adjacency")
             if isinstance(requirement, OspfPathRequirement) and len(found) != 1:
                 raise ValueError(
                     "Single path behavior requires unambiguous router-pair adjacencies"
                 )
-            neighbors[node].update(a.remote_address for a in found)
+            neighbors[node].update(found)
     return [
         ValidationIntent(
             id=f"{requirement.id}.{node}",
@@ -185,8 +199,8 @@ def default_as_selections(plan) -> tuple[BgpAsSelectionRequirement, ...]:
     A backup must reach the origin without returning through the local AS.
     Security-controlled prefixes retain their original policy semantics.
     """
-    from nika.net_env.isp.bgp.policy import fixed_policy_prefixes
-    from nika.net_env.isp.igp.plan import shortest_distances
+    from nika.net_env.routing.bgp.policy import fixed_policy_prefixes
+    from nika.net_env.routing.igp.plan import shortest_distances
 
     if plan is None or plan.mode != "ebgp":
         return ()
@@ -250,20 +264,20 @@ def design_addresses(env, node: str) -> list[tuple[str, str]]:
     ISP environments read their plan, Ethernet environments their recorded
     routing design; neither reads rendered configuration.
     """
-    from nika.net_env.isp.igp.plan import IspPlan
+    from nika.net_env.routing.igp.plan import RoutingPlan
 
     plan = getattr(env, "plan", None)
     design = getattr(env, "routing_design", None)
     known = (
         {n.device_name for n in plan.nodes}
-        if isinstance(plan, IspPlan)
+        if isinstance(plan, RoutingPlan)
         else set(design.routers)
         if design is not None
         else set(env.lab.machines)
     )
     if node not in known:
         raise ValueError("Routing path has an unknown terminal router")
-    if isinstance(plan, IspPlan):
+    if isinstance(plan, RoutingPlan):
         (planned,) = [n for n in plan.nodes if n.device_name == node]
         return [(f"{planned.loopback}/32", "lo")] + [
             (f"{i.address}/{i.prefixlen}", i.name) for i in planned.interfaces
@@ -277,27 +291,59 @@ def design_addresses(env, node: str) -> list[tuple[str, str]]:
     )
 
 
-def resolve_routing_requirements(spec, env):
-    """Project original path/selection semantics into existing typed predicates.
+def _as_intents(
+    requirement: BgpAsSelectionRequirement, plan: BgpPlan | None
+) -> list[ValidationIntent]:
+    from nika.net_env.routing.bgp.policy import fixed_policy_prefixes
 
-    Address and interface bindings come from the fixed sketch, never the solver
-    output, generated route policies or observed routing state.
-    """
-    if not spec.behavior:
-        return spec
-    state_names = [
-        "healthy",
-        *(i.name for i in spec.incidents),
-        *(f.name for f in spec.failure_checks),
-    ]
-    if len(state_names) != len(set(state_names)):
-        raise ValueError(
-            "Operating state names must be unique and distinct from healthy"
+    if plan is None or requirement.asn not in {n.asn for n in plan.nodes}:
+        raise ValueError("BGP selection requires a declared local AS")
+    if requirement.prefix in fixed_policy_prefixes(plan):
+        raise ValueError("AS selection cannot replace fixed security prefix policies")
+    owner_asns = {
+        n.asn
+        for n in plan.nodes
+        for o in n.originated
+        if o.prefix == requirement.prefix
+    }
+    if len(owner_asns) != 1 or requirement.asn in owner_asns:
+        raise ValueError("AS selection requires one remote-owned original prefix")
+    neighbors = {
+        s.remote_asn
+        for s in plan.sessions
+        if s.local_asn == requirement.asn and s.session_type == "ebgp"
+    }
+    if not set(requirement.candidates) <= neighbors:
+        raise ValueError("BGP selection references an unknown neighboring AS")
+    return [
+        ValidationIntent(
+            id=f"{requirement.id}.{node.device_name}",
+            description="Select the declared neighboring AS for the original prefix.",
+            property="bgp_route",
+            expected="selected",
+            bgp_route=BgpRouteExpectation(
+                node=node.device_name,
+                prefix=requirement.prefix,
+                exit_asn=requirement.candidates[0],
+            ),
         )
-    states = {
-        "healthy",
-        *(i.name for i in spec.incidents),
-        *(f.name for f in spec.failure_checks if f.requirements),
+        for node in plan.nodes
+        if node.asn == requirement.asn
+    ]
+
+
+def _state_addresses(spec) -> dict[str, dict[tuple[str, str, str], list[str]]]:
+    states = {"healthy": spec.healthy}
+    for state in (*spec.incidents, *spec.failure_checks):
+        if state.name in states:
+            raise ValueError(
+                "Operating state names must be unique and distinct from healthy"
+            )
+        states[state.name] = state.requirements
+    addresses_by_state = {
+        name: adjacency_addresses(contract.intents)
+        for name, contract in states.items()
+        if contract is not None
     }
     ids = [r.id for r in spec.behavior]
     if len(ids) != len(set(ids)):
@@ -316,119 +362,31 @@ def resolve_routing_requirements(spec, env):
         raise ValueError(
             "Routing behavior cannot duplicate manually authored predicates"
         )
+    return addresses_by_state
+
+
+def _routing_intents(spec, env) -> dict[str, list[ValidationIntent]]:
+    addresses_by_state = _state_addresses(spec)
     peers = (
         {(p.node, p.interface): p for p in env.bgp_import_peers()}
         if any(isinstance(r, BgpSelectionRequirement) for r in spec.behavior)
         else {}
     )
-    requirements = {name: [] for name in states}
+    requirements: dict[str, list[ValidationIntent]] = {
+        name: [] for name in addresses_by_state
+    }
+    incidents = requirements.keys() - {"healthy"}
     for requirement in spec.behavior:
-        if isinstance(requirement, (OspfPathRequirement, LinkStatePathsRequirement)):
-            terminal = (
-                requirement.path
-                if isinstance(requirement, OspfPathRequirement)
-                else requirement.paths[0]
-            )[-1]
-            addresses = design_addresses(env, terminal)
-            if not any(
-                IPv4Interface(address).network == IPv4Network(requirement.prefix)
-                for address, _ in addresses
-            ):
-                raise ValueError(
-                    "Routing path must terminate at its declared connected prefix"
-                )
-        declared_states = set(
-            requirement.state_paths
-            if isinstance(requirement, (OspfPathRequirement, LinkStatePathsRequirement))
-            else requirement.unavailable
-            if isinstance(requirement, BgpSelectionRequirement)
-            else {}
-        )
-        if not declared_states <= states - {"healthy"}:
-            raise ValueError("Routing behavior references an undeclared incident")
-        for state in states:
-            if isinstance(
-                requirement, (OspfPathRequirement, LinkStatePathsRequirement)
-            ):
-                paths = (
-                    (requirement.path_in(state),)
-                    if isinstance(requirement, OspfPathRequirement)
-                    else requirement.paths_in(state)
-                )
-                contract = (
-                    spec.healthy
-                    if state == "healthy"
-                    else next(
-                        i.requirements
-                        for i in (*spec.incidents, *spec.failure_checks)
-                        if i.name == state
-                    )
-                )
-                state_adjacencies = [
-                    i.adjacency
-                    for i in contract.intents
-                    if i.adjacency
-                    and i.adjacency.protocol
-                    == (
-                        "isis"
-                        if isinstance(requirement, IsisPathsRequirement)
-                        else "ospf"
-                    )
-                ]
-                requirements[state].extend(
-                    link_state_paths_intents(requirement, paths, state_adjacencies)
-                )
-            elif isinstance(requirement, BgpAsSelectionRequirement):
-                from nika.net_env.isp.bgp.policy import fixed_policy_prefixes
-
-                plan = env.bgp_plan
-                if plan is None or requirement.asn not in {n.asn for n in plan.nodes}:
-                    raise ValueError("BGP selection requires a declared local AS")
-                if requirement.prefix in fixed_policy_prefixes(plan):
-                    raise ValueError(
-                        "AS selection cannot replace fixed security prefix policies"
-                    )
-                owner_asns = {
-                    n.asn
-                    for n in plan.nodes
-                    for o in n.originated
-                    if o.prefix == requirement.prefix
-                }
-                if len(owner_asns) != 1 or requirement.asn in owner_asns:
-                    raise ValueError(
-                        "AS selection requires one remote-owned original prefix"
-                    )
-                neighbors = {
-                    s.remote_asn
-                    for s in plan.sessions
-                    if s.local_asn == requirement.asn and s.session_type == "ebgp"
-                }
-                if not set(requirement.candidates) <= neighbors:
-                    raise ValueError(
-                        "BGP selection references an unknown neighboring AS"
-                    )
-                requirements[state].extend(
-                    ValidationIntent(
-                        id=f"{requirement.id}.{node.device_name}",
-                        description="Select the declared neighboring AS for the original prefix.",
-                        property="bgp_route",
-                        expected="selected",
-                        bgp_route=BgpRouteExpectation(
-                            node=node.device_name,
-                            prefix=requirement.prefix,
-                            exit_asn=requirement.candidates[0],
-                        ),
-                    )
-                    for node in plan.nodes
-                    if node.asn == requirement.asn
-                )
-            else:
-                if any(
-                    (requirement.node, c) not in peers for c in requirement.candidates
-                ):
-                    raise ValueError(
-                        "BGP selection references an unknown sketch neighbor"
-                    )
+        if isinstance(requirement, BgpAsSelectionRequirement):
+            intents = _as_intents(requirement, env.bgp_plan)
+            for generated in requirements.values():
+                generated.extend(intents)
+        elif isinstance(requirement, BgpSelectionRequirement):
+            if not incidents.issuperset(requirement.unavailable):
+                raise ValueError("Routing behavior references an undeclared incident")
+            if any((requirement.node, c) not in peers for c in requirement.candidates):
+                raise ValueError("BGP selection references an unknown sketch neighbor")
+            for state in requirements:
                 selected = peers[requirement.node, requirement.selected_in(state)]
                 requirements[state].append(
                     ValidationIntent(
@@ -443,8 +401,47 @@ def resolve_routing_requirements(spec, env):
                         ),
                     )
                 )
+        else:
+            terminal = (
+                requirement.path
+                if isinstance(requirement, OspfPathRequirement)
+                else requirement.paths[0]
+            )[-1]
+            addresses = design_addresses(env, terminal)
+            if not any(
+                IPv4Interface(address).network == IPv4Network(requirement.prefix)
+                for address, _ in addresses
+            ):
+                raise ValueError(
+                    "Routing path must terminate at its declared connected prefix"
+                )
+            if not incidents.issuperset(requirement.state_paths):
+                raise ValueError("Routing behavior references an undeclared incident")
+            for state, next_hops in addresses_by_state.items():
+                requirements[state].extend(
+                    link_state_paths_intents(
+                        requirement, requirement.paths_in(state), next_hops
+                    )
+                )
+    return requirements
 
-    def extend(contract, generated, *, runtime_only=False):
+
+def resolve_routing_requirements(spec, env):
+    """Project original path/selection semantics into existing typed predicates.
+
+    Address and interface bindings come from the fixed sketch, never the solver
+    output, generated route policies or observed routing state.
+    """
+    if not spec.behavior:
+        return spec
+    requirements = _routing_intents(spec, env)
+
+    def extend(
+        contract: ValidationContract | None,
+        generated: list[ValidationIntent],
+        *,
+        runtime_only: bool = False,
+    ) -> ValidationContract:
         if contract is None:
             contract = ValidationContract(
                 contract_id=spec.healthy.contract_id + ".routing-runtime",
@@ -464,29 +461,19 @@ def resolve_routing_requirements(spec, env):
         )
 
     runtime_only = spec.routing_model == "linux-static"
-    healthy = (
-        spec.healthy if runtime_only else extend(spec.healthy, requirements["healthy"])
-    )
-    extra = (
-        extend(spec.runtime_requirements, requirements["healthy"], runtime_only=True)
-        if runtime_only
-        else spec.runtime_requirements
-    )
+
+    def bind(
+        state: str, common: ValidationContract, runtime: ValidationContract | None
+    ) -> tuple[ValidationContract, ValidationContract | None]:
+        if runtime_only:
+            return common, extend(runtime, requirements[state], runtime_only=True)
+        return extend(common, requirements[state]), runtime
+
+    healthy, extra = bind("healthy", spec.healthy, spec.runtime_requirements)
     incidents = []
     for incident in spec.incidents:
-        common = (
-            incident.requirements
-            if runtime_only
-            else extend(incident.requirements, requirements[incident.name])
-        )
-        additional = (
-            extend(
-                incident.runtime_requirements,
-                requirements[incident.name],
-                runtime_only=True,
-            )
-            if runtime_only
-            else incident.runtime_requirements
+        common, additional = bind(
+            incident.name, incident.requirements, incident.runtime_requirements
         )
         incidents.append(
             incident.model_copy(

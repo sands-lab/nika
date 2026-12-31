@@ -8,21 +8,32 @@ from unittest.mock import patch
 
 import pytest
 
-from nika.agents.sandbox.sbx.cleanup import cleanup_sbx_for_session
+from nika.agents.sandbox.backend import cleanup_sandbox_for_session
 from nika.agents.sandbox.sbx.policy import sanitize_sandbox_name
-from nika.agents.sandbox.workspace import opaque_agent_workspace_dir
+from nika.agents.sandbox.workspace import SandboxWorkspace, opaque_agent_workspace_dir
 
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.unit
-def test_cleanup_sbx_for_session_targets_only_own_sandbox(
-    tmp_path: Path, monkeypatch
-) -> None:
-    agent_sid = "20260926-120000-a-abcdef"
+@pytest.fixture
+def sbx_rm(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "nika.agents.sandbox.workspace.agent_workspaces_root",
         lambda: tmp_path / "workspaces",
+    )
+    with (
+        patch("nika.agents.sandbox.sbx.client.sbx_available", return_value=True),
+        patch("nika.agents.sandbox.sbx.client.run_sbx_optional") as rm,
+    ):
+        yield rm
+
+
+def test_cleanup_sbx_for_session_targets_only_own_sandbox(
+    tmp_path: Path, sbx_rm
+) -> None:
+    agent_sid = "20260926-120000-a-abcdef"
+    sbx_rm.return_value = SimpleNamespace(
+        returncode=0, stdout="Sandbox removed\n", stderr=""
     )
     workspace = opaque_agent_workspace_dir(agent_sid)
     workspace.mkdir(parents=True)
@@ -33,53 +44,42 @@ def test_cleanup_sbx_for_session_targets_only_own_sandbox(
     other.mkdir(parents=True)
     (other / "keep").write_text("1", encoding="utf-8")
 
-    rm_calls: list[list[str]] = []
-
-    def _fake_rm(args):
-        rm_calls.append(list(args))
-        return SimpleNamespace(returncode=0, stdout="Sandbox removed\n", stderr="")
-
-    with (
-        patch("nika.agents.sandbox.sbx.client.sbx_available", return_value=True),
-        patch("nika.agents.sandbox.sbx.client.run_sbx_optional", side_effect=_fake_rm),
-    ):
-        result = cleanup_sbx_for_session(
-            {
-                "session_id": "simple_bgp__link_down__t01",
-                "agent_session_id": agent_sid,
-            }
+    meta = {
+        "session_id": "simple_bgp__link_down__t01",
+        "agent_session_id": agent_sid,
+        "session_dir": str(tmp_path),
+        "sandbox_backend": "sbx",
+    }
+    claimed = SandboxWorkspace(tmp_path, workspace)
+    identity = claimed.claim()
+    claimed.close()
+    assert identity
+    for token in (None, [1, 2], identity + "0"):
+        assert (
+            cleanup_sandbox_for_session(dict(meta, sandbox_workspace_id=token)) is None
         )
+    assert workspace.is_dir()
+    sbx_rm.assert_not_called()
+    result = cleanup_sandbox_for_session(dict(meta, sandbox_workspace_id=identity))
 
     assert result is not None
     assert result.sandbox_name == sanitize_sandbox_name(agent_sid)
     assert result.removed_sandbox is True
     assert result.removed_workspace is True
-    assert rm_calls == [["rm", "--force", sanitize_sandbox_name(agent_sid)]]
+    sbx_rm.assert_called_once_with(["rm", "--force", sanitize_sandbox_name(agent_sid)])
     assert not workspace.exists()
     assert other.is_dir()
+    assert (other / "keep").read_text() == "1"
 
 
-@pytest.mark.unit
-def test_cleanup_sbx_for_session_skips_when_already_gone(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_cleanup_sbx_for_session_skips_when_already_gone(sbx_rm) -> None:
     agent_sid = "20260926-120000-a-dead01"
-    monkeypatch.setattr(
-        "nika.agents.sandbox.workspace.agent_workspaces_root",
-        lambda: tmp_path / "workspaces",
+    sbx_rm.return_value = SimpleNamespace(
+        returncode=0, stdout="", stderr="sandbox not found"
     )
-
-    with (
-        patch("nika.agents.sandbox.sbx.client.sbx_available", return_value=True),
-        patch(
-            "nika.agents.sandbox.sbx.client.run_sbx_optional",
-            return_value=SimpleNamespace(
-                returncode=0, stdout="", stderr="sandbox not found"
-            ),
-        ) as rm,
-    ):
-        result = cleanup_sbx_for_session({"agent_session_id": agent_sid})
-
+    result = cleanup_sandbox_for_session(
+        {"agent_session_id": agent_sid, "sandbox_backend": "sbx"}
+    )
     assert result is not None
     assert result.did_work is False
-    rm.assert_called_once_with(["rm", "--force", sanitize_sandbox_name(agent_sid)])
+    sbx_rm.assert_called_once_with(["rm", "--force", sanitize_sandbox_name(agent_sid)])

@@ -10,19 +10,23 @@ The agent then runs the binaries from ``.npm-prefix/bin``.
 from __future__ import annotations
 
 import logging
-import os
 import shutil
-import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-from nika.agents.sandbox.locks import host_file_lock
-from nika.config import CACHE_DIR
+from nika.agents.sandbox.wheels import run_package_command
+from nika.config import cache_dir
+from nika.utils.locks import host_file_lock
 
 logger = logging.getLogger(__name__)
 
 NPM_DIRNAME = ".npm-prefix"
-_NPM_CACHE = CACHE_DIR / "agent-npm"
+
+
+def _npm_cache() -> Path:
+    return cache_dir() / "agent-npm"
+
+
 _CACHE_STAMP = ".packages.txt"
 
 
@@ -71,13 +75,7 @@ def _npm_install(dest: Path, packages: Sequence[str]) -> None:
         *packages,
     ]
     logger.info("Installing npm packages for sandbox CLIs: %s", " ".join(packages))
-    proc = subprocess.run(
-        cmd,
-        check=False,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "npm_config_update_notifier": "false"},
-    )
+    proc = run_package_command(cmd, env={"npm_config_update_notifier": "false"})
     bin_dir = dest / "bin"
     if proc.returncode != 0 or not bin_dir.is_dir() or not any(bin_dir.iterdir()):
         raise RuntimeError(
@@ -97,12 +95,12 @@ def stage_npm(workspace_dir: Path, packages: Sequence[str]) -> Path | None:
     if not pins:
         return None
     set_id = npm_set_id(pins)
-    cache = _NPM_CACHE / set_id
+    cache = _npm_cache() / set_id
     dest = npm_dir(workspace_dir)
     if dest.exists():
         shutil.rmtree(dest)
     stamp = _stamp_text(pins)
-    with host_file_lock(_NPM_CACHE / f".{set_id}.lock"):
+    with host_file_lock(_npm_cache() / f".{set_id}.lock"):
         cached_stamp = cache / _CACHE_STAMP
         if (
             not cached_stamp.is_file()

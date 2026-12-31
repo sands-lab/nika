@@ -10,8 +10,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from nika.workflows.benchmark.admission_receipt import required_stages
-from nika.workflows.benchmark.resume import benchmark_row_fingerprint
+from nika.release.admission_receipt import required_stages
+from nika.task_identity import benchmark_row_fingerprint
 from scripts.release_admission.provenance import AdmissionProvenance
 
 AdmissionStatus = Literal[
@@ -38,7 +38,7 @@ _STATUS_RANK: dict[str, int] = {
 _REASON_STATUS: dict[str, AdmissionStatus] = {
     "no_verify_lab": "unsupported",
     "no_probe_path": "no_evidence",
-    "custom_requires_problem_instance": "no_evidence",
+    "custom_requires_failure_instance": "no_evidence",
     "no_control_path": "unsupported",
     "undeclared_symptom": "unsupported",
     "not_run": "not_run",
@@ -87,7 +87,7 @@ class CaseIdentity(BaseModel):
         return benchmark_row_fingerprint(
             {
                 "scenario": self.scenario,
-                "problem": self.fault,
+                "failure": self.fault,
                 "topo_size": self.topo_size,
                 "igp": self.igp,
                 "bgp_mode": self.bgp_mode,
@@ -125,7 +125,7 @@ class CaseResult(BaseModel):
 
     def admission(self) -> AdmissionStatus:
         required = required_stages(
-            self.identity.fault == "healthy", self.identity.traffic
+            self.identity.fault == "healthy", bool(self.identity.traffic)
         )
         if self.identity.fault != "healthy":
             required.add("deployed_effect")
@@ -220,7 +220,7 @@ def identity_from_row(row: dict[str, Any]) -> CaseIdentity:
         bgp_mode=str(row.get("bgp_mode") or ""),
         rpki="" if rpki is None else str(rpki),
         device_profile=str(row.get("device_profile") or ""),
-        fault=str(row.get("problem") or row.get("fault") or ""),
+        fault=str(row["failure"]),
         inject=dict(inject) if isinstance(inject, dict) else {},
         traffic=dict(row.get("traffic") or {}),
     )

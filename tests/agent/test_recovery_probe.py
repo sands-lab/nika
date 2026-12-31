@@ -1,13 +1,13 @@
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from nika.agents.endpoint_probe import probe_agent_generation
 
-pytestmark = pytest.mark.integration
+pytestmark = pytest.mark.contract
 
 
 @contextmanager

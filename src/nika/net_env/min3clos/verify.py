@@ -3,22 +3,20 @@
 from __future__ import annotations
 
 from nika.net_env.verify import (
-    build_lab_verify_result,
-    exec_or_empty,
-    host_has_ipv4,
-    link_up,
-    nodes_deployed,
-    ping_unreachable,
     FRR_BGP_PEERS,
     BgpPeerQuery,
-    srl_bgp_established_peers,
+    build_lab_verify_result,
 )
-from nika.runtime.base import LabRuntime
-from nika.net_env.verify_collection import (
+from nika.probes.collection import (
+    VerifyCollection,
     VerifyCommand,
     collect_verify_commands,
     mesh_ping_command,
 )
+from nika.probes.exec import exec_or_empty, host_has_ipv4, link_up, nodes_deployed
+from nika.probes.network import ping_unreachable
+from nika.probes.routing import srl_bgp_established_peers
+from nika.runtime.base import LabRuntime
 
 CLIENT1 = "client1"
 CLIENT2 = "client2"
@@ -80,7 +78,9 @@ def _bgp_query(sonic: bool) -> BgpPeerQuery:
     return FRR_BGP_PEERS if sonic else SRL_BGP_PEERS
 
 
-def _bgp_sessions_established(runtime: LabRuntime, query: BgpPeerQuery) -> bool:
+def _bgp_sessions_established(
+    runtime: LabRuntime | VerifyCollection, query: BgpPeerQuery
+) -> bool:
     """Every planned eBGP session is Established on both ends."""
     for router, peers in BGP_PEERS.items():
         output = exec_or_empty(runtime, router, query.command, timeout=30)
@@ -89,7 +89,7 @@ def _bgp_sessions_established(runtime: LabRuntime, query: BgpPeerQuery) -> bool:
     return True
 
 
-def _clients_addressed(runtime: LabRuntime) -> bool:
+def _clients_addressed(runtime: LabRuntime | VerifyCollection) -> bool:
     return all(
         link_up(runtime, client, CLIENT_INTF)
         and host_has_ipv4(runtime, client, address, intf=CLIENT_INTF)
@@ -124,18 +124,18 @@ def verify_min3clos_lab_startup(
     """Bounded readiness: fabric nodes, client attachment, all BGP sessions, and
     IGP routes to every router loopback."""
     query = _bgp_query(sonic)
-    runtime = _collect(runtime, query, full=False)
-    clients_ready = _clients_addressed(runtime)
+    collected = _collect(runtime, query, full=False)
+    clients_ready = _clients_addressed(collected)
     checks = {
-        "nodes_deployed": nodes_deployed(runtime, EXPECTED_NODES),
+        "nodes_deployed": nodes_deployed(collected, EXPECTED_NODES),
         "clients_addressed": clients_ready,
-        "bgp_sessions_established": _bgp_sessions_established(runtime, query),
+        "bgp_sessions_established": _bgp_sessions_established(collected, query),
         "router_loopbacks_reachable": clients_ready
         and not any(
-            ping_unreachable(runtime, client, ROUTER_LOOPBACKS) for client in _CLIENTS
+            ping_unreachable(collected, client, ROUTER_LOOPBACKS) for client in _CLIENTS
         ),
     }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),
@@ -154,38 +154,38 @@ def verify_min3clos_lab(
     every router loopback (system0) over both families.
     """
     query = _bgp_query(sonic)
-    runtime = _collect(runtime, query, full=True)
-    clients_ready = _clients_addressed(runtime)
+    collected = _collect(runtime, query, full=True)
+    clients_ready = _clients_addressed(collected)
     checks = {
-        "nodes_deployed": nodes_deployed(runtime, EXPECTED_NODES),
+        "nodes_deployed": nodes_deployed(collected, EXPECTED_NODES),
         "clients_addressed": clients_ready,
-        "bgp_sessions_established": _bgp_sessions_established(runtime, query),
+        "bgp_sessions_established": _bgp_sessions_established(collected, query),
         "client_gateways_reachable": clients_ready
         and not any(
-            ping_unreachable(runtime, client, [gateway])
+            ping_unreachable(collected, client, [gateway])
             for client, (_, gateway, _) in _CLIENTS.items()
         ),
         "cross_leaf_clients_reachable": clients_ready
         and not any(
-            ping_unreachable(runtime, client, [peer])
+            ping_unreachable(collected, client, [peer])
             for client, (_, _, peer) in _CLIENTS.items()
         ),
         "client_ipv6_gateways_reachable": clients_ready
         and not any(
-            ping_unreachable(runtime, client, [gateway])
+            ping_unreachable(collected, client, [gateway])
             for client, (_, gateway, _) in _CLIENTS_IPV6.items()
         ),
         "cross_leaf_clients_reachable_ipv6": clients_ready
         and not any(
-            ping_unreachable(runtime, client, [peer])
+            ping_unreachable(collected, client, [peer])
             for client, (_, _, peer) in _CLIENTS_IPV6.items()
         ),
         "router_loopbacks_reachable": clients_ready
         and not any(
-            ping_unreachable(runtime, client, ROUTER_LOOPBACKS) for client in _CLIENTS
+            ping_unreachable(collected, client, ROUTER_LOOPBACKS) for client in _CLIENTS
         ),
     }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),

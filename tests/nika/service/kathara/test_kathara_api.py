@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import pytest
+
 from nika.runtime.factory import resolve_backend
 from nika.service.containerlab import create_host_api
 from nika.service.kathara import KatharaBaseAPI
-from tests.support.prerequisites import docker_available
 from tests.support.api_smoke import assert_json_payload
 from tests.support.kathara_api_base import KatharaScenarioApiSmokeTest
 
@@ -16,10 +16,10 @@ ROUTER = "router1"
 ROUTER2 = "router2"
 INTF = "eth0"
 FRR_CONF = "/etc/frr/frr.conf"
-EXPECTED_NODES = frozenset({"pc1", "pc2", "router1", "router2"})
+EXPECTED_NODES = frozenset({HOST, HOST2, ROUTER, ROUTER2})
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class KatharaApiSmokeTest(KatharaScenarioApiSmokeTest):
     SCENARIO = "simple_bgp"
 
@@ -241,10 +241,6 @@ class KatharaApiSmokeTest(KatharaScenarioApiSmokeTest):
             expect_type=list,
         )
         assert peers
-        links = self.smoke(
-            "KatharaBaseAPI.get_links", lambda: api.get_links(), expect_type=dict
-        )
-        assert links
         self.smoke("KatharaBaseAPI.netstat", lambda: api.netstat(HOST), min_len=1)
         self.smoke(
             "KatharaBaseAPI.ip_addr_statistics",
@@ -253,13 +249,6 @@ class KatharaApiSmokeTest(KatharaScenarioApiSmokeTest):
         )
         self.smoke("KatharaBaseAPI.ethtool", lambda: api.ethtool(HOST, INTF), min_len=1)
         self.smoke("KatharaBaseAPI.ps", lambda: api.ps(HOST), min_len=1)
-        hosts = self.smoke("KatharaBaseAPI.get_hosts", api.get_hosts, expect_type=list)
-        assert HOST in hosts
-        assert HOST2 in hosts
-        base_hosts = self.smoke(
-            "KatharaBaseAPI.get_base_hosts", api.get_base_hosts, expect_type=list
-        )
-        assert HOST in base_hosts
         self.smoke("KatharaBaseAPI.load_machines", api.load_machines)
         assert HOST in api.hosts
         assert ROUTER in api.routers
@@ -272,11 +261,6 @@ class KatharaApiSmokeTest(KatharaScenarioApiSmokeTest):
             "KatharaBaseAPI.systemctl_ops(status)",
             lambda: api.systemctl_ops(ROUTER, "frr", "status"),
             min_len=1,
-        )
-        self.smoke(
-            "KatharaBaseAPI.show_dns_config",
-            lambda: api.show_dns_config(HOST),
-            expect_type=str,
         )
         gateway = api.get_default_gateway(HOST)
         assert gateway is not None

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
@@ -10,13 +10,13 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from nika.metrics import share
-from nika.workflows.benchmark.run_progress import annotate_progress, write_progress
+from nika.metrics.run_progress import annotate_progress, write_progress
 
 pytestmark = pytest.mark.unit
 
 
 def test_link_opens_the_run_from_its_start() -> None:
-    started = datetime(2026, 10, 26, 9, 0, tzinfo=timezone.utc)
+    started = datetime(2026, 10, 26, 9, 0, tzinfo=UTC)
 
     url = urlparse(share.dashboard_link("https://a-b.trycloudflare.com", "r1", started))
 
@@ -27,16 +27,13 @@ def test_link_opens_the_run_from_its_start() -> None:
     assert int(query["from"][0]) < started.timestamp() * 1000
 
 
-def test_sharing_off_starts_no_tunnel(
-    tmp_path: Path, request: pytest.FixtureRequest
-) -> None:
-    from nika.run_config.loader import reset_run_config, set_run_config
+def test_sharing_off_starts_no_tunnel(tmp_path: Path) -> None:
+    from nika.run_config.loader import set_run_config
     from nika.run_config.schema import RunConfig
 
-    request.addfinalizer(reset_run_config)
     set_run_config(RunConfig())  # built-in defaults, not the checkout's config
     with patch.object(share, "_client") as client:
-        record = share.share_run("r1", tmp_path, started_at=datetime.now(timezone.utc))
+        record = share.share_run("r1", tmp_path, started_at=datetime.now(UTC))
 
     assert record is None
     client.assert_not_called()

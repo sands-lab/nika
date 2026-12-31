@@ -36,34 +36,36 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import urlparse
 
 import httpx
 
+from agent.runtime.contract import MESSAGES_FILENAME
 from nika.agents.sandbox.backend import (
     SandboxBackend,
     SandboxCleanupResult,
+    SandboxLocation,
     StreamedProcess,
 )
-from nika.agents.sandbox.model_calls import ModelCallLog
 from nika.agents.sandbox.config import (
     DEFAULT_AGENTENV_URL,
     SandboxConfig,
     load_sandbox_env_values,
 )
 from nika.agents.sandbox.e2b.image_config import image_config
-from nika.agents.sandbox.locks import host_file_lock
+from nika.agents.sandbox.model_calls import ModelCallLog
+from nika.agents.sandbox.npm import stage_npm
 from nika.agents.sandbox.templates import TEMPLATE_IMAGES, agent_template
 from nika.agents.sandbox.tunnel import RELAY_SCRIPT, TunnelBridge
-from nika.agents.sandbox.npm import stage_npm
 from nika.agents.sandbox.wheels import (
     load_requirements,
     needs_agent_venv,
     venv_install_commands,
 )
 from nika.agents.sandbox.workspace import write_workspace_bytes
-from nika.config import RUNTIME_DIR
+from nika.config import runtime_dir
+from nika.utils.locks import host_file_lock
 from nika.utils.logger import elapsed_ms, log_event
 
 logger = logging.getLogger(__name__)
@@ -120,9 +122,16 @@ def _api_key(env_file: Path) -> str:
     return _env_setting(ENV_E2B_API_KEY, env_file)
 
 
+class _ConnectionOptions(TypedDict):
+    api_key: str
+    api_url: NotRequired[str]
+    sandbox_url: NotRequired[str]
+    domain: NotRequired[str]
+
+
 def _connection_opts(
     config: SandboxConfig, *, domain: str | None = None
-) -> dict[str, str]:
+) -> _ConnectionOptions:
     """E2B SDK connection parameters for *config*.
 
     A service URL takes every request: serving API and all sandboxes at
@@ -131,7 +140,7 @@ def _connection_opts(
     sandbox host names the SDK derives from it; without either, E2B cloud.
     *domain* replaces ``E2B_DOMAIN`` ("" for E2B cloud).
     """
-    opts = {"api_key": _api_key(config.env_file)}
+    opts: _ConnectionOptions = {"api_key": _api_key(config.env_file)}
     if domain is None:
         domain = _env_setting(ENV_E2B_DOMAIN, config.env_file)
     if config.url:
@@ -229,17 +238,25 @@ def _wait_streaming(
 
 
 class _LineSplitter:
-    """Turn stream chunks into complete lines."""
+    """Emit complete lines, splitting oversized lines into bounded fragments."""
+
+    LIMIT = 64 * 1024
 
     def __init__(self, emit: Callable[[str], None]) -> None:
         self._emit = emit
         self._pending = ""
 
     def feed(self, chunk: str) -> None:
-        self._pending += chunk
-        *lines, self._pending = self._pending.split("\n")
-        for line in lines:
-            self._emit(line + "\n")
+        start = 0
+        while start < len(chunk):
+            end = min(len(chunk), start + self.LIMIT - len(self._pending))
+            newline = chunk.find("\n", start, end)
+            if newline >= 0:
+                end = newline + 1
+            self._pending += chunk[start:end]
+            if newline >= 0 or len(self._pending) == self.LIMIT:
+                self.flush()
+            start = end
 
     def flush(self) -> None:
         if self._pending:
@@ -251,7 +268,8 @@ class _CommandProcess:
     """:class:`StreamedProcess` over a background sandbox command."""
 
     def __init__(self, sandbox: Any, command: str) -> None:
-        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._lines: queue.Queue[str | None] = queue.Queue(maxsize=64)
+        self._cancelled = threading.Event()
         self._returncode: int | None = None
         self._handle = sandbox.commands.run(command, background=True, timeout=0)
         self._thread = threading.Thread(
@@ -260,26 +278,37 @@ class _CommandProcess:
         self._thread.start()
         self.stdout: Iterator[str] = self._iter_lines()
 
+    def _emit(self, line: str | None) -> None:
+        while not self._cancelled.is_set():
+            try:
+                self._lines.put(line, timeout=0.05)
+                return
+            except queue.Full:
+                continue
+
     def _consume(self) -> None:
         from e2b.sandbox.commands.command_handle import CommandExitException
 
-        out = _LineSplitter(self._lines.put)
-        err = _LineSplitter(self._lines.put)
+        out = _LineSplitter(self._emit)
+        err = _LineSplitter(self._emit)
         try:
             result = _wait_streaming(self._handle, out.feed, err.feed)
             code = result.exit_code
         except CommandExitException as exc:
             code = exc.exit_code
         except Exception as exc:  # noqa: BLE001 - surfaced as command output
-            self._lines.put(f"Sandbox command stream failed: {exc}\n")
+            err.feed(f"Sandbox command stream failed: {exc}\n")
             code = 1
         out.flush()
         err.flush()
         self._returncode = code
-        self._lines.put(None)
+        self._emit(None)
 
     def _iter_lines(self) -> Iterator[str]:
-        while (line := self._lines.get()) is not None:
+        while not self._cancelled.is_set():
+            line = self._lines.get()
+            if line is None:
+                break
             yield line
 
     def wait(self) -> int:
@@ -287,6 +316,11 @@ class _CommandProcess:
         return 1 if self._returncode is None else self._returncode
 
     def kill(self) -> None:
+        self._cancelled.set()
+        try:
+            self._lines.put_nowait(None)
+        except queue.Full:
+            pass  # The reader already has data to wake it.
         try:
             self._handle.kill()
         except Exception as exc:  # noqa: BLE001 - already gone is fine
@@ -455,12 +489,6 @@ class E2bBackend(SandboxBackend):
         self._workspace = ""
 
     def ensure_available(self) -> None:
-        try:
-            import e2b  # noqa: F401
-        except ImportError as exc:
-            raise RuntimeError(
-                "The e2b sandbox backend needs the E2B SDK: run uv sync"
-            ) from exc
         if not _api_key(self.config.env_file):
             hint = (
                 f" {_AGENTENV_SETUP}" if self.config.url == DEFAULT_AGENTENV_URL else ""
@@ -518,7 +546,7 @@ class E2bBackend(SandboxBackend):
         )
         opts = _connection_opts(self.config)
         api = get_api_client(ConnectionConfig(**opts)).get_httpx_client()
-        with host_file_lock(RUNTIME_DIR / "locks" / f"e2b-template-{name}.lock"):
+        with host_file_lock(runtime_dir() / "locks" / f"e2b-template-{name}.lock"):
             try:
                 entry = _template_entry(api, name)
             except httpx.RequestError as exc:
@@ -546,7 +574,6 @@ class E2bBackend(SandboxBackend):
             config = image_config(image)
             builder = Template().from_image(image)
             if packages and needs_agent_venv(requires_python):
-                assert requires_python is not None
                 # The template's Python does not fit: a uv venv with one that does.
                 for command in venv_install_commands(
                     requires_python, packages=packages, no_cache=True
@@ -629,7 +656,7 @@ class E2bBackend(SandboxBackend):
         stage_npm(workspace_dir, spec.npm_packages)
 
     def _lifetime_sec(self) -> int:
-        from nika.utils.agent_config import resolve_agent_timeout
+        from nika.agents.config import resolve_agent_timeout
 
         budget = resolve_agent_timeout()
         if budget <= 0:
@@ -683,12 +710,15 @@ class E2bBackend(SandboxBackend):
     ) -> str:
         from e2b import Sandbox
 
+        template = agent_template(agent_type)
+        if template is None:
+            raise ValueError(f"Agent {agent_type!r} does not run in a sandbox")
         self._sandbox = Sandbox.create(
             template=self._template,
             timeout=self._lifetime_sec(),
             metadata={_METADATA_SESSION_KEY: agent_session_id},
             allow_internet_access=False,
-            envs=image_config(TEMPLATE_IMAGES[agent_template(agent_type)]).env,
+            envs=image_config(TEMPLATE_IMAGES[template]).env,
             **_connection_opts(self.config),
         )
         self._workspace = str(workspace_dir)
@@ -756,9 +786,11 @@ class E2bBackend(SandboxBackend):
         for name in names:
             try:
                 data = self._sandbox.files.read(
-                    f"{workspace_dir}/{name}", format="bytes"
+                    f"{workspace_dir}/{name}", format="bytes", request_timeout=5
                 )
             except NotFoundException:
+                if name == MESSAGES_FILENAME:
+                    raise
                 continue
             write_workspace_bytes(workspace_dir / name, bytes(data))
 
@@ -788,7 +820,7 @@ class E2bBackend(SandboxBackend):
             logger.warning("Could not kill e2b sandbox: %s", exc)
 
     @classmethod
-    def session_fields(cls, config: SandboxConfig) -> dict[str, str]:
+    def session_fields(cls, config: SandboxConfig) -> SandboxLocation:
         if config.url:
             return {"sandbox_url": config.url}
         domain = _env_setting(ENV_E2B_DOMAIN, config.env_file)
@@ -799,32 +831,23 @@ class E2bBackend(SandboxBackend):
         cls, session_meta: Mapping[str, Any]
     ) -> SandboxCleanupResult | None:
         from nika.agents.sandbox.config import resolve_sandbox_config
-        from nika.agents.sandbox.workspace import opaque_agent_workspace_dir
         from nika.utils.agent_session_id import resolve_agent_session_id
 
-        agent_sid = resolve_agent_session_id(session_meta, allow_internal=True)
-        if not agent_sid:
+        try:
+            agent_sid = resolve_agent_session_id(session_meta)
+        except ValueError:
             return None
         removed_sandbox = False
         # Reach the service the session ran on (see session_fields).
         config = replace(resolve_sandbox_config(), url=session_meta.get("sandbox_url"))
         opts = _connection_opts(config, domain=session_meta.get("sandbox_domain") or "")
         if opts["api_key"]:
-            try:
-                from e2b import Sandbox, SandboxQuery
-            except ImportError:
-                Sandbox = None  # noqa: N806 - SDK missing: nothing to reach
-            if Sandbox is not None:
-                query = SandboxQuery(metadata={_METADATA_SESSION_KEY: agent_sid})
-                for info in Sandbox.list(query=query, **opts).next_items():
-                    removed_sandbox |= bool(Sandbox.kill(info.sandbox_id, **opts))
-        workspace = opaque_agent_workspace_dir(agent_sid)
-        removed_workspace = False
-        if workspace.is_dir():
-            shutil.rmtree(workspace, ignore_errors=True)
-            removed_workspace = not workspace.exists()
+            from e2b import Sandbox, SandboxQuery
+
+            query = SandboxQuery(metadata={_METADATA_SESSION_KEY: agent_sid})
+            for info in Sandbox.list(query=query, **opts).next_items():
+                removed_sandbox |= bool(Sandbox.kill(info.sandbox_id, **opts))
         return SandboxCleanupResult(
             sandbox_name=agent_sid,
             removed_sandbox=removed_sandbox,
-            removed_workspace=removed_workspace,
         )

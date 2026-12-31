@@ -6,13 +6,15 @@ import pytest
 
 from nika.config import pkg_path
 from nika.traffic.workload import BULK_TRANSIT
-from nika.workflows.benchmark.inject_resolve import _get_net_env_for_benchmark
+from nika.workflows.benchmark.inject_resolve import TargetInventory
 
 pytestmark = pytest.mark.unit
 
 
 def _env(scenario: str, size: str = "", **options: str):
-    return _get_net_env_for_benchmark(scenario, size, isp_options=options or None)
+    return TargetInventory.from_deployment(
+        scenario, size, deploy_options=options or None
+    ).net_env
 
 
 @pytest.mark.parametrize(
@@ -77,7 +79,11 @@ def test_isp_loaded_links_use_linux_interface_names(profile) -> None:
     assert loaded
     assert loaded <= interfaces
     inject = resolve_inject_params(
-        "link_capacity_bottleneck", "isp_arpanet196912", "", seed=1, isp_options=options
+        "link_capacity_bottleneck",
+        "isp_arpanet196912",
+        "",
+        seed=1,
+        deploy_options=options,
     )
     assert workload.covers(BULK_TRANSIT, (inject["host_name"], inject["intf_name"]))
 

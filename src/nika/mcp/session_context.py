@@ -33,7 +33,7 @@ def get_session_meta() -> dict[str, Any]:
         meta = SessionStore().get_session(session_id)
     except FileNotFoundError:
         try:
-            from nika.workflows.session.close import load_session_meta_for_close
+            from nika.utils.session_resolve import load_session_meta_for_close
 
             meta = load_session_meta_for_close(session_id)
         except FileNotFoundError as exc:
@@ -83,10 +83,16 @@ def _api_cache_key(meta: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
-def _cached_api(kind: str, meta: dict[str, Any], build: Callable[[], Any]) -> Any:
+def _cached_api(
+    kind: str,
+    meta: dict[str, Any],
+    build: Callable[[], Any],
+    *,
+    cache_tag: Any = None,
+) -> Any:
     session_id = str(meta.get("session_id") or require_session_id())
     slot = (session_id, kind)
-    key = _api_cache_key(meta)
+    key = (*_api_cache_key(meta), cache_tag)
     with _API_CACHE_LOCK:
         cached = _API_CACHE.get(slot)
         if cached is not None and cached[0] == key:
@@ -95,6 +101,17 @@ def _cached_api(kind: str, meta: dict[str, Any], build: Callable[[], Any]) -> An
     with _API_CACHE_LOCK:
         _API_CACHE[slot] = (key, api)
     return api
+
+
+def cached_session_api(
+    kind: str,
+    build: Callable[[dict[str, Any]], Any],
+    *,
+    cache_tag: Any = None,
+) -> Any:
+    """Return a session-scoped cached API instance built from current session metadata."""
+    meta = get_session_meta()
+    return _cached_api(kind, meta, lambda: build(meta), cache_tag=cache_tag)
 
 
 def get_lab_api():
@@ -128,13 +145,20 @@ def get_lab_runtime():
     return _cached_api("runtime", meta, lambda: runtime_for_session(meta))
 
 
+def _require_platform_backend(meta: dict[str, Any], profile: str, label: str) -> None:
+    from nika.platforms import require_platform
+
+    expected = require_platform(profile).backend
+    if resolve_backend(meta) != expected:
+        raise ValueError(f"{label} MCP tools require a {expected} session.")
+
+
 def get_srl_api():
     """Return ContainerlabSRLAPI for the current containerlab session."""
     from nika.service.containerlab import ContainerlabSRLAPI
 
     meta = get_session_meta()
-    if resolve_backend(meta) != "containerlab":
-        raise ValueError("SRL MCP tools require a containerlab session.")
+    _require_platform_backend(meta, "nokia_srlinux", "SRL")
     host_api = get_lab_api()
     return _cached_api("srl", meta, lambda: ContainerlabSRLAPI(host_api.runtime))
 
@@ -144,7 +168,6 @@ def get_sonic_api():
     from nika.service.containerlab import ContainerlabSonicAPI
 
     meta = get_session_meta()
-    if resolve_backend(meta) != "containerlab":
-        raise ValueError("SONiC MCP tools require a containerlab session.")
+    _require_platform_backend(meta, "sonic", "SONiC")
     host_api = get_lab_api()
     return _cached_api("sonic", meta, lambda: ContainerlabSonicAPI(host_api.runtime))

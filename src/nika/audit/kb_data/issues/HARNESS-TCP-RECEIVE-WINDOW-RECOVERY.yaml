@@ -25,7 +25,7 @@ provenance:
   source: real enterprise_branch TCP transfer recovery controls
   date: '2026-11-11'
   refs:
-  - tests/nika/problems/test_tcp_window_recovery_live.py
+  - tests/nika/failures/test_tcp_window_recovery_live.py
   - tests/nika/net_env/test_tcp_socket_stats.py
   - https://github.com/sands-lab/nika/pull/330
   found_by: live_audit

@@ -6,7 +6,8 @@ Agents see ``agent_session_id`` only (env, MCP header, sandbox hostname, workspa
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from nika.utils.session_id import make_session_id
 
@@ -23,9 +24,8 @@ def resolve_agent_session_id(
     *,
     session_id: str | None = None,
     agent_session_id: str | None = None,
-    allow_internal: bool = False,
 ) -> str:
-    """Return the opaque session ID. Host tools can opt into the legacy ID.
+    """Return the required opaque session ID.
 
     Accepts a Session-like object, a metadata mapping, or explicit kwargs.
     """
@@ -40,6 +40,4 @@ def resolve_agent_session_id(
     internal = str(stored_internal or "").strip() or str(session_id or "").strip()
     if opaque and opaque != internal:
         return opaque
-    if allow_internal and internal:
-        return internal
     raise ValueError("The session requires a non-blank, distinct agent_session_id.")

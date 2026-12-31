@@ -1,5 +1,11 @@
 """Docker Sandboxes (sbx) backend for NIKA agent execution."""
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from nika.agents.sandbox.sbx.backend import SbxBackend
+    from nika.agents.sandbox.sbx.client import sbx_available
+
 __all__ = [
     "SbxBackend",
     "sbx_available",

@@ -53,11 +53,11 @@ def linux_fib_digest(routes: list[dict], nexthops: list[dict]) -> str:
 
 def handle_session_fib(session_id: str) -> dict[str, Any]:
     """Read IPv4 kernel FIBs from supported routers in a running guest session."""
-    from nika.net_env.isp.fib import LINUX_FIB_COMMAND
+    from nika.execution.session_close import session_net_env
+    from nika.net_env.routing.fib import LINUX_FIB_COMMAND
     from nika.runtime.spec import NodeRole
     from nika.utils.parallel import bounded_parallel_map
     from nika.utils.session_store import SessionStore
-    from nika.workflows.session.close import session_net_env
 
     meta = SessionStore().get_session(session_id)
     if meta.get("status") != "running":
@@ -72,7 +72,7 @@ def handle_session_fib(session_id: str) -> dict[str, Any]:
     )
     if not routers:
         return {"status": "unsupported", "reason": "No supported Linux routers"}
-    runtime = net_env._build_runtime()
+    runtime = net_env.get_runtime()
 
     def read(node: str) -> tuple[str, str]:
         def records(command: str) -> list[dict]:

@@ -5,21 +5,23 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from nika.net_env.p4_dc_fabric.fabric_manager.apply import run_manager
-from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS, GatewayFabricModel
-from nika.net_env.verify import (
-    build_lab_verify_result,
-    exec_or_empty,
-    http_ok,
-    nodes_deployed,
-    process_running,
-)
-from nika.runtime.base import LabRuntime
-from nika.net_env.verify_collection import (
+from nika.net_env.p4_dc_gateway.topology_model import GatewayFabricModel
+from nika.net_env.utils.kathara.p4_fabric import INT_REPORTS, run_manager
+from nika.net_env.verify import build_lab_verify_result
+from nika.probes.collection import (
+    VerifyCollection,
     VerifyCommand,
     collect_verify_commands,
     http_command,
 )
+from nika.probes.exec import (
+    exec_or_empty,
+    nodes_deployed,
+    process_command,
+    process_running,
+)
+from nika.probes.network import http_ok
+from nika.runtime.base import LabRuntime
 
 
 def _p4runtime_consistent(
@@ -66,7 +68,7 @@ def _valid_hop(hop: object) -> bool:
 
 
 def _collector_telemetry(
-    runtime: LabRuntime, model: GatewayFabricModel
+    runtime: LabRuntime | VerifyCollection, model: GatewayFabricModel
 ) -> tuple[bool, dict[str, Any]]:
     client = model.clients[0]
     service = model.services[0]
@@ -142,27 +144,26 @@ def verify_p4_dc_gateway_lab_startup(
     expected += ["fabric_mgr", "collector"]
     try:
         observed = run_manager(runtime, "read", timeout=180)
-    except Exception:
+    except Exception:  # noqa: BLE001 - report unreadable P4Runtime state as a failed check
         observed = {}
     p4runtime, p4runtime_details = _p4runtime_consistent(observed, model)
-    live_runtime = runtime
-    runtime = collect_verify_commands(
-        live_runtime,
+    collected = collect_verify_commands(
+        runtime,
         [
-            VerifyCommand(switch, "pgrep -x simple_switch_grpc", 10)
+            VerifyCommand(switch, process_command("simple_switch_grpc"), 10)
             for switch in model.fabric_switches()
         ],
     )
     switches_up = all(
-        process_running(runtime, switch, "simple_switch_grpc")
+        process_running(collected, switch, "simple_switch_grpc")
         for switch in model.fabric_switches()
     )
     checks = {
-        "nodes": nodes_deployed(runtime, expected),
+        "nodes": nodes_deployed(collected, expected),
         "bmv2": switches_up,
         "p4runtime": p4runtime,
     }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),
@@ -179,12 +180,11 @@ def verify_p4_dc_gateway_lab(
     expected += ["fabric_mgr", "collector"]
     try:
         observed = run_manager(runtime, "read", timeout=180)
-    except Exception:
+    except Exception:  # noqa: BLE001 - report unreadable P4Runtime state as a failed check
         observed = {}
     p4runtime, p4runtime_details = _p4runtime_consistent(observed, model)
-    live_runtime = runtime
     commands = [
-        VerifyCommand(switch, "pgrep -x simple_switch_grpc", 10)
+        VerifyCommand(switch, process_command("simple_switch_grpc"), 10)
         for switch in model.fabric_switches()
     ]
     commands.extend(
@@ -193,38 +193,40 @@ def verify_p4_dc_gateway_lab(
     )
     commands.append(VerifyCommand("collector", "pgrep -x python3", 10))
     commands.append(int_probe_command(model))
-    runtime = collect_verify_commands(live_runtime, commands)
+    collected = collect_verify_commands(runtime, commands)
     switches_up = all(
-        process_running(runtime, switch, "simple_switch_grpc")
+        process_running(collected, switch, "simple_switch_grpc")
         for switch in model.fabric_switches()
     )
     # Backend DIPs are intentionally internal.  The externally reachable
     # healthy workload is the stateful VIP, so this check exercises both
     # directions of the L4 translation rather than bypassing it.
-    http = all(http_ok(runtime, client.name, model.vip_url) for client in model.clients)
-    collector_process = process_running(runtime, "collector", "python3")
-    runtime = runtime.merged(
+    http = all(
+        http_ok(collected, client.name, model.vip_url) for client in model.clients
+    )
+    collector_process = process_running(collected, "collector", "python3")
+    collected = collected.merged(
         collect_verify_commands(
-            live_runtime,
+            runtime,
             [
                 VerifyCommand(
                     "collector",
                     f"tail -n 2000 {INT_REPORTS} 2>/dev/null || true",
                 )
             ],
-            nodes=runtime.nodes,
+            nodes=collected.nodes,
         )
     )
-    telemetry_ok, telemetry_details = _collector_telemetry(runtime, model)
+    telemetry_ok, telemetry_details = _collector_telemetry(collected, model)
     checks = {
-        "nodes": nodes_deployed(runtime, expected),
+        "nodes": nodes_deployed(collected, expected),
         "bmv2": switches_up,
         "p4runtime": p4runtime,
         "client_to_service_http": http,
         "collector_process": collector_process,
         "int_telemetry": telemetry_ok,
     }
-    return runtime.finish(
+    return collected.finish(
         build_lab_verify_result(
             scenario_name=scenario_name,
             verified=all(checks.values()),

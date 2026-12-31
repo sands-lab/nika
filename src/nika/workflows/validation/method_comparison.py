@@ -112,6 +112,8 @@ class MethodComparison:
         hosts, local = {}, {}
         for intent in contract.intents:
             for endpoint in (intent.source, intent.destination):
+                if endpoint is None:
+                    continue
                 if endpoint.name in self.routers:
                     # The router's own traffic, as an endpoint attached to it.
                     hosts[local_name(endpoint.name)] = endpoint.address

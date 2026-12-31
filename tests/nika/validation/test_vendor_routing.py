@@ -2,12 +2,11 @@
 
 import pytest
 
-from tests.support.scenario_validation import assert_scenario_acceptance
-
 from nika.net_env.net_env_pool import get_net_env_instance
 from nika.validation.batfish.vendor_bgp import vendor_configs
 from nika.workflows.validation.direct_bgp import build_direct_bgp_experiment
 from nika.workflows.validation.scenario import validate_scenario_design
+from tests.support.scenario_validation import assert_scenario_acceptance
 
 PLATFORMS = [("iosxr_simple_bgp", "iosxr-bgp"), ("routeros_simple_bgp", "routeros-bgp")]
 
@@ -143,8 +142,8 @@ def test_routeros_routers_complete_execute_and_restore(
     import docker
     from docker.errors import ImageNotFound
 
-    from nika.net_env.utils.routeros.common import IMAGE
-    from nika.workflows.validation.scenario_spec import ScenarioExperiment
+    from nika.net_env.experiment_spec import ScenarioExperiment
+    from nika.platforms.routeros.common import IMAGE
 
     client = docker.from_env()
     try:

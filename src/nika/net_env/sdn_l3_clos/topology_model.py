@@ -3,27 +3,31 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 from nika.net_env.clos.design import (  # noqa: F401
-    SIZE_TABLE,
     POD,
+    SIZE_TABLE,
     VIRTUAL_ROUTER_MAC,
-    TopoSize,
     EndpointInfo,
-    ClosFabricModel as ClosDesign,
-    build_clos_fabric_model as build_design,
-    fabric_dimensions,
-    rack_prefix,
-    gateway_ip,
+    SwitchPort,
+    TopoSize,
     endpoint_ip,
+    fabric_dimensions,
+    gateway_ip,
     mac_for_endpoint,
     mac_for_switch_port,
+    rack_prefix,
 )
-from nika.net_env.clos.design import SwitchPort  # noqa: F401
+from nika.net_env.clos.design import (
+    ClosFabricModel as ClosDesign,
+)
+from nika.net_env.clos.design import (
+    build_clos_fabric_model as build_design,
+)
 from nika.net_env.utils.kathara.docker_files.docker_images import (
     KATHARA_SDN_IMAGE,
     nika_image,
 )
-
 
 # Lab image is nika/onos (see Dockerfile.onos); built on deploy via
 # ensure_nika_docker_images for the host architecture.
@@ -33,10 +37,7 @@ BASE_IMAGE = nika_image("base")
 NGINX_IMAGE = nika_image("nginx")
 
 OOB_NETWORK = "172.31.0.0/16"
-ONOS_OOB_IP = "172.31.0.100"
-FABRIC_MGR_OOB_IP = "172.31.0.101"
 ONOS_OF_PORT = 6653
-ONOS_REST_PORT = 8181
 
 
 def dpid_for_leaf(leaf_id: int) -> str:
@@ -53,7 +54,7 @@ def device_id(dpid_hex: str) -> str:
 
 
 @dataclass
-class ClosFabricModel(ClosDesign):
+class ClosFabricModel(ClosDesign[SwitchPort]):
     def expected_device_ids(self) -> list[str]:
         ids = [device_id(dpid_for_spine(i)) for i in range(1, self.spine_count + 1)]
         ids.extend(device_id(dpid_for_leaf(i)) for i in range(1, self.leaf_count + 1))

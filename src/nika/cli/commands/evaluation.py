@@ -5,15 +5,14 @@ from pathlib import Path
 
 import typer
 
-from nika.config import ENV_RESULT_DIR, resolve_results_root
+from nika.agents.config import apply_custom_provider_env
+from nika.config import ENV_RESULT_DIR
 from nika.run_config.loader import (
-    ENV_RUN_CONFIG,
     export_run_config_env,
     load_run_config,
     merge_cli,
     set_run_config,
 )
-from nika.utils.agent_config import apply_custom_provider_env
 from nika.workflows.leaderboard.schema import PRIMARY_METRIC
 
 eval_app = typer.Typer(help="Evaluate a completed agent session.")
@@ -32,18 +31,17 @@ def eval_metrics(
     run_config: str | None = typer.Option(
         None,
         "--run-config",
-        envvar=ENV_RUN_CONFIG,
-        help="Path to config/nika.yaml.",
+        help="Path to config/nika.yaml (default: $NIKA_RUN_CONFIG or config/nika.yaml).",
     ),
 ) -> None:
     """Compute rule-based scores and trace stats on closed session(s); write eval_metrics.json."""
-    cfg_path = export_run_config_env(run_config)
-    cfg = merge_cli(load_run_config(cfg_path), result_dir=result_dir)
+    cfg = merge_cli(load_run_config(run_config), result_dir=result_dir)
+    export_run_config_env(run_config)
     set_run_config(cfg)
 
     from nika.benchmark_engine import EngineUnsupported
     from nika.benchmark_engine.container import EngineContainerError
-    from nika.benchmark_engine.protocol import EngineError
+    from nika.engine_protocol import EngineError
     from nika.workflows.eval.session import run_eval_metrics
 
     try:
@@ -80,22 +78,21 @@ def eval_judge(
     run_config: str | None = typer.Option(
         None,
         "--run-config",
-        envvar=ENV_RUN_CONFIG,
-        help="Path to config/nika.yaml.",
+        help="Path to config/nika.yaml (default: $NIKA_RUN_CONFIG or config/nika.yaml).",
     ),
 ) -> None:
     """Run LLM-as-judge on closed session(s); write llm_judge.json."""
-    cfg_path = export_run_config_env(run_config)
     cfg = merge_cli(
-        load_run_config(cfg_path),
+        load_run_config(run_config),
         result_dir=result_dir,
         judge_provider=judge_provider,
         judge_model=judge_model,
     )
+    export_run_config_env(run_config)
     set_run_config(cfg)
     apply_custom_provider_env(cfg)
 
-    from nika.utils.agent_config import resolve_judge_model, resolve_judge_provider
+    from nika.agents.config import resolve_judge_model, resolve_judge_provider
     from nika.workflows.eval.session import run_llm_judge
 
     judge_provider = resolve_judge_provider(judge_provider, config=cfg)
@@ -117,11 +114,11 @@ def eval_summary(
         "--output",
         help="Output CSV path (default: results/0_summary/evaluation_summary.csv).",
     ),
-    problem: list[str] | None = typer.Option(
+    failure: list[str] | None = typer.Option(
         None,
         "-p",
         "--problem",
-        help="Include only sessions with this root-cause / problem id (repeatable).",
+        help="Include only sessions with this root-cause / failure id (repeatable).",
     ),
     env: list[str] | None = typer.Option(
         None,
@@ -171,8 +168,8 @@ def eval_summary(
     metric: str = typer.Option(
         PRIMARY_METRIC,
         "--metric",
-        help="Metric used to sort report rows and draw bars "
-        "(rca_f1, localization_f1, detection_score).",
+        help="Sort report rows by rca_f1, localization_f1, detection_score, "
+        "or the release's primary metric.",
     ),
     top: int = typer.Option(
         15,
@@ -194,7 +191,7 @@ def eval_summary(
     try:
         outcome = collect_eval_summary(
             output_path=output,
-            problems=problem,
+            failures=failure,
             envs=env,
             failure_domains=failure_domain,
             session_ids=session_id,
@@ -210,11 +207,10 @@ def eval_summary(
     if not report and json_out is None:
         return
 
-    results_root = resolve_results_root(result_dir)
     try:
         summary_report = build_summary_report(
             outcome.session_dirs,
-            result_dir=results_root,
+            result_dir=outcome.results_root,
             metric=metric,
             dimensions=dimensions,
             # A filtered selection is a subset of the run, so the run-wide
@@ -251,41 +247,24 @@ def eval_clean(
     force: bool = typer.Option(
         False,
         "--force",
-        help="Delete session files even when running sessions exist.",
+        help="Skip running sessions and remove only finished results.",
     ),
 ) -> None:
-    """Delete session results, runtime session JSON files, and the SQLite session index."""
-    from nika.config import SESSIONS_DB, SESSIONS_DIR
-    from nika.utils.session_store import SessionStore
-    from nika.workflows.eval.clean import run_eval_clean
-
-    running = SessionStore().list_running_sessions()
-    if running and not force:
-        ids = ", ".join(str(row.get("session_id", "?")) for row in running)
-        raise typer.BadParameter(
-            f"{len(running)} running session(s) found ({ids}). "
-            "Close them with `nika session close` first, or pass --force."
-        )
-
-    results_root = resolve_results_root()
-    label = (
-        f"all files under {results_root}, session files under {SESSIONS_DIR}, "
-        f"and the SQLite index at {SESSIONS_DB}"
-    )
-    if running and force:
-        label += f" (including {len(running)} running session file(s))"
-    if not yes:
-        confirmed = typer.confirm(f"Delete {label}?", default=False)
-        if not confirmed:
-            raise typer.Abort()
+    """Remove finished session results, their runtime records and the summary CSV."""
+    from nika.workflows.eval.clean import clean_target, run_eval_clean
 
     try:
-        report = run_eval_clean(force=force)
-    except ValueError as exc:
+        results_root = clean_target()
+        if not yes and not typer.confirm(
+            f"Delete finished sessions under {results_root}, their runtime and index records, and the summary CSV?",
+            default=False,
+        ):
+            raise typer.Abort()
+        report = run_eval_clean(confirmed_root=results_root, force=force)
+    except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
     typer.echo(
-        f"Removed {report.results_entries_removed} entr{'y' if report.results_entries_removed == 1 else 'ies'} "
-        f"under {results_root}, {report.session_files_removed} session file(s) under {SESSIONS_DIR}, "
-        f"and cleared the SQLite index at {SESSIONS_DB}."
+        f"Removed {report.results_entries_removed} result entries under {results_root} "
+        f"and {report.session_files_removed} runtime session file(s)."
     )

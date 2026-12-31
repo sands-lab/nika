@@ -12,7 +12,6 @@ most agreed first, instead of thousands of findings.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -53,28 +52,26 @@ class Group:
     words: frozenset[str] = frozenset()
 
     def summary(self, trials: dict[str, Trial], n_samples: int) -> dict[str, Any]:
-        hit = {t for t, _ in self.refs}
+        refs = sorted(set(self.refs))
+        hit = {t for t, _ in refs}
         known = [trials[t] for t in hit if t in trials]
-        per_trial = defaultdict(set)
-        for t, s in self.samples:
-            per_trial[t].add(s)
-        agree = (
-            sum(len(s) for s in per_trial.values()) / (len(per_trial) * n_samples)
-            if per_trial and n_samples
-            else 0.0
-        )
+        healthy = sum(t.is_healthy_case for t in known)
+        # Each (trial, sample) pair is already unique.
+        possible = len({t for t, _ in self.samples}) * n_samples
         return {
             "class": self.issue_class,
             "claim": self.claims[0],
             "other_claims": list(dict.fromkeys(self.claims[1:]))[:3],
             "trials": len(hit),
-            "fault_trials": sum(not t.is_healthy_case for t in known),
-            "healthy_trials": sum(t.is_healthy_case for t in known),
+            "fault_trials": len(known) - healthy,
+            "healthy_trials": healthy,
             "cases": len({t.case_key for t in known}),
             "environments": sorted({t.scenario for t in known}),
-            "sample_agreement": round(agree, 2),
-            "refs": [f"{t}:{s}" for t, s in sorted(set(self.refs))[:5]],
-            "all_refs": sorted(set(self.refs)),
+            "sample_agreement": round(len(self.samples) / possible, 2)
+            if possible
+            else 0.0,
+            "refs": [f"{t}:{s}" for t, s in refs[:5]],
+            "all_refs": refs,
             "excerpts": list(dict.fromkeys(self.excerpts))[:20],
         }
 
@@ -97,7 +94,9 @@ def group_findings(
                 continue
             cls = str(f.get("class") or "")
             key = (cls, normalise(f.get("excerpt") or ""))
-            group = by_key.setdefault(key, Group(cls))
+            if key not in by_key:
+                by_key[key] = Group(cls)
+            group = by_key[key]
             group.claims.append(str(f.get("claim") or ""))
             group.refs.append((rec["trial"], f.get("step")))
             group.excerpts.append(str(f.get("excerpt") or ""))

@@ -9,20 +9,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-ENV_REMOTE_URL = "NIKA_REMOTE_URL"
-ENV_REMOTE_SERVER = "NIKA_REMOTE_SERVER"
-ENV_REMOTE_ARTIFACT_ROOT = "NIKA_REMOTE_ARTIFACT_ROOT"
+from nika.utils.logger import (
+    ENV_REMOTE_SERVER as ENV_REMOTE_SERVER,
+)
+from nika.utils.logger import (
+    is_remote_server,
+)
+
 # Shared secret of a lab host. Every request to its daemon except ``/health``
 # carries it in ``REMOTE_TOKEN_HEADER``. Agent sandboxes get only allowlisted
 # variables, and lab nodes do not inherit the daemon's environment.
 ENV_REMOTE_TOKEN = "NIKA_REMOTE_TOKEN"
 REMOTE_TOKEN_HEADER = "NIKA-Remote-Token"
-
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
-
-
-def _env_truthy(name: str, default: str = "false") -> bool:
-    return os.environ.get(name, default).strip().lower() in _TRUTHY
 
 
 @dataclass(frozen=True)
@@ -88,20 +86,6 @@ def remote_override(config: RemoteConfig) -> Iterator[RemoteConfig]:
             _override = None
 
 
-def is_remote_server() -> bool:
-    """True when this process is the lab-host remote daemon."""
-    return _env_truthy(ENV_REMOTE_SERVER, "false")
-
-
-def event_origin() -> dict[str, str]:
-    """Extra field for log rows the lab-host daemon writes, so they can be told apart.
-
-    The daemon and agent hosts can have different system clocks.
-    See ``remote_clock_offset_sec``.
-    """
-    return {"origin": "remote"} if is_remote_server() else {}
-
-
 def is_remote_enabled() -> bool:
     """True when local workflows should forward lab ops to a remote daemon.
 
@@ -115,7 +99,7 @@ def is_remote_enabled() -> bool:
         from nika.run_config.loader import get_run_config
 
         remote = get_run_config().nika.remote
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back when no run config is loadable
         return False
     if not remote.enabled:
         return False
@@ -159,18 +143,26 @@ def daemon_token() -> str:
     if token:
         return token
     import secrets
+    from pathlib import Path
+    from tempfile import mkstemp
 
-    from nika.config import STATE_DIR
+    from nika.config import state_dir
+    from nika.utils.locks import host_file_lock
 
-    path = STATE_DIR / "remote_token"
-    try:
-        token = path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        token = ""
-    if not token:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        token = secrets.token_urlsafe(32)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(token + "\n")
-    return token
+    path = state_dir() / "remote_token"
+    with host_file_lock(path.with_suffix(".lock")):
+        try:
+            token = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            token = ""
+        if token:
+            return token
+        fd, name = mkstemp(dir=path.parent)
+        temp = Path(name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as staged:
+                staged.write(secrets.token_urlsafe(32) + "\n")
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+        return path.read_text(encoding="utf-8").strip()

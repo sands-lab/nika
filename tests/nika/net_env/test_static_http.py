@@ -12,15 +12,16 @@ from nika.net_env.utils.kathara.static_httpd import Handler
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture
-def http_request(tmp_path):
+@pytest.fixture(scope="module")
+def http_request(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("static_http")
     (tmp_path / "large.bin").write_bytes(bytes(range(256)) * 1024)
     (tmp_path / "archive").mkdir()
     (tmp_path / "archive" / "notes.txt").write_text("archive entry\n")
     server = ThreadingHTTPServer(
         ("127.0.0.1", 0), partial(Handler, directory=str(tmp_path))
     )
-    thread = Thread(target=server.serve_forever)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
     thread.start()
 
     def fetch(path, *, method="GET", headers=None):

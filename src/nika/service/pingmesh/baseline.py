@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import math
-import fcntl
 import json
+import math
 import time
 from itertools import permutations
 from pathlib import Path
 from statistics import median
 
 from nika.service.kathara.prometheus_api import prometheus_query_for
+from nika.utils.locks import host_file_lock
 from nika.utils.session_artifacts import write_json_atomic
 
 BASELINE_FILE = "pingmesh-latency-baseline.json"
@@ -52,13 +52,28 @@ def sustained_high_latency(samples: list, threshold: float) -> int:
     return high if high >= 2 and high > len(samples) / 2 else 0
 
 
-def initialize_latency_baseline(directory: str) -> None:
-    """Start a healthy sampling window without waiting for probe coverage."""
+def initialize_latency_baseline(
+    directory: str, *, started_at: float | None = None
+) -> None:
+    """Start a healthy sampling window without waiting for probe coverage.
+
+    ``started_at`` is the time telemetry became ready on the converged lab;
+    samples recorded before it are not healthy evidence.
+    """
+    stamp = time.time() if started_at is None else float(started_at)
     write_json_atomic(Path(directory) / BASELINE_FILE, [])
     write_json_atomic(
         Path(directory) / WINDOW_FILE,
-        {"started_at": time.time(), "frozen_at": None},
+        {"started_at": stamp, "frozen_at": None},
     )
+
+
+def latency_window_start(directory: str | Path | None) -> float | None:
+    """Return the time from which recorded PingMesh samples are healthy evidence."""
+    path = Path(directory) / WINDOW_FILE if directory else None
+    if path is None or not path.is_file():
+        return None
+    return float(json.loads(path.read_text())["started_at"])
 
 
 def capture_latency_baseline(
@@ -66,17 +81,14 @@ def capture_latency_baseline(
 ) -> dict[tuple[str, str], float | None]:
     """Read available healthy samples once, optionally freezing before injection."""
     window_path = Path(directory) / WINDOW_FILE
-    # Older snapshots carry a fixed baseline, with no learning window.
-    if not window_path.exists():
-        return read_latency_baseline(directory)
-    with (Path(directory) / "pingmesh-latency.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with host_file_lock(Path(directory) / "pingmesh-latency.lock"):
+        saved = read_latency_baseline(directory)
         window = json.loads(window_path.read_text())
         if window["frozen_at"] is not None:
-            return read_latency_baseline(directory)
+            return saved
         before = time.time()
         captured = _capture_available(
-            api, directory, intent, window["started_at"], before
+            api, directory, intent, saved, window["started_at"], before
         )
         if freeze:
             window["frozen_at"] = before
@@ -84,8 +96,7 @@ def capture_latency_baseline(
         return captured
 
 
-def _capture_available(api, directory: str, intent, after: float, before: float):
-    saved = read_latency_baseline(directory)
+def _capture_available(api, directory: str, intent, saved, after: float, before: float):
     supported = prometheus_query_for(
         api, query="pingmesh_endpoint_supported == 1", limit=None
     )

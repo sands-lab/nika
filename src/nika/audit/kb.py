@@ -15,12 +15,15 @@ confirms becomes a signature the next deterministic run checks for free.
 from __future__ import annotations
 
 import re
+from collections.abc import Set as AbstractSet
 from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from nika.audit.responses import sha256_json
 
 KB_DIR = Path(__file__).resolve().parent / "kb_data"
 
@@ -104,6 +107,11 @@ class Signature(BaseModel):
     source_glob: str | None = None
     source_fingerprints: list[dict[str, str]] = Field(default_factory=list)
 
+    @property
+    def provider_versions(self) -> tuple[tuple[tuple[str, str], ...], ...]:
+        """Immutable alternatives for the source verification cache."""
+        return tuple(tuple(sorted(v.items())) for v in self.source_fingerprints)
+
     @field_validator("source_glob")
     @classmethod
     def _relative_source_glob(cls, value: str | None) -> str | None:
@@ -155,15 +163,19 @@ class Signature(BaseModel):
             raise ValueError(f"{self.kind} needs a verified provider fingerprint")
         return self
 
-    @cached_property
+    @property
     def regex(self) -> re.Pattern[str] | None:
         return re.compile(self.pattern, re.IGNORECASE) if self.pattern else None
 
-    @cached_property
+    def matches_text(self, text: str) -> bool:
+        pattern = self.regex
+        return pattern is not None and pattern.search(text) is not None
+
+    @property
     def tool_regex(self) -> re.Pattern[str] | None:
         return re.compile(self.tool) if self.tool else None
 
-    @cached_property
+    @property
     def call_regex(self) -> re.Pattern[str] | None:
         return re.compile(self.call_pattern) if self.call_pattern else None
 
@@ -339,14 +351,13 @@ def load_kb(kb_dir: Path | None = None) -> KnowledgeBase:
     concrete issues that audits recorded.
     """
     root = Path(kb_dir) if kb_dir is not None else KB_DIR
-    files = [root / "taxonomy.yaml", root / "policy.yaml"]
-    files += sorted((root / "checks").glob("*.yaml"))
-    files += sorted((root / "issues").glob("*.yaml"))
     taxonomy = [IssueClass(**row) for row in _load_yaml(root / "taxonomy.yaml")]
     policy = Policy(**_load_yaml(root / "policy.yaml"))
     issues: list[Issue] = []
     errors: list[str] = []
-    for path in files[2:]:
+    for path in sorted((root / "checks").glob("*.yaml")) + sorted(
+        (root / "issues").glob("*.yaml")
+    ):
         try:
             issue = Issue(**_load_yaml(path))
         except (TypeError, ValueError) as exc:
@@ -368,3 +379,50 @@ def load_kb(kb_dir: Path | None = None) -> KnowledgeBase:
     if errors:
         raise KnowledgeBaseError("; ".join(errors))
     return KnowledgeBase(taxonomy=taxonomy, policy=policy, issues=issues)
+
+
+def hashed_issue_id(prefix: str, payload: Any, *, length: int = 12) -> str:
+    """Build a deterministic uppercase issue ID from *prefix* and JSON *payload*."""
+    return f"{prefix.rstrip('-')}-{sha256_json(payload)[:length].upper()}"
+
+
+def unique_issue_id(base: str, used: AbstractSet[str]) -> str:
+    """Return *base*, or ``{base}-2``, ``{base}-3``, ... until unused."""
+    issue_id, n = base, 2
+    while issue_id in used:
+        issue_id, n = f"{base}-{n}", n + 1
+    return issue_id
+
+
+def merge_fingerprint(
+    versions: list[dict[str, str]], fingerprint: dict[str, str]
+) -> bool:
+    """Append *fingerprint* to *versions* if absent; return True when added."""
+    if fingerprint in versions:
+        return False
+    versions.append(fingerprint)
+    return True
+
+
+def write_issue_yaml(
+    kb_dir: Path,
+    issue_id: str,
+    data: dict[str, Any] | Issue,
+    *,
+    exclude_defaults: bool = False,
+) -> Path:
+    """Validate and atomically write ``<kb_dir>/issues/<issue_id>.yaml`` in UTF-8."""
+    if isinstance(data, Issue):
+        payload = data.model_dump(by_alias=True, exclude_defaults=exclude_defaults)
+    else:
+        Issue(**data)
+        payload = data
+    path = kb_dir / "issues" / f"{issue_id}.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(
+        yaml.safe_dump(payload, sort_keys=False, allow_unicode=True, width=100),
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+    return path

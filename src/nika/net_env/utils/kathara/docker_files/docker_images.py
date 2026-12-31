@@ -7,14 +7,14 @@ import os
 import platform
 import re
 import subprocess
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Iterable, Set
 
-import docker
-from docker.errors import APIError, BuildError, ImageNotFound
+from nika.config import BENCHMARK_VERSION, cache_dir, owned_runtime_dir
+from nika.runtime.shared.containers import docker_client
+from nika.utils.locks import host_file_lock
 
-from nika.config import BENCHMARK_VERSION
-
+_IMAGE_LOCK_DIR = Path("/tmp") / f"nika-image-locks-{os.getuid()}"
 NIKA_IMAGE_PREFIX = "nika/"
 DOCKER_FILES_DIR = Path(__file__).resolve().parent
 
@@ -37,8 +37,8 @@ def nika_image(name: str) -> str:
     return f"{NIKA_IMAGE_PREFIX}{name}:{NIKA_IMAGE_TAG}"
 
 
-# Scenario-local images required at deploy time. Upstream Kathara images
-# (kathara/base, kathara/frr, …) are pulled, not listed here.
+# Core shared Dockerfiles under ``docker_files/``. Scenarios declare
+# scenario-local Dockerfiles on ``NetEnvSpec.image_dockerfiles``.
 NIKA_IMAGE_DOCKERFILES: dict[str, str] = {
     nika_image("frr"): "Dockerfile.frr",
     nika_image("base"): "Dockerfile.base",
@@ -49,14 +49,58 @@ NIKA_IMAGE_DOCKERFILES: dict[str, str] = {
     nika_image("skopeo"): "Dockerfile.skopeo",
     nika_image("k3s"): "Dockerfile.k3s",
     nika_image("p4"): "Dockerfile.p4",
-    nika_image("routinator"): "../isp/rpki/Dockerfile.routinator",
     nika_image("telemetry-collector"): "Dockerfile.telemetry-collector",
 }
+
+
+_EXTRA_DOCKERFILE_PROVIDERS: list[Callable[[], dict[str, Path]]] = []
+
+
+def register_image_dockerfile_provider(
+    provider: Callable[[], dict[str, Path]],
+) -> None:
+    """Register an extra provider of locally buildable image Dockerfiles."""
+    if provider not in _EXTRA_DOCKERFILE_PROVIDERS:
+        _EXTRA_DOCKERFILE_PROVIDERS.append(provider)
+
+
+def _discover_scenario_dockerfiles() -> dict[str, Path]:
+    """Fallback scan of scenario-local ``Dockerfile.<name>`` files before ``net_env_pool`` loads."""
+    net_env_root = DOCKER_FILES_DIR.parents[2]
+    discovered: dict[str, Path] = {}
+    if not net_env_root.is_dir():
+        return discovered
+    for scenario_dir in sorted(net_env_root.iterdir()):
+        if not scenario_dir.is_dir() or not (scenario_dir / "scenario.py").is_file():
+            continue
+        for dockerfile in sorted(scenario_dir.rglob("Dockerfile.*")):
+            if not dockerfile.is_file():
+                continue
+            suffix = dockerfile.name.removeprefix("Dockerfile.")
+            if suffix:
+                discovered[nika_image(suffix)] = dockerfile.resolve()
+    return discovered
+
+
+def all_image_dockerfiles() -> dict[str, Path]:
+    """Return every locally buildable ``nika/*`` image mapped to its Dockerfile."""
+    dockerfiles = {
+        image: (DOCKER_FILES_DIR / name).resolve()
+        for image, name in NIKA_IMAGE_DOCKERFILES.items()
+    }
+    if not _EXTRA_DOCKERFILE_PROVIDERS:
+        dockerfiles.update(_discover_scenario_dockerfiles())
+        return dockerfiles
+    for provider in _EXTRA_DOCKERFILE_PROVIDERS:
+        dockerfiles.update(
+            {image: path.resolve() for image, path in provider().items()}
+        )
+    return dockerfiles
+
 
 # Upstream images NIKA labs deploy directly, pinned to the last verified
 # multi-arch index digest. Dockerfile FROM lines pin build parents the same way.
 KATHARA_BASE_IMAGE = "kathara/base:latest@sha256:8a2e70ac8f51bb283b8549fd686f65f9a1ef4487fe2c81849cb74d301e61970b"
-KATHARA_FRR_IMAGE = "kathara/frr:latest@sha256:3b7a3f630d8ecd9efddd4586ba2f0a41e2c462f13bc81dee8e3c6ebac183f57c"
 KATHARA_P4_IMAGE = "kathara/p4:latest@sha256:62d4511908530028e275420b644d05e45ed9b4f5d786b56a63b5fb287dcce6ef"
 KATHARA_SDN_IMAGE = "kathara/sdn:latest@sha256:19cb5b383367e1d204e76f7e6e65753fbc947647747879f24883558a5c3fd8c5"
 
@@ -69,47 +113,36 @@ NIKA_IMAGE_PLATFORMS: dict[str, str] = {}
 # Dockerfiles that COPY --from a foreign-arch stage need BuildKit.
 NIKA_IMAGE_BUILDKIT: frozenset[str] = frozenset({nika_image("onos")})
 
-# Old tags from before the nika/* rename. Like other-version nika/* tags,
-# ensure retags these when they match the current build, else removes them.
-LEGACY_NIKA_IMAGE_NAMES: dict[str, tuple[str, ...]] = {
-    nika_image("base"): ("kathara/nika-base",),
-    nika_image("frr"): ("kathara/nika-frr",),
-    nika_image("nginx"): ("kathara/nika-nginx",),
-}
-
 _QEMU_X86_64_BINFMT = Path("/proc/sys/fs/binfmt_misc/qemu-x86_64")
 
-_client: docker.DockerClient | None = None
 
+def _local_image(image: str):
+    """Look up the image only when a lab or an installer needs Docker."""
+    from docker.errors import ImageNotFound
 
-def _get_client() -> docker.DockerClient:
-    global _client
-    if _client is None:
-        _client = docker.from_env()
-    return _client
+    try:
+        return docker_client().images.get(docker_image_ref(image))
+    except ImageNotFound:
+        return None
 
 
 def image_exists(image: str) -> bool:
-    try:
-        _get_client().images.get(_docker_image_ref(image))
-    except ImageNotFound:
-        return False
-    return True
+    return _local_image(image) is not None
 
 
 def _dockerfile_for_image(image: str) -> Path:
-    dockerfile_name = NIKA_IMAGE_DOCKERFILES.get(image)
-    if dockerfile_name is None:
+    known = all_image_dockerfiles()
+    dockerfile = known.get(image)
+    if dockerfile is None:
         suffix = image_repository(image).removeprefix(NIKA_IMAGE_PREFIX)
-        dockerfile_name = f"Dockerfile.{suffix}"
-    dockerfile = (DOCKER_FILES_DIR / dockerfile_name).resolve()
+        dockerfile = (DOCKER_FILES_DIR / f"Dockerfile.{suffix}").resolve()
     if not dockerfile.is_file():
         raise FileNotFoundError(f"No Dockerfile for image {image}: {dockerfile}")
     return dockerfile
 
 
 def _is_locally_buildable(image: str) -> bool:
-    if image in NIKA_IMAGE_DOCKERFILES:
+    if image in all_image_dockerfiles():
         return True
     if not image.startswith(NIKA_IMAGE_PREFIX):
         return False
@@ -128,7 +161,7 @@ def image_repository(ref: str) -> str:
     return name
 
 
-def _docker_image_ref(image: str) -> str:
+def docker_image_ref(image: str) -> str:
     """Use the repository and digest for pinned Docker API references."""
     if "@" not in image:
         return image
@@ -192,11 +225,8 @@ def _require_platform_support(image: str, docker_platform: str) -> None:
 
 def image_architecture(image: str) -> str | None:
     """Return the local image Architecture attribute, or None if missing."""
-    try:
-        img = _get_client().images.get(_docker_image_ref(image))
-    except ImageNotFound:
-        return None
-    return img.attrs.get("Architecture")
+    found = _local_image(image)
+    return found.attrs.get("Architecture") if found is not None else None
 
 
 def _assert_image_architecture(image: str, expected_arch: str) -> None:
@@ -209,58 +239,17 @@ def _assert_image_architecture(image: str, expected_arch: str) -> None:
         )
 
 
-def retag_image(source: str, target: str) -> None:
-    """Copy ``source`` to ``target`` and remove the ``source`` name (rename)."""
-    print(f"Renaming Docker image {source} -> {target}...")
-    client = _get_client()
-    try:
-        img = client.images.get(source)
-    except ImageNotFound as exc:
-        raise RuntimeError(f"Legacy Docker image not found: {source}") from exc
-
-    repo, tag = _split_image_tag(target)
-    if not img.tag(repo, tag=tag):
-        raise RuntimeError(f"Failed to tag Docker image {source} as {target}")
-
-    try:
-        client.images.remove(source)
-    except APIError as exc:
-        raise RuntimeError(f"Failed to remove legacy Docker image {source}") from exc
-
-
-def _previous_builds(image: str) -> list[str]:
-    """Local tags of ``image`` from other NIKA versions or pre-rename names."""
-    repo = image_repository(image)
-    tags = {
-        tag
-        for found in _get_client().images.list(name=repo)
-        for tag in found.tags
-        if tag != image and image_repository(tag) == repo
-    }
-    tags.update(
-        name for name in LEGACY_NIKA_IMAGE_NAMES.get(image, ()) if image_exists(name)
-    )
-    return sorted(tags)
-
-
-def _adopt_previous_build(image: str, current_hashes: set[str]) -> bool:
-    """Retag a previous build identical to the current one, else remove them all.
-
-    Returns True when ``image`` was recovered from a previous tag.
-    """
-    previous = _previous_builds(image)
-    if not previous:
-        return False
-    for old in previous:
-        if _image_build_hash(old) in current_hashes:
-            retag_image(old, image)
-            return True
-    for old in previous:
-        print(f"Removing outdated Docker image {old}...")
-        try:
-            _get_client().images.remove(old)
-        except APIError as exc:
-            print(f"Keeping {old}: {exc.explanation or exc}")
+def _reuse_build(image: str, expected: str) -> bool:
+    """Add a tag to an identical local build without changing other references."""
+    repo, tag = _split_image_tag(image)
+    for candidate in docker_client().images.list(name=repo):
+        if (candidate.labels or {}).get(BUILD_HASH_LABEL) != expected:
+            continue
+        if not any(image_repository(ref) == repo for ref in candidate.tags):
+            continue
+        if not candidate.tag(repo, tag=tag):
+            raise RuntimeError(f"Failed to tag Docker image {candidate.id} as {image}")
+        return True
     return False
 
 
@@ -331,77 +320,44 @@ def _copy_sources(dockerfile: Path) -> list[Path]:
 
 
 def _local_image_id(image: str) -> str | None:
-    try:
-        return _get_client().images.get(_docker_image_ref(image)).id
-    except ImageNotFound:
-        return None
+    found = _local_image(image)
+    return found.id if found is not None else None
 
 
-def _image_build_hash(image: str) -> str | None:
+def image_build_hash(image: str) -> str | None:
     """Return the build-hash label of a local image, or None if absent."""
-    try:
-        labels = _get_client().images.get(_docker_image_ref(image)).labels or {}
-    except ImageNotFound:
+    found = _local_image(image)
+    if found is None:
         return None
-    return labels.get(BUILD_HASH_LABEL)
+    return (found.labels or {}).get(BUILD_HASH_LABEL)
 
 
-def _hash_build(
-    version: str, image: str, text: str, parents: list[tuple[str, str]]
-) -> str:
-    """Hash a build from its Dockerfile text, COPY sources, and parents.
-
-    ``parents`` pairs the name hashed for each parent with the local
-    reference whose image ID is hashed (skipped for digest-pinned parents).
-    """
+def build_hash(image: str) -> str:
+    """Hash the Dockerfile, COPY sources and parent images by content."""
     dockerfile = _dockerfile_for_image(image)
     digest = hashlib.sha256()
-    digest.update(f"{version}\0{_platform_for_image(image) or ''}\0".encode())
-    digest.update(text.encode())
+    digest.update(
+        f"{_BUILD_HASH_VERSION}\0{_platform_for_image(image) or ''}\0".encode()
+    )
+    digest.update(dockerfile.read_bytes())
     for path in _copy_sources(dockerfile):
         digest.update(f"\0{path.relative_to(dockerfile.parent)}\0".encode())
         digest.update(path.read_bytes())
-    for name, local_ref in parents:
+    for local_ref in dockerfile_parents(image):
+        name = (
+            image_repository(local_ref)
+            if _is_locally_buildable(local_ref)
+            else local_ref
+        )
         digest.update(f"\0{name}\0".encode())
         if "@sha256:" not in name:
             digest.update((_local_image_id(local_ref) or "missing").encode())
     return digest.hexdigest()
 
 
-def build_hash(image: str) -> str:
-    """Hash of everything that determines a local nika/* build.
-
-    Local nika/* parents are hashed by repository and image ID, not tag, so
-    an unchanged build keeps its hash across benchmark versions.
-    """
-    text = _dockerfile_for_image(image).read_text(encoding="utf-8")
-    parents = [
-        (image_repository(parent) if _is_locally_buildable(parent) else parent, parent)
-        for parent in dockerfile_parents(image)
-    ]
-    return _hash_build(_BUILD_HASH_VERSION, image, text, parents)
-
-
-def _unversioned_build_hash(image: str) -> str:
-    """Hash the pre-versioning NIKA release gave the ``:latest`` build of ``image``.
-
-    Those Dockerfiles named parents without digests (``kathara/base:latest``)
-    and without the nika tag (``nika/base``). Undoing both edits and hashing
-    the current parents' image IDs matches the old label only when the old
-    build used the same Dockerfile, sources, and parent content.
-    """
-    text = _dockerfile_for_image(image).read_text(encoding="utf-8")
-    text = text.replace(f"ARG {NIKA_IMAGE_TAG_ARG}\n", "")
-    text = text.replace(f":${{{NIKA_IMAGE_TAG_ARG}}}", "")
-    text = re.sub(r"^(FROM\s.*?)@sha256:[0-9a-f]{64}", r"\1", text, flags=re.M)
-    old_parents = _from_parents(text, {})
-    current = dockerfile_parents(image)
-    if len(old_parents) != len(current):
-        return ""
-    return _hash_build("1", image, text, list(zip(old_parents, current)))
-
-
 def build_nika_image(image: str, *, expected_hash: str | None = None) -> None:
+    from docker.errors import BuildError
+
     dockerfile = _dockerfile_for_image(image)
     docker_platform = _platform_for_image(image)
     labels = {
@@ -456,7 +412,7 @@ def build_nika_image(image: str, *, expected_hash: str | None = None) -> None:
             build_kwargs["platform"] = docker_platform
 
         try:
-            _, build_log = _get_client().images.build(**build_kwargs)
+            _, build_log = docker_client().images.build(**build_kwargs)
             for chunk in build_log:
                 if "stream" in chunk:
                     print(chunk["stream"], end="")
@@ -470,6 +426,8 @@ def build_nika_image(image: str, *, expected_hash: str | None = None) -> None:
 
 
 def pull_image(image: str, *, platform: str | None = None) -> None:
+    from docker.errors import APIError
+
     docker_platform = platform if platform is not None else _platform_for_image(image)
     if docker_platform:
         _require_platform_support(image, docker_platform)
@@ -478,11 +436,11 @@ def pull_image(image: str, *, platform: str | None = None) -> None:
         print(f"Pulling Docker image {image}...")
     try:
         if docker_platform:
-            _get_client().images.pull(
-                _docker_image_ref(image), platform=docker_platform
+            docker_client().images.pull(
+                docker_image_ref(image), platform=docker_platform
             )
         else:
-            _get_client().images.pull(_docker_image_ref(image))
+            docker_client().images.pull(docker_image_ref(image))
     except APIError as exc:
         raise RuntimeError(f"Failed to pull Docker image {image}") from exc
 
@@ -504,7 +462,7 @@ def _tag_pinned_image(image: str) -> None:
         return
     repo, tag = _split_image_tag(name)
     print(f"Tagging Docker image {image} as {name}...")
-    if not _get_client().images.get(_docker_image_ref(image)).tag(repo, tag=tag):
+    if not docker_client().images.get(docker_image_ref(image)).tag(repo, tag=tag):
         raise RuntimeError(f"Failed to tag Docker image {image} as {name}")
 
 
@@ -518,21 +476,35 @@ def _ensure_built(image: str, *, force_rebuild: bool, ensured: set[str]) -> None
         elif "@sha256:" not in parent and not image_exists(parent):
             pull_image(parent)
 
-    expected = build_hash(image)
-    # A build retagged from before versioning keeps its old-format label.
-    current_hashes = {expected, _unversioned_build_hash(image)}
-    if not force_rebuild and not image_exists(image):
-        _adopt_previous_build(image, current_hashes)
-    if force_rebuild:
-        reason = "force rebuild"
-    elif not image_exists(image):
-        reason = "missing"
-    elif _image_build_hash(image) not in current_hashes:
-        reason = "outdated"
-    else:
+    if not force_rebuild and image_build_hash(image) == build_hash(image):
         return
-    print(f"Docker image {image}: {reason}")
-    build_nika_image(image, expected_hash=expected)
+
+    # Cold starts can overlap. The preceding worker may have built the tag
+    # while we waited. Hold just one image lock at a time.
+    repo, tag = _split_image_tag(image)
+    filename = f"{repo.replace('/', '_')}:{tag or 'latest'}.lock"
+    # Separate checkouts can share Docker. Engine containers can share state
+    # while having private /tmp directories. Always acquire in this order.
+    host = owned_runtime_dir(_IMAGE_LOCK_DIR, create=True)
+    if host is None:
+        raise RuntimeError("Docker image lock directory disappeared")
+    with (
+        host_file_lock(host / filename),
+        host_file_lock(cache_dir() / "image-locks" / filename),
+    ):
+        expected = build_hash(image)
+        if force_rebuild:
+            reason = "force rebuild"
+        elif not image_exists(image):
+            if _reuse_build(image, expected):
+                return
+            reason = "missing"
+        elif image_build_hash(image) != expected:
+            reason = "outdated"
+        else:
+            return
+        print(f"Docker image {image}: {reason}")
+        build_nika_image(image, expected_hash=expected)
 
 
 def ensure_nika_docker_images(
@@ -543,9 +515,7 @@ def ensure_nika_docker_images(
     Locally buildable ``nika/*`` images are built when missing or when their
     build-hash label does not match the current Dockerfile, sources, and
     parent images. A missing image is first recovered by retagging an
-    identical build from another NIKA version (e.g. ``nika/base:latest``) or
-    a legacy ``kathara/nika-*`` name; non-matching old tags are removed before
-    the rebuild. Parent images are ensured before their children.
+    identical build from another tag in the same repository. Parent images are ensured before their children.
     Other images (e.g. upstream ``kathara/p4``) are pulled when missing. With
     ``force_rebuild=True``, every buildable image is rebuilt.
 
@@ -570,7 +540,7 @@ def ensure_nika_docker_images(
         for image in sorted(to_pull):
             pull_image(image)
 
-    still_missing: Set[str] = {img for img in required if not image_exists(img)}
+    still_missing = {img for img in required if not image_exists(img)}
     if still_missing:
         raise RuntimeError(
             "Failed to ensure required Docker images: "
@@ -598,7 +568,7 @@ def main() -> None:
         help="Images to build (default: all known nika/* images).",
     )
     args = parser.parse_args()
-    required = args.images or list(NIKA_IMAGE_DOCKERFILES.keys())
+    required = args.images or list(all_image_dockerfiles().keys())
     ensure_nika_docker_images(required, force_rebuild=args.force_rebuild)
 
 

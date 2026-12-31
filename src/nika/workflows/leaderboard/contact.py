@@ -11,12 +11,9 @@ import base64
 import hashlib
 from pathlib import Path
 
-import pyrage
+from pyrage.pyrage import encrypt, ssh
 
 CONTACT_FILENAME = "contact.age"
-# Packages created before this date (``identity.created_at``) predate the
-# encrypted contact and are validated without it.
-CONTACT_REQUIRED_SINCE = "2026-12-11"
 
 # Maintainer SSH public key. Decrypt with: age -d -i <private key> contact.age
 CONTACT_RECIPIENT = (
@@ -36,8 +33,8 @@ _ARMOR_END = "-----END AGE ENCRYPTED FILE-----"
 
 def encrypt_contact(email: str) -> str:
     """Return ``email`` as an armored age file for the maintainer key."""
-    recipient = pyrage.ssh.Recipient.from_str(CONTACT_RECIPIENT)
-    return pyrage.encrypt(email.encode(), [recipient], armored=True).decode()
+    recipient = ssh.Recipient.from_str(CONTACT_RECIPIENT)
+    return encrypt(email.encode(), [recipient], armored=True).decode()
 
 
 def _recipient_stanza() -> bytes:
@@ -47,7 +44,7 @@ def _recipient_stanza() -> bytes:
     return b"-> ssh-rsa " + tag + b"\n"
 
 
-def contact_problem(package_dir: Path) -> str | None:
+def contact_error(package_dir: Path) -> str | None:
     """Describe what is wrong with the package's ``contact.age``, if anything."""
     path = package_dir / CONTACT_FILENAME
     if not path.is_file():

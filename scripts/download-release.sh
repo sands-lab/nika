@@ -11,14 +11,18 @@ base="https://github.com/${repo}/releases/download/${tag}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# Plain --retry gives up on a reset connection, so retry every error.
+fetch() {
+  curl -fsSL --connect-timeout 20 --retry 4 --retry-all-errors --retry-max-time 120 "$@"
+}
+
 for asset in "$archive" checksums.txt; do
-  if curl -fsSL --retry 4 --retry-max-time 120 "${base}/${asset}" -o "${tmp}/${asset}"; then
+  if fetch "${base}/${asset}" -o "${tmp}/${asset}"; then
     continue
   fi
   # The release download edge can fail while the official assets API works.
   if [[ ! -f "${tmp}/release.json" ]]; then
-    curl -fsSL --retry 4 --retry-max-time 120 \
-      "https://api.github.com/repos/${repo}/releases/tags/${tag}" -o "${tmp}/release.json"
+    fetch "https://api.github.com/repos/${repo}/releases/tags/${tag}" -o "${tmp}/release.json"
   fi
   asset_url="$(python3 - "${tmp}/release.json" "$asset" <<'PY'
 import json
@@ -29,8 +33,7 @@ with open(sys.argv[1]) as handle:
 print(next(asset["url"] for asset in assets if asset["name"] == sys.argv[2]))
 PY
 )"
-  curl -fsSL --retry 4 --retry-max-time 120 -H 'Accept: application/octet-stream' \
-    "$asset_url" -o "${tmp}/${asset}"
+  fetch -H 'Accept: application/octet-stream' "$asset_url" -o "${tmp}/${asset}"
 done
 (cd "$tmp" && awk -v file="$archive" '$2 == file' checksums.txt | sha256sum -c --quiet -)
 mv "${tmp}/${archive}" "$output"

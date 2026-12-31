@@ -15,9 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from ipaddress import IPv4Interface
 
-from nika.net_env.native_routers import NativeConversion
+from nika.net_env.native_types import NativeConversion
 from nika.net_env.utils.frr_sketch import parse_frr, parse_startup
-from nika.net_env.utils.routeros.common import bridged_interface
 from nika.net_env.utils.routeros.render import (
     render_base,
     render_bridge,
@@ -26,6 +25,7 @@ from nika.net_env.utils.routeros.render import (
     render_ospf,
     render_script,
 )
+from nika.platforms.routeros.common import bridged_interface
 
 
 @dataclass(frozen=True)
@@ -141,7 +141,6 @@ def convert_frr_routers(env, names) -> NativeConversion:
     translated.
     """
     from nika.net_env.utils.routeros.common import configure_routeros_router
-    from nika.runtime.spec import MachineInventory
 
     configs = {}
     custom = getattr(env, "native_router_config", None)
@@ -167,8 +166,5 @@ def convert_frr_routers(env, names) -> NativeConversion:
             identity, capabilities=tuple(sorted(capabilities))
         )
         configs[name] = router.config
-    env.metadata["machine_identities"] = MachineInventory(
-        env.machine_identities
-    ).to_dict()
     env.load_machines()
     return NativeConversion(configs, {})

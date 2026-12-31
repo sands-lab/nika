@@ -13,16 +13,24 @@ Ambiguous post-inject failures default to ``no_submission``.
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Any
 
-ScoreStatus = Literal["scored", "no_submission", "infra_error", "grading_error"]
+from nika.engine_protocol import SCORE_STATUSES, ScoreStatus
 
-SCORE_STATUSES: tuple[ScoreStatus, ...] = (
-    "scored",
-    "no_submission",
-    "infra_error",
-    "grading_error",
-)
+__all__ = [
+    "PRIMARY_METRIC",
+    "SCORE_KEYS",
+    "SCORE_STATUSES",
+    "ScoreStatus",
+    "infer_score_status_from_artifacts",
+    "is_infra_error_evidence",
+    "null_scores",
+    "resolve_score_status",
+    "scores_for_status",
+    "zero_scores",
+]
+
+PRIMARY_METRIC = "rca_f1"
 
 SCORE_KEYS = (
     "detection_score",

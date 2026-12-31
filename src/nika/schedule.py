@@ -9,6 +9,18 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+__all__ = [
+    "Burst",
+    "Repeat",
+    "Schedule",
+    "ScheduledAction",
+    "ScheduledEvent",
+    "Seconds",
+    "normalize_schedule",
+    "schedule_for_task",
+    "seconds",
+]
+
 _TIME = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h)")
 
 
@@ -60,7 +72,9 @@ class ScheduledEvent(BaseModel):
     at: Seconds = 0
     duration: Seconds | None = Field(default=None, gt=0)
     repeat: Repeat | None = None
-    problem: str | None = Field(default=None, min_length=1)
+    failure: str | None = Field(
+        default=None, min_length=1, serialization_alias="problem"
+    )
     inject: dict[str, Any] = Field(default_factory=dict)
     traffic: Literal["background", "business"] | Burst | None = None
     root_causes: list[dict[str, Any]] | None = None
@@ -69,17 +83,17 @@ class ScheduledEvent(BaseModel):
     def summary(self) -> str:
         from nika.utils.session_log_summaries import summarize_injection
 
-        if self.problem:
-            return summarize_injection(self.problem, resolved_params=self.inject)
+        if self.failure:
+            return summarize_injection(self.failure, resolved_params=self.inject)
         if isinstance(self.traffic, Burst):
             return f"{self.traffic.protocol} burst: {', '.join(self.traffic.sources)} → {self.traffic.destination}"
         return f"{self.traffic} traffic"
 
     @model_validator(mode="after")
     def validate_payload(self) -> ScheduledEvent:
-        if bool(self.problem) == (self.traffic is not None):
+        if bool(self.failure) == (self.traffic is not None):
             raise ValueError(
-                "Each event requires exactly one problem or traffic payload"
+                "Each event requires exactly one failure or traffic payload"
             )
         if self.traffic is not None and (self.inject or self.root_causes):
             raise ValueError("Traffic events cannot declare inject or root_causes")
@@ -90,9 +104,9 @@ class ScheduledEvent(BaseModel):
         if isinstance(self.traffic, Burst) and self.duration is None:
             raise ValueError("Burst events require duration")
         if isinstance(self.traffic, Burst):
-            from nika.traffic.burst import _rate_bps
+            from nika.traffic.burst import rate_bps
 
-            if _rate_bps(self.traffic.rate) <= 0:
+            if rate_bps(self.traffic.rate) <= 0:
                 raise ValueError("Burst rate must be positive")
         if self.repeat and (self.duration is None or self.duration > self.repeat.every):
             raise ValueError("Repeated events require duration <= repeat.every")
@@ -119,7 +133,7 @@ class Schedule(BaseModel):
     @property
     def static(self) -> bool:
         return self.agent_start is None and all(
-            e.problem and e.at == 0 and e.duration is None and e.repeat is None
+            e.failure and e.at == 0 and e.duration is None and e.repeat is None
             for e in self.events
         )
 
@@ -127,7 +141,7 @@ class Schedule(BaseModel):
     def validate_workloads(self) -> Schedule:
         agent_start = self.agent_start or 0
         for event in self.events:
-            if event.problem and event.duration is not None:
+            if event.failure and event.duration is not None:
                 last_start = event.at + (
                     event.repeat.every * (event.repeat.count - 1) if event.repeat else 0
                 )
@@ -154,55 +168,49 @@ class Schedule(BaseModel):
                     )
         return sorted(actions)
 
-    def case_value(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+    def case_value(self, *, by_alias: bool = False) -> dict[str, Any]:
+        return self.model_dump(
+            mode="json", by_alias=by_alias, exclude_none=True, exclude_defaults=True
+        )
 
     def activates(self, workload: str) -> bool:
         return any(event.traffic == workload for event in self.events)
 
 
-def normalize_schedule(
-    value: Any, scenario: str, release: str | None = None
-) -> Schedule:
-    from nika.problems.base import ProblemBase
-    from nika.problems.registry import get_problem_class, resolve_problem_name
+def normalize_schedule(value: Any) -> Schedule:
+    from nika.failures.registry import get_failure_class
 
-    plan = Schedule.model_validate(value)
-    events = []
+    plan = value if isinstance(value, Schedule) else Schedule.model_validate(value)
     for event in plan.events:
-        if event.problem:
-            problem = resolve_problem_name(event.problem, scenario, release)
-            cls = get_problem_class(problem, scenario, release)
-            if cls is None:
-                raise ValueError(f"Unknown scheduled failure {event.problem!r}")
-            if cls.Params is not None:
-                cls.Params.model_validate(event.inject)
-            elif event.inject:
-                raise ValueError(f"Failure {problem!r} accepts no inject parameters")
-            recover = getattr(cls, "recover_fault", None)
-            if event.duration is not None and (
-                not callable(recover) or recover is ProblemBase.recover_fault
-            ):
-                raise ValueError(
-                    f"Failure {problem!r} does not support scheduled recovery"
-                )
-            event = event.model_copy(update={"problem": problem})
-        events.append(event)
-    return plan.model_copy(update={"events": events})
+        if not event.failure:
+            continue
+        cls = get_failure_class(event.failure)
+        if cls is None:
+            raise ValueError(f"Unknown scheduled failure {event.failure!r}")
+        if cls.Params is not None:
+            cls.Params.model_validate(event.inject)
+        elif event.inject:
+            raise ValueError(f"Failure {event.failure!r} accepts no inject parameters")
+        if event.duration is not None and not callable(
+            getattr(cls, "recover_fault", None)
+        ):
+            raise ValueError(
+                f"Failure {event.failure!r} does not support scheduled recovery"
+            )
+    return plan
 
 
-def schedule_for_task(row: dict[str, Any], release: str | None = None) -> Schedule:
+def schedule_for_task(row: dict[str, Any]) -> Schedule:
     """Supply execution defaults without changing the authored task or its identity."""
-    from nika.workflows.benchmark.healthy import is_healthy_case
-    from nika.workflows.benchmark.multi_fault import nested_inject_map
+    from nika.incident import is_healthy_case, nested_inject_map
 
     value = row.get("schedule")
     if value is None:
         value = {
             "events": [
-                {"problem": name, "inject": params, "at": 0}
+                {"failure": name, "inject": params, "at": 0}
                 for name, params in nested_inject_map(row).items()
                 if not is_healthy_case(name)
             ]
         }
-    return normalize_schedule(value, row["scenario"], release)
+    return normalize_schedule(value)

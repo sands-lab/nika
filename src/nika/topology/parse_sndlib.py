@@ -18,11 +18,11 @@ from nika.topology.models import (
     TopoLink,
     TopoNode,
 )
-from nika.topology.normalize import normalize_topology
+from nika.topology.normalize import normalize_topology, parse_number
 from nika.topology.validate import validate_topology
 
 SNDLIB_NS = "http://sndlib.zib.de/network"
-_NS = {"snd": SNDLIB_NS}
+_NS = f"{{{SNDLIB_NS}}}"
 
 
 def _local_name(tag: str) -> str:
@@ -32,11 +32,11 @@ def _local_name(tag: str) -> str:
 
 
 def _child(parent: ET.Element, name: str) -> ET.Element | None:
-    return parent.find(f"snd:{name}", _NS)
+    return parent.find(_NS + name)
 
 
 def _children(parent: ET.Element, name: str) -> list[ET.Element]:
-    return list(parent.findall(f"snd:{name}", _NS))
+    return parent.findall(_NS + name)
 
 
 def _require_child(
@@ -72,20 +72,11 @@ def _parse_float(
     parent: ET.Element, name: str, *, topology: str | None, required: bool = False
 ) -> float | None:
     raw = _text(_child(parent, name))
-    if raw is None:
-        if required:
-            raise SndlibValidationError(
-                f"missing required numeric element {name!r}",
-                topology=topology,
-            )
-        return None
-    try:
-        return float(raw)
-    except ValueError as exc:
-        raise SndlibParseError(
-            f"invalid float for {name!r}: {raw!r}",
-            topology=topology,
-        ) from exc
+    if raw is None and required:
+        raise SndlibValidationError(
+            f"missing required numeric element {name!r}", topology=topology
+        )
+    return parse_number(raw, field=name, topology=topology)
 
 
 def _parse_int(parent: ET.Element, name: str, *, topology: str | None) -> int | None:
@@ -217,8 +208,7 @@ def _parse_demand(element: ET.Element, *, topology: str | None) -> TopoDemand:
 
 
 def _reject_native_ascii(raw: str, *, topology: str | None) -> None:
-    first = next((line.strip() for line in raw.splitlines() if line.strip()), "")
-    if first.startswith("?SNDlib native format"):
+    if raw.lstrip().startswith("?SNDlib native format"):
         raise SndlibUnsupportedError(
             "native ASCII SNDlib format is not supported; provide XML network files",
             topology=topology,
@@ -236,27 +226,32 @@ def _read_xml_text(path: Path, *, topology: str | None) -> str:
         ) from exc
 
 
+def sndlib_router_count(path: Path) -> int:
+    """Read only the node section of a packaged network for capacity planning."""
+    with path.open("rb") as stream:
+        for _, element in ET.iterparse(stream):
+            if element.tag == _NS + "nodes":
+                return len(_children(element, "node"))
+    raise SndlibValidationError("network has no nodes", topology=path.stem)
+
+
 def parse_sndlib_xml(
     source: str | Path,
     *,
     name: str | None = None,
 ) -> NetworkTopology:
     """Parse a SNDlib network XML file or XML string into NetworkTopology."""
-    if isinstance(source, Path):
-        topology_name = name or (
-            source.parent.name if source.name == "network.xml" else source.stem
-        )
-        raw = _read_xml_text(source, topology=topology_name)
+    if isinstance(source, str) and (
+        source.lstrip().startswith("<") or "\n" in source or not Path(source).is_file()
+    ):
+        topology_name = name or "inline"
+        raw = source
     else:
         path = Path(source)
-        if "\n" not in source and path.is_file():
-            topology_name = name or (
-                path.parent.name if path.name == "network.xml" else path.stem
-            )
-            raw = _read_xml_text(path, topology=topology_name)
-        else:
-            topology_name = name or "inline"
-            raw = source
+        topology_name = name or (
+            path.parent.name if path.name == "network.xml" else path.stem
+        )
+        raw = _read_xml_text(path, topology=topology_name)
 
     _reject_native_ascii(raw, topology=topology_name)
 
@@ -295,10 +290,10 @@ def parse_sndlib_xml(
     ]
     demands: list[TopoDemand] = []
     if demands_el is not None:
-        demands = [
-            _parse_demand(el, topology=topology_name)
-            for el in _children(demands_el, "demand")
-        ]
+        for element in _children(demands_el, "demand"):
+            demands.append(_parse_demand(element, topology=topology_name))
+            # Release large admissible path trees as each demand is converted.
+            element.clear()
 
     topology = normalize_topology(
         name=topology_name,

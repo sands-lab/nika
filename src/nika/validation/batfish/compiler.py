@@ -6,6 +6,14 @@ from ipaddress import IPv4Network
 from typing import Any, Literal
 
 from nika.net_env.contract import NetworkEntity, ValidationIntent
+from nika.utils.errors import NikaValidationError
+
+_AdjacencyKind = Literal["bgp_adjacency", "ospf_adjacency", "isis_adjacency"]
+_ADJACENCY_KINDS: dict[str, _AdjacencyKind] = {
+    "bgp": "bgp_adjacency",
+    "ospf": "ospf_adjacency",
+    "isis": "isis_adjacency",
+}
 
 
 @dataclass(frozen=True)
@@ -13,9 +21,7 @@ class BatfishQuestion:
     kind: Literal[
         "reachability",
         "bidirectional_reachability",
-        "bgp_adjacency",
-        "ospf_adjacency",
-        "isis_adjacency",
+        _AdjacencyKind,
         "bgp_route",
         "route_policy",
         "route_next_hops",
@@ -24,12 +30,12 @@ class BatfishQuestion:
     purpose: str
 
 
-class UnsupportedIntentError(ValueError):
+class UnsupportedIntentError(NikaValidationError, ValueError):
     pass
 
 
 def compile_intent(intent: ValidationIntent) -> tuple[BatfishQuestion, ...]:
-    if intent.property in {"bgp_route", "route_policy", "route_next_hops"}:
+    if intent.property in ("bgp_route", "route_policy", "route_next_hops"):
         expectation = getattr(intent, intent.property)
         return (
             BatfishQuestion(
@@ -42,14 +48,9 @@ def compile_intent(intent: ValidationIntent) -> tuple[BatfishQuestion, ...]:
         )
     if intent.property == "adjacency":
         assert intent.adjacency is not None
-        kind = {
-            "bgp": "bgp_adjacency",
-            "ospf": "ospf_adjacency",
-            "isis": "isis_adjacency",
-        }[intent.adjacency.protocol]
         return (
             BatfishQuestion(
-                kind=kind,
+                kind=_ADJACENCY_KINDS[intent.adjacency.protocol],
                 parameters=intent.adjacency.model_dump(mode="json"),
                 purpose="find the expected modeled routing session",
             ),

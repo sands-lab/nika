@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from nika.problems.rca import canonical_root_causes
+from nika.failures.rca import canonical_root_causes
 
 
 def assert_schedule_timing(directory, *, agent=False):

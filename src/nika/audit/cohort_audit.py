@@ -13,34 +13,45 @@ to the row's fault type, environment, or tool (``nika.audit.cohort`` metrics).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-import threading
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import httpx
-import yaml
 
+from nika.audit.adjudicate import parse_judgment
 from nika.audit.cohort import TrialRecord, run_metrics
 from nika.audit.curate import PREFIX
-from nika.audit.kb import Issue, KnowledgeBase, Scope, Signature
+from nika.audit.kb import (
+    Issue,
+    KnowledgeBase,
+    Scope,
+    Signature,
+    unique_issue_id,
+    write_issue_yaml,
+)
+from nika.audit.responses import ResponseCache, sha256_json
 from nika.audit.runner import (
     _DIGITS,
-    _prompt_lines,
     _prompt_min_support,
-    prompt_contrast,
-    prompt_profiles,
+    contrast_profiles,
 )
-from nika.audit.scan import FINDINGS_FORMAT, ScanConfig, _NO_STRUCTURED, chat
+from nika.audit.scan import (
+    FINDINGS_FORMAT,
+    ScanConfig,
+    chat,
+    complete_response,
+    packet_findings,
+    scan_packet,
+)
 from nika.audit.trace import Trial
 
-_JSON = re.compile(r"\{.*\}", re.S)
 FAULT_ABSENT_CHECK = "VALIDITY-FAULT-ABSENT-AT-CLEANUP"
 
 
@@ -60,40 +71,21 @@ def _top(counter: Counter, n: int = 4) -> str:
 def prompt_rows(trials: list[Trial]) -> list[Row]:
     """Expose sentence-level evidence for deployment-matched prompt contrasts."""
     rows = []
-    for group in prompt_profiles(trials):
-        found, _ = prompt_contrast(group)
-        prompts = [
-            (t, next(s for s in t.steps if s.kind == "prompt"))
-            for t in group
-            if _prompt_lines(t)
-        ]
-        faults = [(t, s) for t, s in prompts if not t.is_healthy_case]
-        healthy = [(t, s) for t, s in prompts if t.is_healthy_case]
-        if not faults or not healthy:
-            continue
-        for line in found.get(group[0].scenario, []):
-            t, source = next(
-                (t, s)
-                for t, s in faults
-                if line
-                in {_DIGITS.sub("<n>", raw.strip()) for raw in s.text.splitlines()}
-            )
-            raw = next(
-                raw.strip()
-                for raw in source.text.splitlines()
-                if _DIGITS.sub("<n>", raw.strip()) == line
-            )
-            h, peer = healthy[0]
-            for fragment in re.split(r"(?<=[.!?])\s+", raw):
-                n_fault = sum(fragment in s.text for _, s in faults)
-                n_healthy = sum(fragment in s.text for _, s in healthy)
-                normalized = _DIGITS.sub("<n>", fragment)
-                if (
-                    len(fragment) < 8
-                    or n_fault < _prompt_min_support(len(faults))
-                    or any(normalized in _DIGITS.sub("<n>", s.text) for _, s in healthy)
-                ):
+    for cues, faults, healthy in contrast_profiles(trials):
+        h, peer = healthy[0].trial, healthy[0].step
+        controls = [_DIGITS.sub("<n>", p.step.text) for p in healthy]
+        threshold = _prompt_min_support(len(faults))
+        for line in sorted(cues):
+            first = next(p for p in faults if line in p.lines)
+            t, source = first.trial, first.step
+            for fragment in re.split(r"(?<=[.!?])\s+", first.lines[line]):
+                if len(fragment) < 8:
                     continue
+                n_fault = sum(fragment in p.step.text for p in faults)
+                normalized = _DIGITS.sub("<n>", fragment)
+                if n_fault < threshold or any(normalized in text for text in controls):
+                    continue
+                n_healthy = sum(fragment in p.step.text for p in healthy)
                 evidence = {
                     "environment": t.scenario,
                     "fault_trials": len(faults),
@@ -110,42 +102,27 @@ def prompt_rows(trials: list[Trial]) -> list[Row]:
                     "matched_deployment_and_commit": True,
                     "commit": t.run.get("nika_git_commit"),
                 }
-                key = json.dumps(
-                    [evidence["fault_source"], evidence["healthy_source"], fragment]
-                )
-                row_id = "prompt:" + hashlib.sha256(key.encode()).hexdigest()[:16]
+                refs = [evidence["fault_source"], evidence["healthy_source"]]
+                row_id = "prompt:" + sha256_json([*refs, fragment])[:16]
                 text = (
                     f"[{row_id}] Prompt fragment: {fragment}\n"
                     f"Fault tasks: {n_fault}/{len(faults)} contain this exact fragment. "
                     f"Healthy tasks: {n_healthy}/{len(healthy)} contain this exact fragment.\n"
                     + json.dumps(evidence)
                 )
-                rows.append(
-                    Row(
-                        row_id,
-                        "prompt",
-                        t.scenario,
-                        text,
-                        {
-                            "pattern": re.escape(line),
-                            "scenario": t.scenario,
-                            "refs": [
-                                evidence["fault_source"],
-                                evidence["healthy_source"],
-                            ],
-                            "prompt_observation": {
-                                k: evidence[k]
-                                for k in (
-                                    "fragment",
-                                    "fault_occurrences",
-                                    "fault_trials",
-                                    "healthy_occurrences",
-                                    "healthy_trials",
-                                )
-                            },
-                        },
-                    )
-                )
+                meta = {
+                    "pattern": re.escape(line),
+                    "scenario": t.scenario,
+                    "refs": refs,
+                    "prompt_observation": {
+                        "fragment": fragment,
+                        "fault_occurrences": n_fault,
+                        "fault_trials": len(faults),
+                        "healthy_occurrences": n_healthy,
+                        "healthy_trials": len(healthy),
+                    },
+                }
+                rows.append(Row(row_id, "prompt", t.scenario, text, meta))
     return rows
 
 
@@ -155,24 +132,32 @@ def build_rows(
     report: dict[str, Any],
 ) -> list[Row]:
     """Table rows for one submission; pooled counts include *history*."""
-    absent = Counter()
-    for tid, hits in (report.get("trials") or {}).items():
-        if any(h.get("issue") == FAULT_ABSENT_CHECK for h in hits):
-            absent[tid] += 1
+    absent = {
+        tid
+        for tid, hits in (report.get("trials") or {}).items()
+        if any(h.get("issue") == FAULT_ABSENT_CHECK for h in hits)
+    }
     pool = defaultdict(list)
+    healthy_pool = defaultdict(list)
     for r in [*current, *history]:
         pool[r.case_key].append(r)
+        if r.healthy:
+            healthy_pool[r.scenario].append(r)
     rows: list[Row] = []
     by_case = defaultdict(list)
+    healthy = defaultdict(list)
     for r in current:
         by_case[r.case_key].append(r)
+        if r.healthy:
+            healthy[r.scenario].append(r)
     for case, recs in sorted(by_case.items()):
         env = recs[0].scenario
         if not recs[0].gt_types:
             continue
         everyone = pool[case]
         scored = [r for r in everyone if r.rca_f1 is not None]
-        zero = sum((r.rca_f1 or 0) == 0 for r in scored)
+        zero = sum(r.rca_f1 == 0 for r in scored)
+        absent_count = sum(r.trial_id in absent for r in recs)
         answers = Counter(t for r in everyone for t in r.pred_types)
         wrong = Counter(
             t for r in everyone for t in r.pred_types if t not in r.gt_types
@@ -185,28 +170,16 @@ def build_rows(
             f"{len(everyone)} trials from {len({r.source for r in everyone})} "
             f"configurations, {zero / max(1, len(scored)):.0%} scored 0; answers: "
             f"{_top(answers)}; fault absent at cleanup here: "
-            f"{sum(absent[r.trial_id] for r in recs)}; state-changing commands here: "
+            f"{absent_count}; state-changing commands here: "
             f"{sum(r.mutating for r in recs)}"
         )
-        rows.append(
-            Row(
-                f"case:{case}",
-                "case",
-                env,
-                text,
-                {
-                    "fault_types": list(recs[0].gt_types),
-                    "confused_with": wrong.most_common(1)[0][0] if wrong else "",
-                    "fault_absent": sum(absent[r.trial_id] for r in recs),
-                },
-            )
-        )
-    healthy_pool = defaultdict(list)
-    for r in [*current, *history]:
-        if not r.gt_types:
-            healthy_pool[r.scenario].append(r)
-    for env in sorted({r.scenario for r in current if not r.gt_types}):
-        recs = [r for r in current if r.scenario == env and not r.gt_types]
+        meta = {
+            "fault_types": list(recs[0].gt_types),
+            "confused_with": wrong.most_common(1)[0][0] if wrong else "",
+            "fault_absent": absent_count,
+        }
+        rows.append(Row(f"case:{case}", "case", env, text, meta))
+    for env, recs in sorted(healthy.items()):
         everyone = healthy_pool[env]
         flagged = [r for r in everyone if r.pred_anomaly or r.pred_types]
         text = (
@@ -224,24 +197,18 @@ def build_rows(
     for tool, c in sorted(tools.items()):
         if c["calls"] < 5:
             continue
+        error_rate = c["errors"] / c["calls"]
+        truncation_rate = c["truncated"] / c["calls"]
         text = (
             f"[tool:{tool}] {c['calls']} calls in this submission, "
-            f"{c['errors'] / c['calls']:.0%} errors, "
-            f"{c['truncated'] / c['calls']:.0%} truncated"
+            f"{error_rate:.0%} errors, {truncation_rate:.0%} truncated"
         )
-        rows.append(
-            Row(
-                f"tool:{tool}",
-                "tool",
-                "",
-                text,
-                {
-                    "tool": tool,
-                    "error_rate": c["errors"] / c["calls"],
-                    "truncation_rate": c["truncated"] / c["calls"],
-                },
-            )
-        )
+        meta = {
+            "tool": tool,
+            "error_rate": error_rate,
+            "truncation_rate": truncation_rate,
+        }
+        rows.append(Row(f"tool:{tool}", "tool", "", text, meta))
     return rows
 
 
@@ -293,81 +260,25 @@ Reply with JSON only: {{"verdict": "<real|by_design|agent_weakness|unclear>", \
 "reason": "<one or two sentences>"}}"""
 
 
-def _parse(content: str) -> dict:
-    match = _JSON.search(content or "")
-    try:
-        return json.loads(match.group(0)) if match else {}
-    except json.JSONDecodeError:
-        return {}
-
-
 def _render(rows: list[Row]) -> str:
     return "\n".join(r.text for r in rows)
 
 
-class _Responses:
-    """Persist valid exact-packet replies before another table finishes."""
-
-    def __init__(self, path: Path | None):
-        self.path = path
-        self.data = json.loads(path.read_text()) if path and path.is_file() else {}
-        self.lock = threading.Lock()
-
-    def key(self, cfg: ScanConfig, system: str, user: str) -> str:
-        return hashlib.sha256(
-            json.dumps(
-                [
-                    cfg.model,
-                    cfg.command,
-                    cfg.thinking,
-                    cfg.temperature,
-                    cfg.max_tokens,
-                    system,
-                    user,
-                ]
-            ).encode()
-        ).hexdigest()
-
-    def get(self, key: str) -> dict | None:
-        result = self.data.get(key)
-        if not isinstance(result, dict) or result.get("error"):
-            return None
-        return {
-            **result,
-            "cached": True,
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "http_attempts": 0,
-            "sec": 0,
-        }
-
-    def put(self, key: str, result: dict) -> None:
-        with self.lock:
-            self.data[key] = result
-            if self.path:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = self.path.with_suffix(".tmp")
-                temporary.write_text(json.dumps(self.data) + "\n")
-                temporary.replace(self.path)
-
-    def record(self, key: str, result: dict) -> None:
-        if self.path:
-            with self.lock:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                journal = self.path.with_name(self.path.stem + "-calls.jsonl")
-                with journal.open("a") as stream:
-                    stream.write(json.dumps({"key": key, "result": result}) + "\n")
+def _valid_scan(reply: dict) -> bool:
+    return (
+        complete_response(reply)
+        and isinstance(reply.get("findings"), list)
+        and reply["findings"] == packet_findings(reply["content"], cohort=True)
+    )
 
 
-def _scan_error(result: dict) -> str:
-    data = _parse(result.get("content", ""))
-    if result.get("error"):
-        return result["error"]
-    if result.get("finish") != "stop":
-        return "incomplete cohort scan response"
-    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
-        return "invalid cohort scan response"
-    return ""
+def _judgment(reply: dict) -> dict:
+    if not complete_response(reply):
+        return {}
+    return (
+        parse_judgment(reply["content"], allowed=JUDGE_VERDICTS, strip_reason=True)
+        or {}
+    )
 
 
 def _format(rows: list[Row]) -> dict:
@@ -398,44 +309,20 @@ def scan_rows(
     tables = defaultdict(list)
     for r in rows:
         tables[r.env or "tools"].append(r)
-    by_id = {r.id: r for r in rows}
-    cache = _Responses(cache_path)
+    cache = ResponseCache(cache_path, _valid_scan)
 
     def one(env: str) -> list[dict[str, Any]]:
         user = f"Table for {env}:\n{_render(tables[env])}"
-        key = cache.key(cfg, system, user)
+        key = cfg.response_key(system, user)
         result = cache.get(key)
-        if result is None or _scan_error(result):
-            result = chat(client, cfg, system, user)
-            error = _scan_error(result)
-            attempts = []
-            if (
-                error
-                in {
-                    "invalid cohort scan response",
-                    "incomplete cohort scan response",
-                }
-                and cfg.retries
-            ):
-                attempts.append({**result, "error": error})
-                endpoint = (cfg.base_url, cfg.model)
-                structured = not cfg.command and endpoint not in _NO_STRUCTURED
-                result = chat(
-                    client,
-                    cfg,
-                    system,
-                    user,
-                    **({"response_format": _format(tables[env])} if structured else {}),
-                )
-                if structured and result.get("status_code") in {400, 422}:
-                    _NO_STRUCTURED.add(endpoint)
-                    attempts.append(result)
-                    result = chat(client, cfg, system, user)
-                error = _scan_error(result)
-            if error:
-                result["error"] = error
-            if attempts:
-                attempts.append(result)
+        if result is None:
+            attempts = scan_packet(
+                cfg,
+                partial(chat, client, cfg, system, user),
+                cohort_format=_format(tables[env]),
+            )
+            result = attempts[-1]
+            if len(attempts) > 1:
                 result = {
                     **result,
                     "attempts": attempts,
@@ -450,17 +337,13 @@ def scan_rows(
                     },
                 }
             cache.record(key, result)
-            if not error:
-                cache.put(key, result)
         if calls_out is not None:
             calls_out.append({"environment": env, **result})
         if result.get("error"):
             return []
-        data = _parse(result.get("content", ""))
+        by_id = {r.id: r for r in tables[env]}
         out = []
-        for f in data["findings"]:
-            if not isinstance(f, dict):
-                continue
+        for f in result["findings"]:
             row = by_id.get(str(f.get("row", "")).strip("[]"))
             excerpt = str(f.get("excerpt") or "")
             if row is None or not excerpt.strip() or excerpt.strip() not in row.text:
@@ -484,34 +367,24 @@ def judge(
     classes = "\n".join(f"- {c.id}: {c.question}" for c in kb.taxonomy)
     system = JUDGE_SYSTEM.format(classes=classes)
     by_id = {r.id: r for r in rows}
-    cache = _Responses(cache_path)
+    cache = ResponseCache(cache_path, _judgment)
 
-    def one(f: dict[str, Any]) -> dict[str, str]:
+    def one(f: dict) -> dict[str, object]:
         user = (
             f"Class: {f.get('class')}\nClaim: {f.get('claim')}\n"
             f"Row: {by_id[f['row']].text}"
         )
-        key = cache.key(cfg, system, user)
+        key = cfg.response_key(system, user)
         result = cache.get(key) or chat(client, cfg, system, user)
         if not result.get("cached"):
             cache.record(key, result)
-        data = _parse(result.get("content", ""))
-        verdict = data.get("verdict") if isinstance(data, dict) else None
-        reason = data.get("reason") if isinstance(data, dict) else None
-        valid = (
-            not result.get("error")
-            and result.get("finish") == "stop"
-            and verdict in JUDGE_VERDICTS
-            and isinstance(reason, str)
-            and bool(reason.strip())
-        )
-        if valid and not result.get("cached"):
-            cache.put(key, result)
+        judgment = _judgment(result)
         return {
-            "verdict": verdict if valid else "unclear",
-            "reason": reason.strip() if valid else "",
+            "verdict": "unclear",
+            "reason": "",
+            **judgment,
             "error": result.get("error", "")
-            or ("" if valid else "invalid cohort adjudication response"),
+            or ("" if judgment else "invalid cohort adjudication response"),
             "response": result,
         }
 
@@ -617,7 +490,7 @@ def curate(
     out = []
     issues = list(kb.issues)
     used = {i.id for i in issues}
-    for f, v in zip(findings, verdicts):
+    for f, v in zip(findings, verdicts, strict=True):
         if v["verdict"] != "real":
             continue
         row = by_id[f["row"]]
@@ -638,9 +511,7 @@ def curate(
         )
         base = f"{prefix}-{re.sub(r'[^A-Z0-9]+', '-', '-'.join(target).upper())}"
         base = base[:60].strip("-")
-        issue_id, n = base, 2
-        while issue_id in used:
-            issue_id, n = f"{base}-{n}", n + 1
+        issue_id = unique_issue_id(base, used)
         claim = str(f.get("claim") or "")
         observation = row.meta.get("prompt_observation")
         if row.kind == "prompt" and observation:
@@ -679,9 +550,7 @@ def curate(
                 {"row": row.id, "written": None, "why": "statistic does not fire"}
             )
             continue
-        (kb_dir / "issues" / f"{issue_id}.yaml").write_text(
-            yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)
-        )
+        write_issue_yaml(kb_dir, issue_id, data)
         issues.append(issue)
         used.add(issue_id)
         out.append({"row": row.id, "written": issue_id})

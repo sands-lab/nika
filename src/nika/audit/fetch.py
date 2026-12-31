@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from nika.workflows.leaderboard.hf_remote import (
+from nika.release.hf_remote import (
     DEFAULT_TRAJECTORIES_REPO,
     remote_trajectories_relpath,
 )
@@ -40,7 +40,7 @@ def find_revision(
             for f in api.list_repo_files(repo, repo_type="dataset")
         ):
             return "main"
-    except Exception as exc:  # noqa: BLE001 - surface any Hub error the same way
+    except Exception as exc:
         raise TrajectoryFetchError(f"cannot list {repo}: {exc}") from exc
     for disc in api.get_repo_discussions(repo, repo_type="dataset"):
         if (

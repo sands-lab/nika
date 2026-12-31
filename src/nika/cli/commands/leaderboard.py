@@ -2,12 +2,12 @@
 
 import json
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Literal
 
 import typer
 
 from nika.config import ENV_RESULT_DIR
-from nika.workflows.leaderboard.hf_remote import DEFAULT_TRAJECTORIES_REPO
+from nika.release.hf_remote import DEFAULT_TRAJECTORIES_REPO
 from nika.workflows.leaderboard.remote import DEFAULT_LEADERBOARD_REPO
 
 leaderboard_app = typer.Typer(
@@ -24,15 +24,15 @@ _RELEASE_SOURCE_HELP = (
 @leaderboard_app.command("validate")
 def leaderboard_validate(
     package: Path = typer.Argument(..., help="Scores package directory to validate."),
-    trajectories: Optional[Path] = typer.Option(
+    trajectories: Path | None = typer.Option(
         None,
         "--trajectories",
         help="Paired trajectories directory; otherwise use an existing sibling.",
     ),
-    audit_out: Optional[Path] = typer.Option(
+    audit_out: Path | None = typer.Option(
         None, "--audit-out", help="Write the recomputed trajectory audit JSON."
     ),
-    audit_repo: Optional[Path] = typer.Option(
+    audit_repo: Path | None = typer.Option(
         None, "--audit-repo", help="NIKA checkout for source-backed audit checks."
     ),
     fetch_trajectories: bool = typer.Option(
@@ -58,10 +58,10 @@ def leaderboard_validate(
 
     Exits with status 1 when the package has errors, in every format.
     """
-    from nika.workflows.leaderboard.validate import validate_leaderboard_submission
-
     import tempfile
     from contextlib import ExitStack
+
+    from nika.workflows.leaderboard.validate import validate_leaderboard_submission
 
     if fetch_trajectories and trajectories is not None:
         raise typer.BadParameter("Choose --trajectories or --fetch-trajectories.")
@@ -69,6 +69,7 @@ def leaderboard_validate(
         source = None
         if fetch_trajectories:
             import yaml
+
             from nika.audit.fetch import TrajectoryFetchError
             from nika.audit.fetch import fetch_trajectories as fetch
             from nika.workflows.leaderboard.schema import PackageIdentity
@@ -143,29 +144,29 @@ def leaderboard_template(
 
 @leaderboard_app.command("submit")
 def leaderboard_submit(
-    result_dir: Optional[str] = typer.Option(
+    result_dir: str | None = typer.Option(
         None,
         "--result_dir",
         envvar=ENV_RESULT_DIR,
         help="Finished official release-run directory (contains run.json + trials/).",
     ),
-    submission: Optional[Path] = typer.Option(
+    submission: Path | None = typer.Option(
         None,
         "--submission",
         help="Directory with edited metadata.yaml + README.md "
         "(see `nika leaderboard template`).",
     ),
-    name: Optional[str] = typer.Option(
+    name: str | None = typer.Option(
         None,
         "--name",
         help="Entry name; use with --authors and --email instead of --submission.",
     ),
-    authors: Optional[str] = typer.Option(
+    authors: str | None = typer.Option(
         None,
         "--authors",
         help="Authors for an automatically generated submission.",
     ),
-    email: Optional[str] = typer.Option(
+    email: str | None = typer.Option(
         None,
         "--email",
         help="Contact email for maintainers; use with --name and --authors. "
@@ -176,13 +177,13 @@ def leaderboard_submit(
         "--dry-run",
         help="Pack and validate locally without creating remote PRs.",
     ),
-    hf_model: Optional[str] = typer.Option(
+    hf_model: str | None = typer.Option(
         None,
         "--hf-model",
         help="Hugging Face repo (org/name) of the open-weight model the run served. "
         "Default: the run's model when it is a Hugging Face ID.",
     ),
-    hf_revision: Optional[str] = typer.Option(
+    hf_revision: str | None = typer.Option(
         None,
         "--hf-revision",
         help="Commit, branch, or tag of --hf-model that the run served; "
@@ -194,7 +195,7 @@ def leaderboard_submit(
         help="The run's custom endpoint served a proprietary model; "
         "record no Hugging Face repo.",
     ),
-    out: Optional[Path] = typer.Option(
+    out: Path | None = typer.Option(
         None,
         "--out",
         help="Output scores package directory "
@@ -232,12 +233,12 @@ def leaderboard_submit(
         "--skip-trajectories",
         help="Do not open a Hugging Face trajectories PR.",
     ),
-    title: Optional[str] = typer.Option(
+    title: str | None = typer.Option(
         None,
         "--title",
         help="GitHub pull request title (default: Add submission <package>).",
     ),
-    body: Optional[str] = typer.Option(
+    body: str | None = typer.Option(
         None,
         "--body",
         help="Replace the GitHub PR summary. The submission rules link is appended.",
@@ -250,11 +251,11 @@ def leaderboard_submit(
 
     Pack or validate failures print an error and exit before any remote submit.
     """
+    from nika.workflows.benchmark.display import quiet_third_party_logging
     from nika.workflows.leaderboard.submit import (
         LeaderboardSubmitError,
         submit_leaderboard_package,
     )
-    from nika.workflows.benchmark.display import quiet_third_party_logging
     from nika.workflows.leaderboard.validate import LeaderboardValidateError
 
     # Importing the benchmark stack turns on INFO logging; keep Hub/httpx

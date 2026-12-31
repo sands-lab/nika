@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 
 import pytest
@@ -9,16 +10,6 @@ import pytest
 from nika.telemetry import routeros, srl, syslog
 
 pytestmark = pytest.mark.unit
-
-
-class _Runtime:
-    def __init__(self, outputs: dict[str, str]) -> None:
-        self.outputs = outputs
-
-    def exec(self, name: str, command: str, timeout: float = 10) -> str:
-        return "\n".join(
-            output for needle, output in self.outputs.items() if needle in command
-        )
 
 
 def test_parse_log_line_splits_fields() -> None:
@@ -46,8 +37,8 @@ def test_parse_log_line_drops_collector_and_benchmark_names() -> None:
     )
 
 
-def test_probe_unix_when_python3_exists() -> None:
-    runtime = _Runtime({"command -v python3": "/usr/bin/python3"})
+def test_probe_unix_when_python3_exists(stub_runtime) -> None:
+    runtime = stub_runtime({"command -v python3": "/usr/bin/python3"})
     assert syslog.probe(runtime, "leaf_router_0_0") == syslog.UNIX_VERSION
 
 
@@ -111,8 +102,8 @@ def test_routeros_script_executes_rules_after_the_ssh_wrapper_exits(monkeypatch)
     assert result.stdout.splitlines() == ["called", "called"]
 
 
-def test_srl_syslog_enabled_reads_running_logging() -> None:
-    runtime = _Runtime(
+def test_srl_syslog_enabled_reads_running_logging(stub_runtime) -> None:
+    runtime = stub_runtime(
         {
             "info from running system logging": (
                 "    logging {\n"
@@ -142,3 +133,23 @@ def test_srl_syslog_uses_remote_server_leaves(monkeypatch) -> None:
     assert any(path.endswith("/remote-port") for path in paths)
     assert "informational" in {value for _, value in seen[0]}
     assert any("facility-name=local6" in path for path in paths)
+
+
+def test_exporter_check_ignores_the_shell_that_runs_it() -> None:
+    class Shell:
+        """Runs ``pgrep -f`` as the lab does: its own shell is in the list."""
+
+        def exec(self, _name: str, command: str, timeout: float = 10) -> str:
+            processes = {"7": f"sh -c {command}"} | self.forwarder
+            match = re.search(r"pgrep -f '?([^' ]+)", command)
+            if match is None:
+                return ""
+            return "\n".join(
+                pid for pid, args in processes.items() if re.search(match[1], args)
+            )
+
+    runtime = Shell()
+    runtime.forwarder = {}
+    assert not syslog._exporter_running(runtime, "pc1")
+    runtime.forwarder = {"9": f"python3 {syslog.SYSLOG_FORWARDER}"}
+    assert syslog._exporter_running(runtime, "pc1")

@@ -27,7 +27,7 @@ Removes everything NIKA set up on this host:
   - running sessions, Kathara labs, Containerlab labs, the Batfish container,
     and the AgentENV container (${AGENTENV_CONTAINER}) with its sandboxes
   - Docker images NIKA built or pulled (nika/*, kathara/*, k3s, srlinux,
-    vendor router images, build parents, legacy tags) unless a non-NIKA
+    vendor router images, build parents) unless a non-NIKA
     container still uses them, and the Kathara Docker network plugins
   - the inotify and neighbor table sysctl files (original values restored),
     ${SUDOERS_FILE}, ${VRF_MODULES_CONF}, and the AgentENV ublk_drv module
@@ -174,7 +174,6 @@ remove_images() {
     {
       printf '%s\n' "${OWNED_IMAGES[@]}"
       docker images --format '{{.Repository}}:{{.Tag}}' 'nika/*'
-      docker images --format '{{.Repository}}:{{.Tag}}' 'kathara/nika-*'
       docker images -aq --no-trunc --filter "label=io.nika.image"
     } | sed '/^$/d; /<none>/d' | sort -u
   )

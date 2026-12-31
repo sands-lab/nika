@@ -71,10 +71,15 @@ def apply_routing_configs(env, configs: dict[str, str]) -> None:
         )
     for name, text in configs.items():
         if name in native:
-            from nika.net_env.native_routers import native_platform
+            from nika.net_env.native_routers import native_validation
 
             # Native routers read their deployable configuration elsewhere.
-            config_file = native_platform(native[name]).validation.config_file
+            if native[name] == "routeros":
+                from nika.net_env.utils.routeros.common import set_routeros_config
+
+                set_routeros_config(env.lab.machines[name], text)
+                continue
+            config_file = native_validation(native[name]).config_file
             env.lab.machines[name].create_file_from_string(text, config_file)
             continue
         env.lab.machines[name].create_file_from_string(text, path)

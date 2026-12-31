@@ -21,7 +21,7 @@ def test_frr_passive_import_reads_concrete_candidate_not_original_plan(
 ):
     import re
 
-    from nika.problems.rca.inventory import load_offline_net_env
+    from nika.failures.rca.inventory import load_offline_net_env
     from nika.validation.batfish.kathara import build_kathara_snapshot
 
     env = load_offline_net_env("isp_arpanet196912", igp="ospf", bgp_mode="none")

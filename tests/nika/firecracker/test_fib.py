@@ -51,12 +51,13 @@ def test_restore_records_fib_result_and_rejects_mismatch(
         lab.case = case.CaseImage("case", tmp_path, lab.image, "case", True, baseline)
     with (
         patch("nika.remote.workflows.remote_rebind_session", return_value="trial"),
-        patch("nika.remote.workflows._client") as client,
+        patch("nika.remote.client.RemoteClient") as client,
         patch.object(trial, "capture_guest_fib", return_value=after) as capture,
-        patch("nika.workflows.session.close.close_session") as close,
+        patch("nika.execution.session_close.close_session") as close,
         patch("nika.utils.session_store.SessionStore") as store,
         patch("nika.utils.logger.log_event") as log,
     ):
+        store.return_value.get_session.side_effect = FileNotFoundError
         client.return_value.verify_session.return_value = {"ready": True}
         client.return_value.symptom.return_value = {"ok": True}
         if status == "mismatch":
@@ -81,7 +82,7 @@ def test_fib_capture_only_reads_supported_routers(linux_router):
     from types import SimpleNamespace
 
     from nika.firecracker.fib import handle_session_fib
-    from nika.net_env.isp.fib import LINUX_FIB_COMMAND
+    from nika.net_env.routing.fib import LINUX_FIB_COMMAND
     from nika.runtime.spec import NodeIdentity, NodeRole
 
     nodes = {
@@ -94,10 +95,10 @@ def test_fib_capture_only_reads_supported_routers(linux_router):
     routes = [{"dst": "default", "nhid": 2}]
     nexthops = [{"id": 2, "gateway": "192.0.2.1", "dev": "eth1"}]
     runtime.exec.side_effect = [json.dumps(routes), json.dumps(nexthops)]
-    env = SimpleNamespace(machine_identities=nodes, _build_runtime=lambda: runtime)
+    env = SimpleNamespace(machine_identities=nodes, get_runtime=lambda: runtime)
     with (
         patch("nika.utils.session_store.SessionStore") as store,
-        patch("nika.workflows.session.close.session_net_env", return_value=env),
+        patch("nika.execution.session_close.session_net_env", return_value=env),
     ):
         store.return_value.get_session.return_value = {"status": "running"}
         result = handle_session_fib("owned")

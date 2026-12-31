@@ -15,10 +15,10 @@ import asyncio
 import time
 from typing import Any
 
+from agent.base import ERROR_PREFIX, max_steps_report
+from agent.runtime.contract import normalize_usage
 from agent.utils.display import display_agent_event
 from agent.utils.loggers import MessageLogger, tool_event_payload
-from agent.base import ERROR_PREFIX, max_steps_report
-from agent.utils.usage import normalize_usage
 from agent.utils.mcp_client import mcp_startup_error
 
 
@@ -200,17 +200,17 @@ async def run_claude_sdk_query(
     """Run one ``ClaudeSDKClient`` query and return the phase output."""
     from claude_agent_sdk import ClaudeSDKClient, ResultMessage
 
-    logger.log(
-        "llm_start",
-        {
-            "messages": {"role": "user", "content": prompt[:500]},
-            "model": {"name": transcript.model},
-            "mcp_servers": list((options.mcp_servers or {}).keys()),
-        },
-    )
     async with ClaudeSDKClient(options=options) as client:
         await _wait_for_mcp_servers(
             client, logger, set((options.mcp_servers or {}).keys())
+        )
+        logger.log(
+            "llm_start",
+            {
+                "messages": {"role": "user", "content": prompt[:500]},
+                "model": {"name": transcript.model},
+                "mcp_servers": list((options.mcp_servers or {}).keys()),
+            },
         )
         await client.query(prompt)
         async for message in client.receive_response():

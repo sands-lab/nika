@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from typing import Any
 
-
 _REASONING_KEYS = ("reasoning_content", "reasoning", "thinking")
 
 

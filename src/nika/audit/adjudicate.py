@@ -12,14 +12,14 @@ reviewing maintainer still accepts them.
 from __future__ import annotations
 
 import json
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 import httpx
 
 from nika.audit.kb import KnowledgeBase
-from nika.audit.scan import ScanConfig, chat
+from nika.audit.responses import token_counts
+from nika.audit.scan import ScanConfig, chat, complete_response, parse_verdict
 from nika.audit.trace import Trial
 
 VERDICTS = ("real", "by_design", "agent_mistake", "unclear")
@@ -65,8 +65,6 @@ before attributing a state change to an attempted command.
 Judge from the evidence shown, not from the claim's wording. Reply with JSON \
 only: {{"verdict": "<one of real, by_design, agent_mistake, unclear>", \
 "reason": "<one or two sentences>"}}"""
-
-_JSON = re.compile(r"\{.*\}", re.S)
 
 
 def system_prompt(kb: KnowledgeBase) -> str:
@@ -223,25 +221,66 @@ def group_prompt(group: dict[str, Any], trials: dict[str, Trial]) -> str:
     return packet
 
 
-def _verdict(content: str) -> dict[str, str]:
-    match = _JSON.search(content or "")
-    try:
-        data = json.loads(match.group(0)) if match else {}
-    except json.JSONDecodeError:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+def parse_judgment(
+    content: str,
+    *,
+    allowed: tuple[str, ...] = VERDICTS,
+    strip_reason: bool = False,
+) -> dict[str, str] | None:
+    """Parse one ``{"verdict": ..., "reason": ...}`` reply, or return None."""
+    data = parse_verdict(content)
     verdict = data.get("verdict")
     if isinstance(verdict, str):
         verdict = verdict.strip()
     reason = data.get("reason")
-    if verdict not in VERDICTS or not isinstance(reason, str) or not reason.strip():
+    if verdict not in allowed or not isinstance(reason, str) or not reason.strip():
+        return None
+    return {
+        "verdict": verdict,
+        "reason": reason.strip() if strip_reason else reason,
+    }
+
+
+def _verdict(content: str) -> dict[str, str]:
+    parsed = parse_judgment(content, allowed=VERDICTS)
+    if parsed is None:
         return {
             "verdict": "unclear",
             "reason": "",
             "parse_error": "invalid adjudication response",
         }
-    return {"verdict": verdict, "reason": reason}
+    return parsed
+
+
+def valid_verdict(record: dict) -> bool:
+    response = record.get("response")
+    if record.get("error") or not complete_response(response):
+        return False
+    verdict = _verdict(response["content"])
+    if verdict.get("parse_error"):
+        return False
+    tokens = record.get("tokens")
+    return (
+        isinstance(tokens, list)
+        and tokens == token_counts([response])
+        and all(type(v) is int for v in tokens)
+        and all(record.get(k) == v for k, v in verdict.items())
+    )
+
+
+def source_judgment(reply: dict, kind: str) -> dict:
+    record = {"response": reply, "judgment": _verdict(reply.get("content", ""))}
+    if not complete_response(reply) or record["judgment"].get("parse_error"):
+        record["error"] = reply.get("error") or f"invalid {kind} judgment"
+    return record
+
+
+def valid_source_judgment(record: dict) -> bool:
+    reply = record.get("response")
+    if record.get("error") or not complete_response(reply):
+        return False
+    verdict = _verdict(reply["content"])
+    return not verdict.get("parse_error") and record.get("judgment") == verdict
 
 
 def adjudicate_groups(
@@ -257,7 +296,7 @@ def adjudicate_groups(
 
     def run(group: dict[str, Any]) -> dict[str, Any]:
         result = chat(client, cfg, system, group_prompt(group, trials))
-        out = _verdict(result.get("content", ""))
+        out: dict[str, object] = dict(_verdict(result.get("content", "")))
         out["error"] = result.get("error", "") or out.pop("parse_error", "")
         if result.get("finish") != "stop":
             out.update(
@@ -265,10 +304,7 @@ def adjudicate_groups(
                 reason="",
                 error=out["error"] or "incomplete adjudication response",
             )
-        out["tokens"] = [
-            result.get("prompt_tokens") or 0,
-            result.get("completion_tokens") or 0,
-        ]
+        out["tokens"] = token_counts([result])
         out["response"] = result
         return out
 

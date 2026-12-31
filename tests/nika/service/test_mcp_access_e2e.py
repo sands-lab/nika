@@ -8,24 +8,21 @@ import pytest
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from mcp.shared.exceptions import McpError
 
+from agent.runtime.contract import SUBMISSION_SERVER
 from nika.agents.mcp_config import (
     MCPServerConfig,
     begin_submission_mcp_phase,
     engine_gateway,
 )
 from nika.benchmark_engine.protocol import AccessPolicy, AgentAccess, GatewayRequest
-from nika.mcp.registry import (
-    DIAGNOSIS_HOST_SERVER,
-    SUBMISSION_SERVER,
-)
+from nika.mcp.registry import DIAGNOSIS_HOST_SERVER
 from nika.utils.session_store import SessionStore
 from tests.support.integration_base import IntegrationTestCase
-from tests.support.prerequisites import docker_available
 
 pytestmark = pytest.mark.e2e
 
 
-@pytest.mark.skipif(not docker_available(), reason="Requires Docker/Kathara")
+@pytest.mark.usefixtures("docker_daemon")
 class McpAccessE2ETest(IntegrationTestCase):
     def test_network_admin_cannot_access_hosts_or_diagnose_after_submission(
         self,
@@ -45,7 +42,8 @@ class McpAccessE2ETest(IntegrationTestCase):
                     client = MultiServerMCPClient(
                         connections=MCPServerConfig(session_id).load_http_config(
                             [DIAGNOSIS_HOST_SERVER, SUBMISSION_SERVER]
-                        )
+                        ),
+                        handle_tool_errors=False,
                     )
                     tools = {tool.name: tool for tool in await client.get_tools()}
                     allowed = await tools["exec_shell"].ainvoke(

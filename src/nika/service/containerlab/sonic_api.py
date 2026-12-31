@@ -5,7 +5,7 @@ from __future__ import annotations
 import shlex
 
 from nika.service.containerlab.base_api import ContainerlabBaseAPI
-from nika.service.lab.protocols import SupportsExec
+from nika.service.lab.protocols import CommandExecutor
 
 # Programs that make up the SONiC command line: the ``show`` and ``config``
 # CLIs, FRR's shell, and the clients of SONiC's Redis databases.
@@ -50,11 +50,11 @@ def uses_sonic_router(runtime, device: str) -> bool:
     return "sonic" in (output or "")
 
 
-class SonicAPIMixin:
+class SonicAPIMixin(CommandExecutor):
     """Run SONiC CLI commands on SONiC-VS routers."""
 
     def sonic_exec_cli(
-        self: SupportsExec,
+        self,
         device_name: str,
         command: str,
         *,

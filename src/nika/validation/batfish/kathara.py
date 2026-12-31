@@ -7,17 +7,19 @@ vendor configuration or the platform's declared projection.
 """
 
 from __future__ import annotations
+
 import json
 import re
-from pathlib import Path
 from ipaddress import IPv4Interface
+from pathlib import Path
+
 from nika.validation.base import ValidationSnapshot
 from nika.validation.batfish.rpki import RPKI_MODEL, project_router_rpki
 from nika.validation.batfish.snapshot import (
-    normalize_frr_for_batfish,
-    prepare_snapshot,
     _cumulus_frr_snapshot,
     _edge,
+    normalize_frr_for_batfish,
+    prepare_snapshot,
 )
 
 
@@ -62,6 +64,8 @@ def export_native_routers(env, root: Path, configs, shutdown, endpoints=None):
         disabled = [validation.interface(i) for n, i in shutdown if n == name]
         node = validation.node(name, config)
         aliases[name] = {validation.interface(i.name): i.name for i in node.interfaces}
+        if validation.batfish_config is None:
+            raise ValueError(f"No Batfish projection for native profile {profile}")
         content = validation.batfish_config(config, disabled)
         addresses = [i.address for i in node.interfaces]
         if endpoints is not None:
@@ -74,9 +78,11 @@ def link_edges(env, routers, aliases, *, bridges=None, shutdown=()):
     """Connect exported interfaces, collapsing declared bridge ports to their LAN."""
     names = {name: {v: k for k, v in alias.items()} for name, alias in aliases.items()}
 
+    bridges = bridges or {}
+
     def logical_interface(name, number):
         physical = f"eth{number}"
-        if physical in (bridges or {}).get(name, {}):
+        if physical in bridges.get(name, {}):
             return bridges[name][physical]
         return names[name].get(physical) if name in aliases else physical
 
@@ -84,7 +90,7 @@ def link_edges(env, routers, aliases, *, bridges=None, shutdown=()):
     for link in env.lab.links.values():
         if any(
             (name, f"eth{number}") in shutdown
-            and f"eth{number}" in (bridges or {}).get(name, {})
+            and f"eth{number}" in bridges.get(name, {})
             for name in link.machines
             for number, interface in env.lab.machines[name].interfaces.items()
             if interface.link.name == link.name
@@ -97,8 +103,10 @@ def link_edges(env, routers, aliases, *, bridges=None, shutdown=()):
             for number, interface in env.lab.machines[name].interfaces.items()
             if interface.link.name == link.name
         ]
-        if len(endpoints) == 2 and all(interface for _, interface in endpoints):
-            edges.append(_edge(*endpoints[0], *endpoints[1]))
+        if len(endpoints) == 2:
+            (a, left), (b, right) = endpoints
+            if left and right:
+                edges.append(_edge(a, left, b, right))
     return edges
 
 

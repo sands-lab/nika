@@ -49,6 +49,8 @@ failure:
     inject:
       host_name: controller
       intf_name: eth0
+      observer_device: client
+      probe_dst_ip: 201.1.1.2
     root_causes:
     - resource:
         kind: interface
@@ -218,6 +220,8 @@ failure:
     inject:
       host_name: leaf_1_1
       intf_name: eth3
+      observer_device: client
+      probe_dst_ip: 201.1.2.2
     root_causes:
     - resource:
         kind: interface
@@ -257,6 +261,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth2
+      observer_device: client
+      probe_dst_ip: 201.2.1.2
     root_causes:
     - resource:
         kind: interface
@@ -270,6 +276,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth3
+      observer_device: client
+      probe_dst_ip: 201.2.2.2
     root_causes:
     - resource:
         kind: interface
@@ -374,6 +382,8 @@ failure:
     inject:
       host_name: controller
       intf_name: eth0
+      observer_device: client
+      probe_dst_ip: 201.1.1.2
     root_causes:
     - resource:
         kind: interface
@@ -543,6 +553,8 @@ failure:
     inject:
       host_name: leaf_1_1
       intf_name: eth3
+      observer_device: client
+      probe_dst_ip: 201.1.2.2
     root_causes:
     - resource:
         kind: interface
@@ -556,6 +568,8 @@ failure:
     inject:
       host_name: leaf_1_1
       intf_name: eth4
+      observer_device: client
+      probe_dst_ip: 201.1.3.2
     root_causes:
     - resource:
         kind: interface
@@ -595,6 +609,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth2
+      observer_device: client
+      probe_dst_ip: 201.2.1.2
     root_causes:
     - resource:
         kind: interface
@@ -608,6 +624,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth3
+      observer_device: client
+      probe_dst_ip: 201.2.2.2
     root_causes:
     - resource:
         kind: interface
@@ -621,6 +639,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth4
+      observer_device: client
+      probe_dst_ip: 201.2.3.2
     root_causes:
     - resource:
         kind: interface
@@ -725,6 +745,8 @@ failure:
     inject:
       host_name: controller
       intf_name: eth0
+      observer_device: client
+      probe_dst_ip: 201.1.1.2
     root_causes:
     - resource:
         kind: interface
@@ -894,6 +916,8 @@ failure:
     inject:
       host_name: leaf_1_1
       intf_name: eth3
+      observer_device: client
+      probe_dst_ip: 201.1.2.2
     root_causes:
     - resource:
         kind: interface
@@ -907,6 +931,8 @@ failure:
     inject:
       host_name: leaf_1_1
       intf_name: eth4
+      observer_device: client
+      probe_dst_ip: 201.1.3.2
     root_causes:
     - resource:
         kind: interface
@@ -920,6 +946,8 @@ failure:
     inject:
       host_name: leaf_1_1
       intf_name: eth5
+      observer_device: client
+      probe_dst_ip: 201.1.4.2
     root_causes:
     - resource:
         kind: interface
@@ -933,6 +961,8 @@ failure:
     inject:
       host_name: leaf_1_1
       intf_name: eth6
+      observer_device: client
+      probe_dst_ip: 201.1.5.2
     root_causes:
     - resource:
         kind: interface
@@ -972,6 +1002,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth2
+      observer_device: client
+      probe_dst_ip: 201.2.1.2
     root_causes:
     - resource:
         kind: interface
@@ -985,6 +1017,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth3
+      observer_device: client
+      probe_dst_ip: 201.2.2.2
     root_causes:
     - resource:
         kind: interface
@@ -998,6 +1032,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth4
+      observer_device: client
+      probe_dst_ip: 201.2.3.2
     root_causes:
     - resource:
         kind: interface
@@ -1011,6 +1047,8 @@ failure:
     inject:
       host_name: leaf_1_2
       intf_name: eth5
+      observer_device: client
+      probe_dst_ip: 201.2.4.2
     root_causes:
     - resource:
         kind: interface

@@ -2,33 +2,13 @@
 
 from __future__ import annotations
 
-import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from func_timeout import FunctionTimedOut, func_timeout
-
-EXEC_TIMEOUT_MARKER = "[TIMEOUT]"
-DEVICE_READ_TIMEOUT_MARKER = "NIKA_DEVICE_READ_TIMEOUT"
-DEVICE_READ_TIMEOUT_MESSAGE = (
-    f"{EXEC_TIMEOUT_MARKER} Device command exceeded its ten-second timeout"
-)
-_EXEC_TIMEOUT_OUTPUT = re.compile(
-    rf"^[ \t]*{re.escape(EXEC_TIMEOUT_MARKER)} Command "
-    r"(?:timed out\b|'[\s\S]*?' on '[^'\n]*' exceeded "
-    r"\d+(?:\.\d+)?(?:e[+-]?\d+)?s\.[ \t\r]*$)",
-    re.MULTILINE,
-)
-
-
-def is_timeout_output(output: str) -> bool:
-    """Recognize a timeout message emitted by the runtime."""
-    return bool(_EXEC_TIMEOUT_OUTPUT.search(output)) or any(
-        line.strip() in {DEVICE_READ_TIMEOUT_MARKER, DEVICE_READ_TIMEOUT_MESSAGE}
-        for line in output.splitlines()
-    )
+from nika.utils.trace_events import EXEC_TIMEOUT_MARKER as EXEC_TIMEOUT_MARKER
+from nika.utils.trace_events import is_timeout_output as is_timeout_output
 
 
 def without_shell_history(cmd: str) -> str:
@@ -68,7 +48,7 @@ def collect_exec_failures() -> Iterator[list[dict[str, Any]]]:
         yield log
     finally:
         with _FAILURE_LOCK:
-            _FAILURE_LOGS.remove(log)
+            _FAILURE_LOGS[:] = [entry for entry in _FAILURE_LOGS if entry is not log]
 
 
 def exec_with_timeout(
@@ -78,8 +58,13 @@ def exec_with_timeout(
     node: str,
     cmd: str,
 ) -> str:
+    from func_timeout import FunctionTimedOut, func_timeout
+
     try:
-        return func_timeout(timeout, run)
+        output = func_timeout(timeout, run)
+        if not isinstance(output, str):
+            raise RuntimeError(f"Missing command output from {node}")
+        return output
     except FunctionTimedOut:
         note_exec_failure(node, cmd, f"timeout after {timeout}s")
         return f"{EXEC_TIMEOUT_MARKER} Command '{cmd}' on '{node}' exceeded {timeout}s."

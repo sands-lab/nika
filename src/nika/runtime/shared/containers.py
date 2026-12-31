@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from urllib3._base_connection import BaseHTTPConnection
 
 _client: Any = None
 _client_lock = threading.Lock()
@@ -26,9 +30,11 @@ def patch_closed_pool_return() -> None:
             return
 
         @wraps(original)
-        def put_connection(pool: Any, connection: Any) -> None:
+        def put_connection(
+            self: HTTPConnectionPool, conn: BaseHTTPConnection | None
+        ) -> None:
             try:
-                original(pool, connection)
+                original(self, conn)
             except AttributeError as error:
                 trace = error.__traceback__
                 while trace is not None and trace.tb_next is not None:
@@ -36,11 +42,8 @@ def patch_closed_pool_return() -> None:
                 if (
                     error.name != "qsize"
                     or error.obj is not None
-                    or pool.pool is not None
-                    or (
-                        connection is not None
-                        and not getattr(connection, "is_closed", False)
-                    )
+                    or self.pool is not None
+                    or (conn is not None and not getattr(conn, "is_closed", False))
                     or trace is None
                     or trace.tb_frame.f_code is not original.__code__
                 ):
@@ -48,7 +51,7 @@ def patch_closed_pool_return() -> None:
                 # The full-pool path already closed this connection. Only its
                 # size logging failed after concurrent pool eviction.
 
-        put_connection._nika_closed_pool_return = True  # type: ignore[attr-defined]
+        put_connection.__dict__["_nika_closed_pool_return"] = True
         HTTPConnectionPool._put_conn = put_connection
 
 
@@ -121,13 +124,30 @@ def lab_helpers(lab_name: str | None = None, *, all_labs: bool = False) -> list[
     if not lab_name and not all_labs:
         return []
     label = "nika.lab_name" if all_labs else f"nika.lab_name={lab_name}"
-    return docker_client().containers.list(all=True, filters={"label": label})
+    # A helper can disappear between Docker's listing and its inspection.
+    return docker_client().containers.list(
+        all=True, filters={"label": label}, ignore_removed=True
+    )
 
 
 def remove_lab_helpers(lab_name: str | None = None, *, all_labs: bool = False) -> None:
-    """Remove labeled controller helpers for one lab, or explicitly for all labs."""
+    """Remove labeled controller helpers for one lab, or explicitly for all labs.
+
+    A helper that cannot be removed does not keep the others; the call raises
+    after the last one.
+    """
+    from docker.errors import NotFound
+
+    errors = []
     for container in lab_helpers(lab_name, all_labs=all_labs):
-        container.remove(force=True)
+        try:
+            container.remove(force=True, v=True)
+        except NotFound:
+            continue
+        except Exception as exc:  # noqa: BLE001 - raised after the last helper
+            errors.append(f"{container.name}: {exc}")
+    if errors:
+        raise RuntimeError(f"Could not remove lab helpers: {'; '.join(errors)}")
 
 
 def run_labelled_helper(
@@ -162,8 +182,10 @@ def run_labelled_helper(
         except Exception as exc:
             try:
                 container.stop(timeout=stop_timeout_sec)
-            except Exception:
-                pass
+            except Exception:  # noqa: BLE001 - best-effort stop before raising timeout
+                logging.getLogger(__name__).debug(
+                    "Failed to stop helper for %s", lab_name, exc_info=True
+                )
             raise RuntimeError(
                 f"lab helper did not finish within {timeout_sec:.0f}s"
             ) from exc
@@ -177,9 +199,11 @@ def run_labelled_helper(
         return output
     finally:
         try:
-            container.remove(force=True)
-        except Exception:
-            pass
+            container.remove(force=True, v=True)
+        except Exception:  # noqa: BLE001 - best-effort helper cleanup
+            logging.getLogger(__name__).debug(
+                "Failed to remove helper for %s", lab_name, exc_info=True
+            )
 
 
 def unpause_container(container: Any) -> None:

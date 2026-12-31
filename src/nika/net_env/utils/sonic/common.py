@@ -13,77 +13,31 @@ holds the routing protocols.
 
 from __future__ import annotations
 
-import fcntl
-import re
 import subprocess
 import time
 from collections.abc import Iterable, Mapping
 
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
-
-# The mirror preserves the filesystem of SONiC 202505 build 1238524.
-IMAGE = "docker-sonic-vs:202505-1238524"
-SOURCE_IMAGE = (
-    "ghcr.io/zhihao1998/docker-sonic-vs"
-    "@sha256:1f8b1410814ec2040dbeb8f6c8e39dfe411b0f0afa9d7544fd428b24c5680138"
-)
-
-KIND = "sonic-vs"
-PLATFORM = "x86_64-kvm_x86_64-r0"
-HWSKU = "Force10-S6000"
-HWSKU_DIR = f"/usr/share/sonic/device/{PLATFORM}/{HWSKU}"
-# Read-only bind of the node's generated files.
-CONFIG_DIR = "/etc/sonic/startup"
-PORT_MTU = 9100
-# Memory one SONiC router needs, with headroom: Firecracker lab images of the
-# SNDlib ISPs on SONiC use 2.4-2.9 GiB for 10-11 routers and as many hosts.
-ROUTER_MEMORY_MIB = 256
-# CPU one SONiC router needs, millicores, with headroom. isp_pdh's 11 routers
-# idle near 0.3 cores and hold 2.5-3.5 cores after a short start spike.
-ROUTER_CPU_MILLIS = 250
-
-BOOT_TIMEOUT_SEC = 900
-
-_CONTAINER_IFACE = re.compile(r"eth([1-9][0-9]*)")
-_PORT = re.compile(r"Ethernet(0|[1-9][0-9]*)")
-
-
-def sonic_port(container_iface: str) -> str:
-    """Map container data interface ``eth{k}`` to SONiC port ``Ethernet{4(k-1)}``."""
-    match = _CONTAINER_IFACE.fullmatch(container_iface)
-    if not match:
-        raise ValueError(f"Not a SONiC-VS data interface: {container_iface!r}")
-    return f"Ethernet{4 * (int(match[1]) - 1)}"
-
-
-def container_iface(port: str) -> str:
-    """Invert :func:`sonic_port`."""
-    match = _PORT.fullmatch(port)
-    if not match or int(match[1]) % 4:
-        raise ValueError(f"Not a SONiC-VS port: {port!r}")
-    return f"eth{int(match[1]) // 4 + 1}"
+from nika.platforms.sonic.common import BOOT_TIMEOUT_SEC
+from nika.platforms.sonic.common import IMAGE as IMAGE
+from nika.platforms.sonic.common import SOURCE_IMAGE as SOURCE_IMAGE
+from nika.utils.locks import host_file_lock
 
 
 def ensure_sonic_image(image: str = IMAGE) -> None:
     """Pull the SONiC-VS mirror by digest and apply the local tag if missing."""
     if image_exists(image):
         return
-    from nika.config import CACHE_DIR
+    from nika.config import cache_dir
 
-    cache = CACHE_DIR / "vendor" / "sonic"
-    cache.mkdir(parents=True, exist_ok=True)
-    with (cache / "image.lock").open("a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            if image_exists(image):
-                return
-            subprocess.run(
-                ["docker", "pull", "--platform", "linux/amd64", SOURCE_IMAGE],
-                check=True,
-            )
-            subprocess.run(["docker", "tag", SOURCE_IMAGE, image], check=True)
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    with host_file_lock(cache_dir() / "vendor" / "sonic" / "image.lock"):
+        if image_exists(image):
+            return
+        subprocess.run(
+            ["docker", "pull", "--platform", "linux/amd64", SOURCE_IMAGE],
+            check=True,
+        )
+        subprocess.run(["docker", "tag", SOURCE_IMAGE, image], check=True)
 
 
 # Services that must run once SONiC's start.sh has finished.
@@ -103,11 +57,11 @@ def _boot_state(runtime, node: str) -> str:
     output = runtime.exec(
         node, "supervisorctl status start.sh " + " ".join(BOOT_SERVICES), timeout=20
     )
-    states = dict(
-        line.split()[:2]
-        for line in (output or "").splitlines()
-        if len(line.split()) > 1
-    )
+    states = {}
+    for line in (output or "").splitlines():
+        fields = line.split()
+        if len(fields) > 1:
+            states[fields[0]] = fields[1]
     if states.get("start.sh") != "EXITED":
         return "booting"
     pending = False
@@ -165,7 +119,7 @@ def activate_sonic_routers(
 
 def align_saved_configs(runtime, routers: Iterable[str], timestamp: float) -> None:
     """Save current CONFIG_DB on each router and align saved-file metadata."""
-    from nika.runtime.shared.config_files import rewrite_saved_config_files
+    from nika.platforms.exec_helpers import rewrite_saved_config_files
     from nika.utils.parallel import bounded_parallel_map
 
     def save(node):

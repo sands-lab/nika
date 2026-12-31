@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import pytest
 
-from nika.net_env.utils.routeros.common import IMAGE as ROUTEROS_IMAGE
-from nika.net_env.utils.iosxr.common import IMAGE as XRD_IMAGE
+from nika.platforms.iosxr.common import IMAGE as XRD_IMAGE
+from nika.platforms.routeros.common import IMAGE as ROUTEROS_IMAGE
 from nika.runtime.factory import resolve_backend
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.prerequisites import (
-    containerlab_prerequisites,
-    docker_available,
+    commands_available,
     docker_image_available,
     linux_vrf_available,
-    privileged_lab_supported,
 )
 from tests.support.scenario_e2e import ScenarioE2ECase, run_scenario_e2e
 
-pytestmark = [pytest.mark.e2e, pytest.mark.nightly]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.nightly,
+    pytest.mark.usefixtures("docker_daemon"),
+]
 
 _VENDOR_IMAGES = {
     "iosxr_simple_bgp": XRD_IMAGE,
@@ -99,9 +101,7 @@ _ISP_CASES = (
 )
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
-class KatharaScenarioE2ETest(IntegrationTestCase):
-    @pytest.mark.parametrize("case", _KATHARA_CASES, ids=_case_id)
+class _ScenarioDeployment(IntegrationTestCase):
     def test_evaluate_scenario(self, case: ScenarioE2ECase) -> None:
         image = _vendor_image(case)
         if image and not docker_image_available(image):
@@ -124,71 +124,26 @@ class KatharaScenarioE2ETest(IntegrationTestCase):
             self._close_session(session_id)
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
-@pytest.mark.skipif(
-    not privileged_lab_supported(),
-    reason="Privileged k3s containers require Docker access",
-)
-class K8sScenarioE2ETest(IntegrationTestCase):
-    @pytest.mark.parametrize("case", _K8S_CASES, ids=lambda c: c.scenario)
-    def test_evaluate_scenario(self, case: ScenarioE2ECase) -> None:
-        session_id = self._start_env(case.scenario, list(case.env_run_args))
-        try:
-            row = self._assert_session_ready(session_id, case.scenario)
-            kwargs = self._scenario_kwargs(session_id)
-            run_scenario_e2e(
-                case,
-                session_id=session_id,
-                scenario_kwargs={
-                    **kwargs,
-                    "backend": resolve_backend(row),
-                },
-            )
-        finally:
-            self._close_session(session_id)
+# Nightly jobs select these deployment groups by class name.
+@pytest.mark.parametrize("case", _KATHARA_CASES, ids=_case_id)
+class KatharaScenarioE2ETest(_ScenarioDeployment):
+    pass
+
+
+@pytest.mark.parametrize("case", _K8S_CASES, ids=_case_id)
+class K8sScenarioE2ETest(_ScenarioDeployment):
+    pass
 
 
 @pytest.mark.skipif(
-    not containerlab_prerequisites(),
-    reason="containerlab, gnmic, or Docker not available",
+    not commands_available("clab", "gnmic"),
+    reason="containerlab or gnmic not available",
 )
-class Min3ClosScenarioE2ETest(IntegrationTestCase):
-    @pytest.mark.parametrize("case", _CLAB_CASES, ids=lambda c: c.scenario)
-    def test_evaluate_scenario(self, case: ScenarioE2ECase) -> None:
-        session_id = self._start_env(case.scenario, list(case.env_run_args))
-        try:
-            row = self._assert_session_ready(session_id, case.scenario)
-            kwargs = self._scenario_kwargs(session_id)
-            run_scenario_e2e(
-                case,
-                session_id=session_id,
-                scenario_kwargs={
-                    **kwargs,
-                    "backend": resolve_backend(row),
-                },
-            )
-        finally:
-            self._close_session(session_id)
+@pytest.mark.parametrize("case", _CLAB_CASES, ids=_case_id)
+class Min3ClosScenarioE2ETest(_ScenarioDeployment):
+    pass
 
 
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
-class IspScenarioE2ETest(IntegrationTestCase):
-    @pytest.mark.parametrize("case", _ISP_CASES, ids=_case_id)
-    def test_evaluate_scenario(self, case: ScenarioE2ECase) -> None:
-        image = _vendor_image(case)
-        if image and not docker_image_available(image):
-            pytest.skip(f"Vendor image {image} not installed locally")
-        session_id = self._start_env(case.scenario, list(case.env_run_args))
-        try:
-            row = self._assert_session_ready(session_id, case.scenario)
-            kwargs = self._scenario_kwargs(session_id)
-            run_scenario_e2e(
-                case,
-                session_id=session_id,
-                scenario_kwargs={
-                    **kwargs,
-                    "backend": resolve_backend(row),
-                },
-            )
-        finally:
-            self._close_session(session_id)
+@pytest.mark.parametrize("case", _ISP_CASES, ids=_case_id)
+class IspScenarioE2ETest(_ScenarioDeployment):
+    pass

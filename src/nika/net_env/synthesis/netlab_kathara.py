@@ -7,7 +7,8 @@ from ipaddress import IPv4Address, IPv4Interface
 from pathlib import Path
 
 from nika.net_env.synthesis.configuration import RouterConfigs
-from nika.net_env.synthesis.netlab import run_netlab
+from nika.net_env.synthesis.design import DesignInterface, DesignRouter, RoutingDesign
+from nika.net_env.synthesis.netlab import export_rules, run_netlab
 from nika.net_env.synthesis.parameters import RoutingParameters
 
 
@@ -42,7 +43,7 @@ def netlab_base_topology(node_count: int) -> dict:
     }
 
 
-def routing_design(env):
+def routing_design(env) -> RoutingDesign:
     design = getattr(env, "routing_design", None)
     if design is None or not design.routers:
         raise ValueError(
@@ -51,7 +52,9 @@ def routing_design(env):
     return design
 
 
-def _bgp_policies(router, solved):
+def _bgp_policies(
+    router: DesignRouter, solved: RoutingParameters
+) -> tuple[dict, dict, dict]:
     """Return the router's prefix lists and policies with solved values bound."""
     prefix_lists = {
         name: [
@@ -93,18 +96,17 @@ def _bgp_policies(router, solved):
             continue
         if peer.export_policy:
             raise ValueError("Completion cannot replace an existing export policy")
-        policy = []
-        for seq, term in enumerate(terms):
-            key = f"NC_PFX_{index}_{seq}"
-            prefix_lists[key] = [{"ipv4": term.prefix}]
-            policy.append(
-                {
-                    "action": "permit" if term.permit else "deny",
-                    "match": {"prefix": key},
-                }
-            )
-        policies[f"NC_OUT_{index}"] = policy
+        policies[f"NC_OUT_{index}"] = export_rules(
+            prefix_lists, terms, f"NC_PFX_{index}_"
+        )
         bindings[peer.address]["out"] = f"NC_OUT_{index}"
+    _bind_imports(router, solved, prefix_lists, policies)
+    return prefix_lists, policies, bindings
+
+
+def _bind_imports(
+    router: DesignRouter, solved: RoutingParameters, prefix_lists: dict, policies: dict
+) -> None:
     preferences = defaultdict(list)
     for p in solved.import_preferences:
         if p.node == router.name:
@@ -126,7 +128,9 @@ def _bgp_policies(router, solved):
         # Exact-prefix rules precede the designed policy, which keeps
         # prefixes outside the declared completion scope.
         exact = []
-        for seq, term in enumerate(sorted(solved_terms, key=lambda t: t.prefix), 1):
+        for seq, term in enumerate(
+            sorted(solved_terms, key=lambda t: t.prefix or ""), 1
+        ):
             name = f"NC-IN-{interface}-{seq}"
             prefix_lists[name] = [{"ipv4": term.prefix, "action": "permit"}]
             entry = {
@@ -137,10 +141,124 @@ def _bgp_policies(router, solved):
                 entry["set"] = {"locpref": term.local_preference}
             exact.append(entry)
         policies[peer.import_policy] = exact + policy
-    return prefix_lists, policies, bindings
 
 
-def kathara_topology(env, parameters=None, *, as_frr=False):
+def _router_node(
+    router: DesignRouter, native: dict, solved: RoutingParameters
+) -> tuple[dict, dict]:
+    name = router.name
+    node: dict = {"loopback": False, "module": []}
+    if router.runs_ospf:
+        node.update({"ospf.router_id": router.router_id})
+        node["module"].append("ospf")
+    bindings = {}
+    external = any(p.remote_as != router.asn for p in router.neighbors)
+    if external and router.ebgp_requires_policy and name not in native:
+        # The pinned FRR template always disables RFC 8212 enforcement.
+        raise ValueError(
+            f"netlab cannot generate {name}: its design requires eBGP policies"
+        )
+    if router.neighbors:
+        node.update(
+            {
+                "bgp.as": router.asn,
+                "bgp.router_id": router.router_id,
+                "bgp.advertise": [{"ipv4": p} for p in router.bgp_networks],
+            }
+        )
+        node["module"] += ["bgp", "routing"]
+        prefix_lists, policies, bindings = _bgp_policies(router, solved)
+        if policies:
+            node["routing"] = {"prefix": prefix_lists, "policy": policies}
+    if router.debug and name not in native:
+        node["frr.debug"] = list(router.debug)
+    if name in native:
+        node["device"] = native[name].netlab_device
+        if router.static_routes:
+            # FRR routers keep these routes in their Linux startup.
+            if "routing" not in node["module"]:
+                node["module"].append("routing")
+            node["routing.static"] = [
+                {"ipv4": prefix, "nexthop": {"ipv4": via}}
+                for prefix, via in router.static_routes
+            ]
+    return node, bindings
+
+
+def _routed_endpoint(
+    router: DesignRouter,
+    interface: DesignInterface,
+    native: dict,
+    costs: dict[tuple[str, str], int],
+    bindings: dict,
+) -> dict:
+    name = router.name
+    endpoint: dict = {
+        "node": name,
+        "ifname": native[name].interface(interface.name)
+        if name in native
+        else interface.name,
+        "ipv4": interface.address,
+    }
+    area = router.ospf_area(interface)
+    if area is not None:
+        endpoint["ospf"] = {"area": area, "passive": False}
+        cost = costs.get((name, interface.name))
+        # Without a solved cost, keep FRR's bandwidth-derived default,
+        # as the native configuration does.
+        if cost is not None:
+            endpoint["ospf"]["cost"] = cost
+    elif router.runs_ospf:
+        endpoint["ospf"] = False
+    if router.neighbors:
+        endpoint["bgp.advertise"] = False
+        network = IPv4Interface(interface.address).network
+        peer = next(
+            (
+                p
+                for p in router.neighbors
+                if p.interface == interface.name
+                or (p.interface is None and IPv4Address(p.address) in network)
+            ),
+            None,
+        )
+        if peer is not None:
+            policy = {k: v for k, v in bindings[peer.address].items() if v}
+            if policy:
+                endpoint["bgp.policy"] = policy
+    return endpoint
+
+
+def _bind_links(topology: dict, links: dict, tunnels: dict) -> None:
+    for key, endpoints in links.items():
+        link = {
+            "type": {1: "stub", 2: "p2p"}.get(len(endpoints), "lan"),
+            "interfaces": endpoints,
+        }
+        if key in tunnels:
+            if not all("tunnel" in endpoint for endpoint in endpoints):
+                raise ValueError(f"WireGuard tunnel {key} needs two FRR endpoints")
+            link.update(tunnels[key])
+        topology["links"].append(link)
+    if tunnels:
+        topology["plugin"] = [*topology.get("plugin", []), "tunnel.wireguard"]
+        link_ids = {}
+        for index, link in enumerate(topology["links"], start=1):
+            for endpoint in link["interfaces"]:
+                link_ids[(endpoint["node"], endpoint["ifname"])] = (link, index)
+        for link in topology["links"]:
+            for endpoint in link["interfaces"]:
+                if "tunnel" in endpoint:
+                    source, index = link_ids[
+                        (endpoint["node"], endpoint["tunnel"]["source"])
+                    ]
+                    source["linkid"] = f"link{index}"
+                    endpoint["tunnel"]["source"] = {"linkid": f"link{index}"}
+
+
+def kathara_topology(
+    env, parameters: dict | RoutingParameters | None = None, *, as_frr: bool = False
+) -> tuple[dict, set[tuple[str, str, int]]]:
     """Compile the recorded routing design with the solved values.
 
     This input adapter covers Ethernet OSPF areas, eBGP fabrics and eBGP over
@@ -164,84 +282,16 @@ def kathara_topology(env, parameters=None, *, as_frr=False):
     links = defaultdict(list)
     tunnels = {}
     sessions = set()
-    has_bgp = False
     for router in design.routers.values():
         name = router.name
-        node = {"loopback": False, "module": []}
-        if router.runs_ospf:
-            node.update({"ospf.router_id": router.router_id})
-            node["module"].append("ospf")
-        bindings = {}
-        external = any(p.remote_as != router.asn for p in router.neighbors)
-        if external and router.ebgp_requires_policy and name not in native:
-            # The pinned FRR template always disables RFC 8212 enforcement.
-            raise ValueError(
-                f"netlab cannot generate {name}: its design requires eBGP policies"
-            )
-        if router.neighbors:
-            node.update(
-                {
-                    "bgp.as": router.asn,
-                    "bgp.router_id": router.router_id,
-                    "bgp.advertise": [{"ipv4": p} for p in router.bgp_networks],
-                }
-            )
-            node["module"] += ["bgp", "routing"]
-            has_bgp = True
-            sessions |= {(name, p.address, p.remote_as) for p in router.neighbors}
-            prefix_lists, policies, bindings = _bgp_policies(router, solved)
-            if policies:
-                node["routing"] = {"prefix": prefix_lists, "policy": policies}
-        if router.debug and name not in native:
-            node["frr.debug"] = list(router.debug)
-        if name in native:
-            node["device"] = native[name].netlab_device
-            if router.static_routes:
-                # FRR routers keep these routes in their Linux startup.
-                if "routing" not in node["module"]:
-                    node["module"].append("routing")
-                node["routing.static"] = [
-                    {"ipv4": prefix, "nexthop": {"ipv4": via}}
-                    for prefix, via in router.static_routes
-                ]
+        node, bindings = _router_node(router, native, solved)
+        sessions |= {(name, p.address, p.remote_as) for p in router.neighbors}
         topology["nodes"][name] = node
         for interface in router.interfaces:
             if interface.vrf is not None:
                 # Business VRFs stay with NIKA; see the retained statements.
                 continue
-            endpoint = {
-                "node": name,
-                "ifname": native[name].interface(interface.name)
-                if name in native
-                else interface.name,
-                "ipv4": interface.address,
-            }
-            area = router.ospf_area(interface)
-            if area is not None:
-                endpoint["ospf"] = {"area": area, "passive": False}
-                cost = costs.get((name, interface.name))
-                # Without a solved cost, keep FRR's bandwidth-derived default,
-                # as the native configuration does.
-                if cost is not None:
-                    endpoint["ospf"]["cost"] = cost
-            elif router.runs_ospf:
-                endpoint["ospf"] = False
-            if router.neighbors:
-                endpoint["bgp.advertise"] = False
-                network = IPv4Interface(interface.address).network
-                peer = next(
-                    (
-                        p
-                        for p in router.neighbors
-                        if p.interface == interface.name
-                        or (p.interface is None and IPv4Address(p.address) in network)
-                    ),
-                    None,
-                )
-                if peer is not None:
-                    policy = {k: v for k, v in bindings[peer.address].items() if v}
-                    if policy:
-                        endpoint["bgp.policy"] = policy
+            endpoint = _routed_endpoint(router, interface, native, costs, bindings)
             # NIKA owns access bridges. Only their routed IPv4 endpoints enter
             # the routing sketch; L2/DHCP remain runtime concerns.
             key = interface.link if interface.link else (name, interface.name)
@@ -265,7 +315,7 @@ def kathara_topology(env, parameters=None, *, as_frr=False):
                     },
                     "mtu": wireguard.mtu,
                 }
-    if has_bgp:
+    if sessions:
         topology.update(
             {
                 "plugin": ["bgp.policy"],
@@ -276,34 +326,7 @@ def kathara_topology(env, parameters=None, *, as_frr=False):
                 },
             }
         )
-    for key, endpoints in links.items():
-        link = {
-            "type": "p2p"
-            if len(endpoints) == 2
-            else "stub"
-            if len(endpoints) == 1
-            else "lan",
-            "interfaces": endpoints,
-        }
-        if key in tunnels:
-            if not all("tunnel" in endpoint for endpoint in endpoints):
-                raise ValueError(f"WireGuard tunnel {key} needs two FRR endpoints")
-            link.update(tunnels[key])
-        topology["links"].append(link)
-    if tunnels:
-        topology["plugin"] = [*topology.get("plugin", []), "tunnel.wireguard"]
-        link_ids = {}
-        for index, link in enumerate(topology["links"], start=1):
-            for endpoint in link["interfaces"]:
-                link_ids[(endpoint["node"], endpoint["ifname"])] = (link, index)
-        for link in topology["links"]:
-            for endpoint in link["interfaces"]:
-                if "tunnel" in endpoint:
-                    source, index = link_ids[
-                        (endpoint["node"], endpoint["tunnel"]["source"])
-                    ]
-                    source["linkid"] = f"link{index}"
-                    endpoint["tunnel"]["source"] = {"linkid": f"link{index}"}
+    _bind_links(topology, links, tunnels)
     return topology, sessions
 
 

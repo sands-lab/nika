@@ -103,7 +103,7 @@ def _hardened_coroutine(tool_name: str, coro_fn):
             return await coro_fn(*args, **kwargs)
         except ToolException:
             raise
-        except Exception as exc:  # noqa: BLE001 - includes ExceptionGroup
+        except Exception as exc:
             raise ToolException(
                 f"MCP tool '{tool_name}' failed with a transport error "
                 f"({_flatten_exception(exc)}). Any result was lost; retry the "

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -11,22 +10,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from nika.agents.sandbox.config import resolve_sandbox_config
+from nika.agents.sandbox.sbx.backend import SbxBackend
 from nika.agents.sandbox.sbx.client import (
     ensure_sbx_ready,
     run_sbx_checked,
     run_sbx_optional,
-    sbx_available,
     sbx_authenticated,
+    sbx_available,
 )
 from nika.agents.sandbox.sbx.policy import (
     allow_mcp_gateway,
     deny_mcp_gateway,
     sanitize_sandbox_name,
 )
-from nika.agents.sandbox.sbx.backend import SbxBackend
 from nika.agents.sandbox.workspace import prepare_workspace
 from nika.mcp.gateway.lifecycle import (
-    ENV_GATEWAY_AGENT_URL,
     mcp_gateway_for_session,
 )
 from nika.utils.session_store import SessionStore
@@ -83,6 +81,38 @@ def sandbox_provider_credential_available(
     return provider == "openai" and CodexLogin.load() is not None
 
 
+def assert_sandbox_artifacts(session_dir: Path, agent_type: str) -> str:
+    """Check the saved manifest and confirm that the sandbox left no credentials."""
+    from nika.agents.registry import get_agent_spec
+
+    manifest = session_dir / "sandbox_manifest.json"
+    assert manifest.is_file(), f"missing sandbox manifest under {session_dir}"
+    text = manifest.read_text(encoding="utf-8")
+    expected = get_agent_spec(agent_type).class_path
+    assert json.loads(text)["agent_class"] == expected, (
+        f"expected {expected} in {manifest}"
+    )
+    for key in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"):
+        assert key not in text, f"{key} leaked into {manifest}"
+    for name in (
+        ".sandbox_run",
+        "codex_workspace",
+        "claude_workspace",
+        "opencode_workspace",
+        "dsh_workspace",
+        "codex_sdk_workspace",
+        "claude_sdk_workspace",
+    ):
+        assert not (session_dir / name).exists(), (
+            f"leftover workspace: {session_dir / name}"
+        )
+    for path in session_dir.rglob("*"):
+        assert path.name not in {"auth.json", ".credentials.json", ".host_auth"}, (
+            f"credential file leaked into results: {path}"
+        )
+    return text
+
+
 def run_security_probe_with_gateway(session_id: str = "sandbox-security-test") -> None:
     """Start a gateway and verify native sbx sandbox probes against it."""
     if not sandbox_runtime_available():
@@ -92,7 +122,10 @@ def run_security_probe_with_gateway(session_id: str = "sandbox-security-test") -
 
     ensure_sbx_ready()
 
-    sandbox_name = sanitize_sandbox_name(session_id)
+    from nika.utils.agent_session_id import make_agent_session_id
+
+    agent_id = make_agent_session_id()
+    sandbox_name = sanitize_sandbox_name(agent_id)
     agent_host = SbxBackend.gateway_agent_host
     agent_type = "cli.codex"
     sbx_agent = "shell"
@@ -106,6 +139,7 @@ def run_security_probe_with_gateway(session_id: str = "sandbox-security-test") -
             json.dumps(
                 {
                     "session_id": session_id,
+                    "agent_session_id": agent_id,
                     "scenario_name": "simple_bgp",
                     "backend": "kathara",
                     "status": "running",
@@ -119,7 +153,7 @@ def run_security_probe_with_gateway(session_id: str = "sandbox-security-test") -
         host_probe.write_text("host-only", encoding="utf-8")
 
         manifest = {
-            "session_id": session_id,
+            "session_id": agent_id,
             "session_dir": str(session_dir),
             "agent_type": agent_type,
             "model": "gpt-5.4-mini",
@@ -131,7 +165,7 @@ def run_security_probe_with_gateway(session_id: str = "sandbox-security-test") -
             session_dir=session_dir,
             task_json=json.dumps(manifest),
             runtime_env={},
-            agent_session_id=session_id,
+            agent_session_id=agent_id,
             enable_skills=False,
             workspace_dir=Path(tmp) / "agent_workspace",
         )
@@ -144,6 +178,7 @@ def run_security_probe_with_gateway(session_id: str = "sandbox-security-test") -
         store.create_session(
             {
                 "session_id": session_id,
+                "agent_session_id": agent_id,
                 "lab_name": f"security-probe-{session_id}",
                 "scenario_name": "simple_bgp",
                 "scenario_topo_size": None,
@@ -161,7 +196,8 @@ def run_security_probe_with_gateway(session_id: str = "sandbox-security-test") -
                 sandbox_agent_host=agent_host,
                 backend="kathara",
             ) as gateway_manager:
-                gateway_url = os.environ[ENV_GATEWAY_AGENT_URL]
+                gateway_url = gateway_manager.agent_url
+                assert gateway_url
                 manifest["mcp_gateway_agent_url"] = gateway_url
                 workspace.task_path.write_text(
                     json.dumps(manifest, indent=2),
@@ -232,7 +268,7 @@ def run_cross_sandbox_isolation_probe() -> None:
     sandbox_name = sanitize_sandbox_name(session_id)
 
     class _HealthHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             body = b'{"status":"ok"}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -240,7 +276,7 @@ def run_cross_sandbox_isolation_probe() -> None:
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, format: str, *args) -> None:  # noqa: A003
+        def log_message(self, format: str, *args) -> None:
             return
 
     servers: list[ThreadingHTTPServer] = []

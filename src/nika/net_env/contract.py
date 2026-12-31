@@ -39,7 +39,7 @@ class NetworkEntity(ContractModel):
     node: str | None = None
 
     @model_validator(mode="after")
-    def validate_address(self) -> "NetworkEntity":
+    def validate_address(self) -> NetworkEntity:
         if self.kind == "prefix":
             if self.address is None:
                 raise ValueError("prefix entities require an IPv4 prefix")
@@ -61,7 +61,7 @@ class SelectorCatalog(ContractModel):
     groups: dict[str, tuple[str, ...]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def validate_references(self) -> "SelectorCatalog":
+    def validate_references(self) -> SelectorCatalog:
         names = [entity.name for entity in self.entities]
         if len(names) != len(set(names)):
             raise ValueError("selector catalog entity names must be unique")
@@ -96,7 +96,7 @@ class TrafficSelector(ContractModel):
     destination_port: int | None = Field(default=None, ge=1, le=65535)
 
     @model_validator(mode="after")
-    def validate_port(self) -> "TrafficSelector":
+    def validate_port(self) -> TrafficSelector:
         if self.round_trip and self.protocol != "icmp":
             raise ValueError("Round-trip packet checks currently require ICMP")
         if self.protocol in {"tcp", "udp"} and self.destination_port is None:
@@ -111,7 +111,7 @@ class PathConstraint(ContractModel):
     must_avoid: tuple[str, ...] = ()
 
     @model_validator(mode="after")
-    def validate_nodes(self) -> "PathConstraint":
+    def validate_nodes(self) -> PathConstraint:
         overlap = set(self.must_traverse) & set(self.must_avoid)
         if overlap:
             raise ValueError(
@@ -152,7 +152,7 @@ class AdjacencyExpectation(ContractModel):
         return values
 
     @model_validator(mode="after")
-    def validate_protocol_fields(self) -> "AdjacencyExpectation":
+    def validate_protocol_fields(self) -> AdjacencyExpectation:
         if self.protocol == "bgp":
             if self.local_asn is None or self.remote_asn is None:
                 raise ValueError("BGP adjacency requires local_asn and remote_asn")
@@ -283,7 +283,7 @@ class ValidationIntent(ContractModel):
     route_next_hops: RouteNextHopsExpectation | None = None
 
     @model_validator(mode="after")
-    def validate_property_shape(self) -> "ValidationIntent":
+    def validate_property_shape(self) -> ValidationIntent:
         expected_by_property = {
             "reachability": "reachable",
             "isolation": "unreachable",
@@ -356,7 +356,7 @@ class ValidationContract(ContractModel):
     intents: tuple[ValidationIntent, ...]
 
     @model_validator(mode="after")
-    def validate_intent_ids(self) -> "ValidationContract":
+    def validate_intent_ids(self) -> ValidationContract:
         ids = [intent.id for intent in self.intents]
         if len(ids) != len(set(ids)):
             raise ValueError("intent IDs must be unique")
@@ -381,7 +381,7 @@ class ValidationContract(ContractModel):
         return target
 
     @classmethod
-    def load(cls, path: str | Path) -> "ValidationContract":
+    def load(cls, path: str | Path) -> ValidationContract:
         return cls.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
@@ -395,7 +395,7 @@ class ValidationResult(ContractModel):
     duration_ms: float = Field(ge=0)
 
     @model_validator(mode="after")
-    def validate_support_status(self) -> "ValidationResult":
+    def validate_support_status(self) -> ValidationResult:
         if self.supported == (self.status == "unsupported"):
             raise ValueError("unsupported status must match supported=false")
         return self
@@ -442,7 +442,7 @@ class ValidationReport(ContractModel):
         *,
         sanity: Iterable[ValidationSanityResult] = (),
         metadata: dict[str, Any] | None = None,
-    ) -> "ValidationReport":
+    ) -> ValidationReport:
         rows = tuple(results)
         sanity_rows = tuple(sanity)
         levels = {intent.id: intent.level for intent in contract.intents}
@@ -497,7 +497,7 @@ class ValidationReport(ContractModel):
         return target
 
     @classmethod
-    def load(cls, path: str | Path) -> "ValidationReport":
+    def load(cls, path: str | Path) -> ValidationReport:
         return cls.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 

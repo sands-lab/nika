@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
-import pytest
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from nika.failures.forwarding_encapsulation_policy.wireguard import (
+    WRONG_HUB_PEER_PUBLIC_KEY,
+    allowed_ips_for_spoke_hub_peer,
+)
 from nika.net_env.enterprise_branch.addressing import edge_name_for
 from nika.net_env.enterprise_branch.topology import (
     SCALE,
     build_topo_spec,
     primary_hq_peer_targets,
     remote_advertised_prefixes_for_spoke,
-    single_path_hq_peer_targets,
 )
 from nika.net_env.enterprise_branch.wireguard import (
     load_key_pairs,
-)
-from nika.problems.forwarding_encapsulation_policy.wireguard import (
-    WRONG_HUB_PEER_PUBLIC_KEY,
-    allowed_ips_for_spoke_hub_peer,
 )
 
 pytestmark = pytest.mark.unit
@@ -32,8 +32,7 @@ pytestmark = pytest.mark.unit
 def test_restore_selects_linux_tunnels_and_peer_probes(size, profile):
     from nika.net_env.enterprise_branch.lab import EnterpriseBranch
 
-    with patch("nika.net_env.enterprise_branch.lab.Kathara.get_instance"):
-        env = EnterpriseBranch(topo_size=size, device_profile=profile)
+    env = EnterpriseBranch(topo_size=size, device_profile=profile)
     runtime = MagicMock()
     env.runtime = runtime
     with (
@@ -86,51 +85,61 @@ def test_wrong_hub_peer_key_is_not_a_lab_edge_key() -> None:
     assert WRONG_HUB_PEER_PUBLIC_KEY not in used
 
 
-def test_scale_diffs_roles_and_counts() -> None:
+def test_topology_by_size(subtests) -> None:
+    # Later builds must leave earlier sites and tunnels intact.
     specs = {size: build_topo_spec(size) for size in ("s", "m", "l")}
     for size, spec in specs.items():
-        assert spec.providers == ("isp1", "isp2")
-        assert set(spec.sites) >= {"hq", "dc2"}
-        assert spec.sites["hq"].lans[0].role == "corp"
-        hq_roles = {lan.role for lan in spec.sites["hq"].lans}
-        dc2_roles = {lan.role for lan in spec.sites["dc2"].lans}
-        expected_hub = set(SCALE[size].hub_roles)
-        expected_branch = set(SCALE[size].branch_roles)
-        assert hq_roles == expected_hub
-        assert dc2_roles == expected_hub
-        if size == "s":
-            assert "iot" not in hq_roles
-        else:
-            assert "iot" in hq_roles
-        assert spec.sites["hq"].wan_providers == ("isp1", "isp2")
-        assert SCALE[size].branches == len(spec.branch_names())
-        assert spec.hosts_per_lan == SCALE[size].hosts_per_lan
-        for br in spec.branch_names():
-            roles = {lan.role for lan in spec.sites[br].lans}
-            assert roles == expected_branch
-            assert spec.sites[br].wan_providers == ("isp1", "isp2")
-            corp = next(lan for lan in spec.sites[br].lans if lan.role == "corp")
-            assert len(corp.host_names) == SCALE[size].hosts_per_lan
-            for lan in spec.sites[br].lans:
-                assert lan.vrf == f"vrf_{lan.role}"
-        # Same tunnel kinds per branch + hub interconnect.
-        branch_tunnels = [
-            t for t in spec.tunnels if t.local_site in spec.branch_names()
-        ]
-        assert len(branch_tunnels) == SCALE[size].branches * 3
-        hub_ic = [
-            t for t in spec.tunnels if t.local_site == "hq" and t.remote_site == "dc2"
-        ]
-        assert len(hub_ic) == 2
+        with subtests.test(size=size, msg="site roles and tunnel counts"):
+            _assert_site_roles_and_tunnels(size, spec)
+        with subtests.test(size=size, msg="deterministic topology and prefixes"):
+            rebuilt = build_topo_spec(size)
+            assert spec == rebuilt
+            assert spec.advertised_prefixes() == rebuilt.advertised_prefixes()
+            assert spec.local_only_prefixes() == rebuilt.local_only_prefixes()
+
+    with subtests.test(size="s", msg="local prefixes"):
+        local = specs["s"].local_only_prefixes()
+        assert "10.0.40.0/24" in local
+        assert "10.0.10.0/24" not in local
+    with subtests.test(size="m", msg="local prefixes"):
+        local = specs["m"].local_only_prefixes()
+        assert "10.0.30.0/24" in local  # HQ IoT
+        assert set(local).isdisjoint(specs["m"].advertised_prefixes())
 
 
-def test_topo_build_is_deterministic() -> None:
-    for size in ("s", "m", "l"):
-        a = build_topo_spec(size)
-        b = build_topo_spec(size)
-        assert a == b
-        assert a.advertised_prefixes() == b.advertised_prefixes()
-        assert a.local_only_prefixes() == b.local_only_prefixes()
+def _assert_site_roles_and_tunnels(size, spec) -> None:
+    assert spec.providers == ("isp1", "isp2")
+    assert set(spec.sites) >= {"hq", "dc2"}
+    assert spec.sites["hq"].lans[0].role == "corp"
+    hq_roles = {lan.role for lan in spec.sites["hq"].lans}
+    dc2_roles = {lan.role for lan in spec.sites["dc2"].lans}
+    expected_hub = set(SCALE[size].hub_roles)
+    expected_branch = set(SCALE[size].branch_roles)
+    assert hq_roles == expected_hub
+    assert dc2_roles == expected_hub
+    if size == "s":
+        assert "iot" not in hq_roles
+    else:
+        assert "iot" in hq_roles
+    assert spec.sites["hq"].wan_providers == ("isp1", "isp2")
+    branches = spec.branch_names()
+    assert SCALE[size].branches == len(branches)
+    assert spec.hosts_per_lan == SCALE[size].hosts_per_lan
+    for br in branches:
+        roles = {lan.role for lan in spec.sites[br].lans}
+        assert roles == expected_branch
+        assert spec.sites[br].wan_providers == ("isp1", "isp2")
+        corp = next(lan for lan in spec.sites[br].lans if lan.role == "corp")
+        assert len(corp.host_names) == SCALE[size].hosts_per_lan
+        for lan in spec.sites[br].lans:
+            assert lan.vrf == f"vrf_{lan.role}"
+    # Same tunnel kinds per branch + hub interconnect.
+    branch_tunnels = [t for t in spec.tunnels if t.local_site in branches]
+    assert len(branch_tunnels) == SCALE[size].branches * 3
+    hub_ic = [
+        t for t in spec.tunnels if t.local_site == "hq" and t.remote_site == "dc2"
+    ]
+    assert len(hub_ic) == 2
 
 
 def test_primary_hq_peer_targets_by_size() -> None:
@@ -145,8 +154,6 @@ def test_primary_hq_peer_targets_by_size() -> None:
         ("br4_edge", "wg_hq"),
     ]
     assert len(primary_hq_peer_targets("l")) == 8
-    # Alias: no single-path spokes under full redundancy.
-    assert single_path_hq_peer_targets("s") == primary_hq_peer_targets("s")
 
 
 def test_allowed_ips_omits_one_remote_prefix() -> None:
@@ -185,21 +192,8 @@ def test_remote_advertised_prefixes_for_spoke() -> None:
     assert "10.0.40.0/24" not in remotes  # guest not advertised
 
 
-def test_local_only_prefixes_exclude_overlay() -> None:
-    spec_s = build_topo_spec("s")
-    assert "10.0.40.0/24" in spec_s.local_only_prefixes()
-    assert "10.0.10.0/24" not in spec_s.local_only_prefixes()
-    spec_m = build_topo_spec("m")
-    assert "10.0.30.0/24" in spec_m.local_only_prefixes()  # hq iot
-    assert all(
-        p not in spec_m.advertised_prefixes() for p in spec_m.local_only_prefixes()
-    )
-
-
 def test_edge_frr_vrf_import_stable() -> None:
-    from nika.net_env.enterprise_branch.lab import (
-        _render_edge_frr,
-    )
+    from nika.net_env.enterprise_branch.frr_config import _render_edge_frr
 
     tunnels = {
         "wg_hq": (

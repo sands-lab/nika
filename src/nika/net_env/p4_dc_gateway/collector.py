@@ -49,7 +49,9 @@ class PortStats:
 
     def summary(self):
         cumulative = 0
+        p95_index = 0
         for index, count in enumerate(self.histogram):
+            p95_index = index
             cumulative += count
             if cumulative * 100 >= self.count * 95:
                 break
@@ -59,7 +61,7 @@ class PortStats:
             hop_latency_min=self.latency_min,
             hop_latency_avg=self.latency_sum / self.count,
             hop_latency_max=self.latency_max,
-            hop_latency_p95_upper=min(self.latency_max, (1 << index) * 1000 - 1),
+            hop_latency_p95_upper=min(self.latency_max, (1 << p95_index) * 1000 - 1),
             queue_occupancy_min=self.depth_min,
             queue_occupancy_avg=self.depth_sum / self.count,
             queue_occupancy_max=self.depth_max,
@@ -98,7 +100,7 @@ class History:
             self.last_write = second
 
     def flush(self):
-        if not self.dirty:
+        if not self.dirty or self.bucket is None:
             return
         slot = self.directory / f"int-history-{self.bucket % HISTORY_SLOTS}.jsonl"
         tmp = slot.with_suffix(".tmp")
@@ -152,7 +154,7 @@ class Histogram:
 
     def lines(self, name, labels):
         cumulative = 0
-        for bound, count in zip(self.bounds, self.buckets):
+        for bound, count in zip(self.bounds, self.buckets, strict=True):
             cumulative += count
             yield f'{name}_bucket{{{labels},le="{bound}"}} {cumulative}'
         yield f'{name}_bucket{{{labels},le="+Inf"}} {self.count}'
@@ -453,7 +455,7 @@ def main() -> None:
     while True:
         try:
             raw, _peer = sock.recvfrom(MAX_DATAGRAM + 1)
-        except socket.timeout:
+        except TimeoutError:
             history.advance(int(time.time()))
             history.flush()
             if metrics:

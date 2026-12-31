@@ -2,9 +2,11 @@ import json
 import shlex
 import time
 from datetime import datetime
+from typing import Protocol
 
-from nika.net_env.p4_dc_gateway.topology_model import INT_REPORTS
-from nika.service.kathara.base_api import KatharaBaseAPI, _SupportsBase
+from nika.net_env.utils.kathara.p4_fabric import INT_REPORTS
+from nika.runtime.spec import NodeRole
+from nika.service.kathara.base_api import KatharaBaseAPI
 
 
 def time_bound_seconds(value: str) -> float:
@@ -16,7 +18,13 @@ def time_bound_seconds(value: str) -> float:
     return TelemetryAPIMixin._time_bound_ns(value) / 1_000_000_000
 
 
-class TelemetryAPIMixin:
+class _CheckedHost(Protocol):
+    def exec_cmd_checked(
+        self, host_name: str, command: str, timeout: float = 10, retries: int = 2
+    ) -> str: ...
+
+
+class TelemetryAPIMixin(_CheckedHost):
     """Query observed INT-MD telemetry from a Kathara collector."""
 
     @staticmethod
@@ -37,7 +45,7 @@ class TelemetryAPIMixin:
         return int(numeric)
 
     def int_query_telemetry(
-        self: _SupportsBase,
+        self,
         start_time: str,
         end_time: str | None = None,
         src: str | None = None,
@@ -92,7 +100,19 @@ class TelemetryAPIMixin:
                 command += " --path-switch " + shlex.quote(egress_switch)
         elif filters:
             command += " --filters " + shlex.quote(json.dumps(filters))
-        raw = self.exec_cmd_checked("collector", command, timeout=20, retries=0)
+        resolver = getattr(self, "resolve_role_node", None)
+        collector_node = (
+            resolver(
+                role=NodeRole.INFRASTRUCTURE,
+                capability="telemetry",
+                default="collector",
+            )
+            if callable(resolver)
+            else "collector"
+        )
+        if not isinstance(collector_node, str) or not collector_node:
+            collector_node = "collector"
+        raw = self.exec_cmd_checked(collector_node, command, timeout=20, retries=0)
         return [json.loads(line) for line in reversed(raw.splitlines())]
 
 

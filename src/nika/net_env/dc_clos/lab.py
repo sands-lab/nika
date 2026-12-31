@@ -2,29 +2,29 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import ClassVar, Literal, cast
 
-from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
+from Kathara.model.Machine import Machine
 
-from nika.net_env.clos.requirements import communication_contract
-from nika.net_env.dc_clos.design import router_asns, routing_links
-from nika.net_env.utils.download_object import download_object_commands
-from nika.net_env.utils.static_http import static_http_commands
-from nika.net_env.base import NetworkEnvBase, ProbePath
-from nika.net_env.clos.frr_lab import ClosFrrLabMixin
-from nika.net_env.native_routers import NativeRouterEnv
-from nika.net_env.synthesis.design import RoutingDesign
-from nika.runtime.spec import NodeRole
-from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
-from nika.net_env.utils.kathara.frr_origin import ENSURE_BGP_ORIGIN_IFACE_CMD
-
+from nika.config import pkg_path
+from nika.net_env.base import ProbePath
 from nika.net_env.clos.design import (
     build_clos_fabric_model,
     fabric_dimensions,
     gateway_ip,
     rack_prefix,
 )
+from nika.net_env.clos.requirements import communication_contract
+from nika.net_env.clos.targets import ClosTargets
+from nika.net_env.dc_clos.design import router_asns, routing_links
+from nika.net_env.native_env import NativeRouterEnv
+from nika.net_env.synthesis.design import RoutingDesign
+from nika.net_env.utils.download_object import download_object_commands
+from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+from nika.net_env.utils.kathara.frr_origin import ENSURE_BGP_ORIGIN_IFACE_CMD
+from nika.net_env.utils.static_http import static_http_commands
+from nika.runtime.spec import NodeRole
 
 FRR_BASE_TEMPLATE = """
 !
@@ -68,13 +68,11 @@ class RouterMeta:
         self.design.debug = ["bgp keepalives", "bgp updates in", "bgp updates out"]
 
 
-class DCClos(ClosFrrLabMixin, NativeRouterEnv, NetworkEnvBase):
-    FRR_TEMPLATE = FRR_BASE_TEMPLATE
-    ARCHIVE_JOBS = True
+class DCClos(ClosTargets, NativeRouterEnv):
     ROUTING_PARAMETER_KINDS = frozenset({"bgp_exports"})
     L2_CAPABILITIES = frozenset({"arp-broadcast", "mac-learning"})
     STORES_RENDERED_CONFIGS = True
-    LAB_NAME = "dc_clos"
+    LAB_NAME: ClassVar[str] = "dc_clos"
     TOPO_LEVEL = "medium"
     NATIVE_PROFILE_ROLES = {
         "iosxr": frozenset({"spine"}),
@@ -101,7 +99,6 @@ class DCClos(ClosFrrLabMixin, NativeRouterEnv, NetworkEnvBase):
         )
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.routing_design = RoutingDesign()
         routers = {}
         for name, asn in router_asns(self.model).items():
@@ -257,8 +254,78 @@ class DCClos(ClosFrrLabMixin, NativeRouterEnv, NetworkEnvBase):
         )
         machine.create_file_from_string(records, "/etc/bind/db.fabric")
 
+    def forwarding_probe_target(self, ctx, destination):
+        """Choose a spine egress toward a web server and a client on another leaf."""
+        from nika.topology.inventory import (
+            iter_link_termination_points,
+            parse_endpoint,
+        )
+
+        web_hosts = ctx.servers.get("web") or []
+        if not web_hosts:
+            return None
+        web = ctx.rng.choice(web_hosts)
+        links = [
+            (parse_endpoint(str(a)), parse_endpoint(str(b)))
+            for _, ends in iter_link_termination_points(self)
+            if len(ends) == 2
+            for a, b in (ends, reversed(ends))
+        ]
+        leaf = next(
+            (
+                node
+                for (peer, _), (node, _) in links
+                if peer == web and node.startswith("leaf_")
+            ),
+            None,
+        )
+        if not leaf:
+            return None
+        ports = sorted(
+            (node, port)
+            for (peer, _), (node, port) in links
+            if peer == leaf and node.startswith("spine_")
+        )
+        if not ports:
+            return None
+        spine, port = ctx.rng.choice(ports)
+        endpoint = next((e for e in self.model.web_endpoints() if e.name == web), None)
+        if endpoint is None:
+            return None
+        observers = [
+            c for c in self.model.client_endpoints() if c.leaf_id != endpoint.leaf_id
+        ]
+        if not observers:
+            return None
+        return {
+            "observer_device": ctx.rng.choice(observers).name,
+            "probe_dst_ip": endpoint.ip,
+            "forwarding_device": spine,
+            "intf_name": port,
+        }
+
+    def path_mtu_egress(self, rng, routers, interfaces):
+        # A web-facing leaf port carries its endpoint traffic even under ECMP.
+        from nika.net_env.targets import NoValidTargetError
+        from nika.topology.inventory import (
+            iter_link_termination_points,
+            parse_endpoint,
+        )
+
+        web_hosts = set((self.servers or {}).get("web") or [])
+        attachments = []
+        for _key, tps in iter_link_termination_points(self):
+            endpoints = [parse_endpoint(str(ep)) for ep in tps]
+            if len(endpoints) == 2 and any(node in web_hosts for node, _ in endpoints):
+                attachments.extend(
+                    (node, iface) for node, iface in endpoints if node in routers
+                )
+        if not attachments:
+            raise NoValidTargetError("No router egress serves a web endpoint")
+        return rng.choice(sorted(attachments))
+
     def bgp_hijack_targets(self):
-        from nika.net_env.isp.bgp.hijack import HijackTarget
+        from nika.net_env.routing.bgp.hijack import HijackTarget
 
         targets = []
         for victim in self.model.web_endpoints()[1:]:
@@ -278,12 +345,21 @@ class DCClos(ClosFrrLabMixin, NativeRouterEnv, NetworkEnvBase):
             )
         return targets
 
+    def web_tier_capability(self):
+        from nika.net_env.clos.targets import ClosWebTierAdapter
+
+        return ClosWebTierAdapter(
+            self.model,
+            receiver_stress_cpus="4",
+            receiver_uses_probe_peer=True,
+        )
+
     def router_roles(self):
         return {"spine": list(self.model.spines), "leaf": list(self.model.leaves)}
 
     @classmethod
-    def default_probe_path(cls, *, topo_size="s", **deploy_kwargs):
-        model = build_clos_fabric_model(topo_size)
+    def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs):
+        model = build_clos_fabric_model(cast(Literal["s", "m", "l"], topo_size))
         source, destination, control = model.probe_endpoints(
             deploy_kwargs.get("probe_source")
         )
@@ -324,13 +400,53 @@ class DCClos(ClosFrrLabMixin, NativeRouterEnv, NetworkEnvBase):
             self.router_rate_limit_kbps(),
         )
 
+    def _write_frr_router(self, router_meta, *, network: str) -> None:
+        router_meta.machine.create_file_from_path(
+            str(pkg_path("net_env/utils/kathara/bgp/daemons")), "/etc/frr/daemons"
+        )
+        router_meta.machine.create_file_from_path(
+            str(pkg_path("net_env/utils/kathara/bgp/vtysh.conf")),
+            "/etc/frr/vtysh.conf",
+        )
+        router_meta.design.router_id = router_meta.router_id
+        router_meta.frr_config = FRR_BASE_TEMPLATE.format(
+            hostname=router_meta.name,
+            AS_number=router_meta.AS_number,
+            router_id=router_meta.router_id,
+            network=network,
+            neighbor_add_configs=" ".join(router_meta.frr_neighbor_configs),
+        )
+        router_meta.machine.create_file_from_string(
+            router_meta.frr_config, "/etc/frr/frr.conf"
+        )
+        router_meta.cmd_list.append("service frr start")
+        self.require_lab().create_file_from_list(
+            router_meta.cmd_list,
+            f"{router_meta.machine.name}.startup",
+        )
+
+    def startup_verify_lab(self) -> dict | None:
+        if self.native_routers:
+            # Native routers may defer route selection after sessions
+            # establish, so readiness also requires the services.
+            return self.verify_lab()
+        from nika.net_env.dc_clos.verify import verify_dc_clos_lab_startup
+
+        return verify_dc_clos_lab_startup(
+            self.get_runtime(),
+            scenario_name=self.LAB_NAME,
+            nodes=tuple(self.require_lab().machines),
+            bgp_neighbors=self.bgp_neighbors,
+            client_addresses=self.client_addresses,
+        )
+
     def verify_lab(self) -> dict:
         from nika.net_env.dc_clos.verify import verify_dc_clos_lab
 
         return verify_dc_clos_lab(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
-            nodes=tuple(self.lab.machines),
+            nodes=tuple(self.require_lab().machines),
             bgp_neighbors=self.bgp_neighbors,
             client_addresses=self.client_addresses,
             dns_servers=self.dns_servers,

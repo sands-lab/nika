@@ -244,6 +244,8 @@ failure:
     inject:
       host_name: internet_web
       intf_name: eth0
+      observer_device: hq_guest_pc
+      probe_dst_ip: 198.51.100.10
     root_causes:
     - resource:
         kind: interface
@@ -510,6 +512,8 @@ failure:
     inject:
       host_name: internet_web
       intf_name: eth0
+      observer_device: hq_guest_pc
+      probe_dst_ip: 198.51.100.10
     root_causes:
     - resource:
         kind: interface
@@ -776,6 +780,8 @@ failure:
     inject:
       host_name: internet_web
       intf_name: eth0
+      observer_device: hq_guest_pc
+      probe_dst_ip: 198.51.100.10
     root_causes:
     - resource:
         kind: interface
@@ -1205,6 +1211,8 @@ failure:
     inject:
       host_name: internet_web
       intf_name: eth0
+      observer_device: hq_guest_pc
+      probe_dst_ip: 198.51.100.10
     root_causes:
     - resource:
         kind: interface
@@ -1894,6 +1902,8 @@ failure:
     inject:
       host_name: internet_web
       intf_name: eth0
+      observer_device: hq_guest_pc
+      probe_dst_ip: 198.51.100.10
     root_causes:
     - resource:
         kind: interface

@@ -3,19 +3,35 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 
 from nika.runtime.base import LabRuntime
 
+_CAPTURE_ID_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def validate_capture_id(capture_id: str) -> str:
+    """Ensure *capture_id* is a canonical 32-character lowercase hex identifier."""
+    if not isinstance(capture_id, str) or not _CAPTURE_ID_RE.fullmatch(capture_id):
+        raise ValueError(
+            f"Invalid capture_id {capture_id!r}; expected 32 lowercase hex characters"
+        )
+    return capture_id
+
 
 def remote_meta_path(capture_id: str) -> str:
-    return f"/tmp/capture-{capture_id}.meta.json"
+    return f"/tmp/capture-{validate_capture_id(capture_id)}.meta.json"
 
 
 def write_meta(runtime: LabRuntime, device: str, meta: dict) -> None:
     path = remote_meta_path(str(meta["capture_id"]))
     content = json.dumps(meta, indent=2, sort_keys=True) + "\n"
-    runtime.write_file(device, path, content)
+    error = runtime.write_file(device, path, content)
+    if error and error.strip():
+        raise RuntimeError(
+            f"Could not write capture metadata on {device}: {error.strip()}"
+        )
 
 
 def read_meta(
@@ -36,5 +52,14 @@ def read_meta(
         if exists != "yes":
             continue
         raw = runtime.exec(node, f"cat {quoted}", timeout=10)
-        return json.loads(raw)
+        meta = json.loads(raw)
+        if (
+            not isinstance(meta, dict)
+            or meta.get("capture_id") != capture_id
+            or meta.get("device") != node
+        ):
+            raise ValueError(
+                f"Capture metadata on {node!r} does not match capture {capture_id!r}"
+            )
+        return meta
     raise FileNotFoundError(f"Capture {capture_id!r} not found on lab nodes")

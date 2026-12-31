@@ -20,16 +20,18 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+from functools import partial
+from typing import Any, TypeGuard
 
 import httpx
 
 from nika.audit.kb import KnowledgeBase
+from nika.audit.responses import sha256_json
 from nika.audit.review import check_citations, review_packet
-from nika.audit.trace import Trial, load_trial
+from nika.audit.trace import Trial
 
 SYSTEM = """\
 You audit one recorded run ("trial") of NIKA, a benchmark for network \
@@ -111,6 +113,20 @@ class ScanConfig:
     # stdin and read its final message (for example ``codex exec ... -``).
     command: tuple[str, ...] | None = None
 
+    def response_key(self, system: str, user: str) -> str:
+        """Identify the reviewer and exact packet, without credentials."""
+        packet = [
+            self.model,
+            self.command,
+            self.base_url,
+            self.thinking,
+            self.temperature,
+            self.max_tokens,
+            system,
+            user,
+        ]
+        return sha256_json(packet)
+
 
 def system_prompt(kb: KnowledgeBase) -> str:
     questions = "\n".join(f"- {c.id}: {c.question}" for c in kb.taxonomy)
@@ -138,40 +154,67 @@ def chunks(trial: Trial, hits: list[dict[str, Any]], limit: int) -> list[str]:
     return [f"{head}<trace>\n{piece}</trace>" for piece in out]
 
 
-def _findings_object(text: str) -> dict[str, Any] | None:
-    """Return the first JSON object in *text* that holds a ``findings`` list.
-
-    Models sometimes append a stray brace or prose after the object, most
-    often when an excerpt quotes JSON, so decode one object at a time instead
-    of the span from the first to the last brace.
-    """
-    start = text.find("{")
-    while start != -1:
+def response_object(text: str, *, required_key: str | None = None) -> dict | None:
+    """Accept prose around one matching object and reject conflicting answers."""
+    if not isinstance(text, str):
+        return None
+    result = None
+    offset = 0
+    while (start := text.find("{", offset)) != -1:
         try:
-            data, _end = _DECODER.raw_decode(text, start)
-        except json.JSONDecodeError:
-            data = None
-        if isinstance(data, dict) and isinstance(data.get("findings"), list):
-            return data
-        start = text.find("{", start + 1)
-    return None
-
-
-def _parse(text: str) -> list[dict[str, Any]]:
-    data = _findings_object(text or "")
-    findings = data.get("findings") if data else None
-    if not isinstance(findings, list):
-        return []
-    out = []
-    for f in findings or []:
-        if not isinstance(f, dict):
+            data, offset = _DECODER.raw_decode(text, start)
+        except (ValueError, RecursionError):
+            offset = start + 1
             continue
-        try:
-            f["step"] = int(f.get("step"))
-        except (TypeError, ValueError):
-            f["step"] = None
-        out.append(f)
-    return out
+        if required_key and required_key not in data:
+            continue
+        if result is not None:
+            return None
+        result = data
+    return result
+
+
+def parse_findings(text: str, *, cohort: bool = False) -> list[dict] | None:
+    """Decode one findings object even when prose or a stray brace follows it."""
+    data = response_object(text, required_key="findings")
+    if data is None or not isinstance(findings := data["findings"], list):
+        return None
+    for finding in findings:
+        if not isinstance(finding, dict):
+            return None
+        if cohort:
+            if not isinstance(finding.get("row"), str):
+                return None
+        else:
+            step = finding.get("step")
+            if isinstance(step, str) and re.fullmatch(r"[+-]?[0-9]+", step.strip()):
+                try:
+                    finding["step"] = int(step)
+                except ValueError:
+                    return None
+            elif type(step) is not int:
+                return None
+    return findings
+
+
+def packet_findings(content: str, *, cohort: bool) -> list[dict] | None:
+    findings = parse_findings(content, cohort=cohort)
+    if findings is None or any(
+        not isinstance(f.get(key), str)
+        for f in findings
+        for key in ("class", "claim", "excerpt")
+    ):
+        return None
+    return findings
+
+
+def parse_verdict(text: str) -> dict:
+    """Verdicts must be a single JSON object, optionally surrounded by prose."""
+    match = re.search(r"\{.*\}", text, re.S) if isinstance(text, str) else None
+    try:
+        return json.loads(match.group()) if match else {}
+    except (ValueError, RecursionError):
+        return {}
 
 
 _RETRY_STATUS = {429, 502, 503, 504}
@@ -180,6 +223,8 @@ _RETRY_STATUS = {429, 502, 503, 504}
 def _cli_chat(cfg: ScanConfig, system: str, user: str) -> dict:
     """Read one CLI answer in an isolated workspace. Preserve call failures."""
     t0 = time.time()
+    if not cfg.command:
+        raise ValueError("CLI review requires a command")
     prompt = f"{system}\n\n---\n\n{user}"
     with tempfile.TemporaryDirectory(prefix="nika-audit-cli-") as workspace:
         try:
@@ -209,18 +254,44 @@ def _cli_chat(cfg: ScanConfig, system: str, user: str) -> dict:
                         "error": "reviewer timeout",
                         "sec": round(time.time() - t0, 1),
                     }
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             return {"error": str(exc), "sec": round(time.time() - t0, 1)}
     content = stdout.strip()
     if proc.returncode == 0 and content:
         return {
             "content": content,
-            "findings": _parse(content),
             "finish": "stop",
             "sec": round(time.time() - t0, 1),
         }
     error = (stderr or stdout)[-300:] or f"exit {proc.returncode}, no output"
     return {"error": error, "sec": round(time.time() - t0, 1)}
+
+
+def _usage(data: dict) -> dict:
+    usage = data.get("usage")
+    if usage is None:
+        return {}
+    if not isinstance(usage, dict):
+        raise ValueError("Invalid completion usage")
+    for name in ("prompt_tokens", "completion_tokens"):
+        count = usage.get(name)
+        if count is not None and (type(count) is not int or count < 0):
+            raise ValueError(f"Invalid completion {name}")
+    return usage
+
+
+def complete_response(reply: object) -> TypeGuard[dict]:
+    if (
+        not isinstance(reply, dict)
+        or reply.get("error")
+        or reply.get("finish") != "stop"
+    ):
+        return False
+    try:
+        _usage({"usage": reply})
+    except ValueError:
+        return False
+    return isinstance(reply.get("content"), str)
 
 
 class _IncompleteStream(ValueError):
@@ -261,11 +332,8 @@ def _stream_response(client, url, *, headers, payload, deadline) -> httpx.Respon
                 item = json.loads(raw)
                 if not isinstance(item, dict) or item.get("error"):
                     raise ValueError("invalid completion stream event")
-                if item.get("usage") and not isinstance(item["usage"], dict):
-                    raise ValueError("invalid completion stream usage")
-                if item.get("usage"):
-                    usage = item["usage"]
-                choices = item.get("choices") or []
+                usage.update({k: v for k, v in _usage(item).items() if v is not None})
+                choices = item.get("choices", [])
                 if not isinstance(choices, list):
                     raise ValueError("invalid completion stream choices")
                 for choice in choices:
@@ -273,18 +341,23 @@ def _stream_response(client, url, *, headers, payload, deadline) -> httpx.Respon
                         raise ValueError("invalid completion stream choice")
                     if choice.get("index", 0) != 0:
                         continue
-                    delta = choice.get("delta") or {}
-                    if not isinstance(delta, dict) or not isinstance(
-                        delta.get("content", "") or "", str
-                    ):
+                    if finish is not None:
+                        raise ValueError("completion choice after finish")
+                    delta = choice.get("delta", {})
+                    if delta is None and choice.get("finish_reason"):
+                        delta = {}
+                    if not isinstance(delta, dict):
                         raise ValueError("invalid completion stream delta")
-                    if delta.get("content"):
-                        content.append(delta["content"])
+                    text = delta.get("content")
+                    if text is not None:
+                        if not isinstance(text, str):
+                            raise ValueError("invalid completion stream content")
+                        content.append(text)
                     if choice.get("finish_reason"):
                         finish = choice["finish_reason"]
             if not complete or finish is None:
                 raise ValueError("incomplete completion stream")
-        except (httpx.TransportError, ValueError) as exc:
+        except (httpx.TransportError, ValueError, RecursionError) as exc:
             raise _IncompleteStream(str(exc), "".join(content), usage) from exc
         return httpx.Response(
             response.status_code,
@@ -345,6 +418,7 @@ def chat(
             streaming = cfg.thinking is True and endpoint not in _NO_STREAM
             fallback = False
             http_attempts += 1
+            resp: httpx.Response | None = None
             if streaming:
                 resp = _stream_response(
                     client,
@@ -362,9 +436,11 @@ def chat(
                             if isinstance(body, dict)
                             else str(body)
                         )
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         message = ""
-                    if re.search(r"\bstream(?:_options|ing)?\b", message, re.I):
+                    if isinstance(message, str) and re.search(
+                        r"\bstream(?:_options|ing)?\b", message, re.I
+                    ):
                         _NO_STREAM.add(endpoint)
                         streaming = False
                         fallback = True
@@ -377,12 +453,24 @@ def chat(
                 resp = client.post(
                     url, headers=headers, json=payload, timeout=remaining
                 )
+            assert resp is not None
             if resp.status_code in _RETRY_STATUS:
                 error = f"HTTP {resp.status_code}"
                 continue
             resp.raise_for_status()
             data = resp.json()
-            break
+            match data:
+                case {
+                    "choices": [
+                        {"message": {"content": (str() | None) as content}} as choice,
+                        *_,
+                    ]
+                }:
+                    usage = _usage(data)
+                    content = content or ""
+                    break
+                case _:
+                    raise ValueError("Invalid chat completion response")
         except _IncompleteStream as exc:
             return {
                 "error": "completion stream interrupted: " + str(exc)[:300],
@@ -394,7 +482,7 @@ def chat(
             }
         except (httpx.TransportError, httpx.TimeoutException) as exc:
             error = str(exc)[:300]
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, ValueError, RecursionError) as exc:
             return {
                 "error": str(exc)[:300],
                 "status_code": exc.response.status_code
@@ -409,12 +497,8 @@ def chat(
             "sec": round(time.monotonic() - t0, 1),
             "http_attempts": http_attempts,
         }
-    choice = (data.get("choices") or [{}])[0]
-    usage = data.get("usage") or {}
-    content = (choice.get("message") or {}).get("content") or ""
     return {
         "content": content,
-        "findings": _parse(content),
         "finish": choice.get("finish_reason"),
         "prompt_tokens": usage.get("prompt_tokens"),
         "completion_tokens": usage.get("completion_tokens"),
@@ -423,12 +507,69 @@ def chat(
     }
 
 
+def supports_structured_output(cfg: ScanConfig) -> bool:
+    """Whether *cfg* may send ``response_format`` JSON-schema constraints."""
+    return not cfg.command and (cfg.base_url, cfg.model) not in _NO_STRUCTURED
+
+
+def mark_structured_unsupported(cfg: ScanConfig, reply: dict) -> bool:
+    """Record 400/422 structured-output rejection for *cfg*'s endpoint."""
+    if reply.get("status_code") in {400, 422}:
+        _NO_STRUCTURED.add((cfg.base_url, cfg.model))
+        return True
+    return False
+
+
+def send_with_structured_fallback(
+    cfg: ScanConfig,
+    send: Callable[..., dict],
+    response_format: dict,
+) -> tuple[dict, dict | None]:
+    """Send with *response_format*, falling back to an unconstrained call on 400/422."""
+    if not supports_structured_output(cfg):
+        return send(), None
+    call = send(response_format=response_format)
+    if mark_structured_unsupported(cfg, call):
+        return send(), {**call, "format_unsupported": True}
+    return call, None
+
+
+def scan_packet(
+    cfg: ScanConfig, send: Callable[..., dict], *, cohort_format: dict | None = None
+) -> list[dict]:
+    """Return all attempts in order. Only the final valid reply contributes findings."""
+    cohort = cohort_format is not None
+    label = "cohort scan" if cohort else "scan"
+    attempts = []
+    for retry in range(2 if cfg.retries else 1):
+        if retry and supports_structured_output(cfg):
+            call, rejected = send_with_structured_fallback(
+                cfg, send, cohort_format or FINDINGS_FORMAT
+            )
+            if rejected is not None:
+                attempts.append(rejected)
+        else:
+            call = send()
+        attempts.append(call)
+        if call.get("error"):
+            break
+        if call.get("finish") != "stop":
+            call["error"] = f"incomplete {label} response"
+            continue
+        findings = packet_findings(call.get("content", ""), cohort=cohort)
+        if findings is None:
+            call["error"] = f"invalid {label} response"
+            continue
+        call["findings"] = findings
+        break
+    return attempts
+
+
 def scan_trials(
-    paths: list[Path],
+    packets: list[tuple[Trial, list[str]]],
     kb: KnowledgeBase,
     cfg: ScanConfig,
     *,
-    hits: dict[str, list[dict[str, Any]]] | None = None,
     on_result=None,
     done: set[tuple[str, int]] | None = None,
 ) -> list[dict[str, Any]]:
@@ -440,70 +581,35 @@ def scan_trials(
     skipped, so an interrupted scan can resume.
     """
     system = system_prompt(kb)
-    hits = hits or {}
     done = done or set()
-    jobs = []
-    for path in paths:
-        if all((path.name, s) in done for s in range(cfg.samples)):
-            continue
-        trial = load_trial(path)
-        pieces = chunks(trial, hits.get(trial.trial_id, []), cfg.chunk_chars)
-        for sample in range(cfg.samples):
-            if (trial.trial_id, sample) not in done:
-                jobs.append((path, trial.trial_id, sample, pieces))
+    jobs = [
+        (trial, sample, pieces)
+        for trial, pieces in packets
+        for sample in range(cfg.samples)
+        if (trial.trial_id, sample) not in done
+    ]
+    if not jobs:
+        return []
 
     def run(job) -> dict[str, Any]:
-        path, trial_id, sample, pieces = job
-
-        def request(piece: str, *, structured: bool = False) -> dict:
-            endpoint = (cfg.base_url, cfg.model)
-            use_format = (
-                structured and not cfg.command and endpoint not in _NO_STRUCTURED
-            )
-            call = chat(
-                client,
-                cfg,
-                system,
-                piece,
-                **({"response_format": FINDINGS_FORMAT} if use_format else {}),
-            )
-            if use_format and call.get("status_code") in {400, 422}:
-                _NO_STRUCTURED.add(endpoint)
-                call["format_unsupported"] = True
-            if call.get("error"):
-                return call
-            if call.get("finish") != "stop":
-                call["error"] = "incomplete scan response"
-            elif _findings_object(call.get("content") or "") is None:
-                call["error"] = "invalid scan response"
-            return call
+        trial, sample, pieces = job
+        trial_id = trial.trial_id
 
         calls, final, recovered = [], [], []
         for piece in pieces:
-            call = request(piece)
-            calls.append(call)
-            if (
-                call.get("error")
-                in {"invalid scan response", "incomplete scan response"}
-                and cfg.retries
-            ):
-                retry = request(piece, structured=True)
-                calls.append(retry)
-                if retry.get("format_unsupported"):
-                    retry = request(piece)
-                    calls.append(retry)
-                if not retry.get("error"):
-                    recovered.append(call["error"])
-                call = retry
-            final.append(call)
+            attempts = scan_packet(cfg, partial(chat, client, cfg, system, piece))
+            calls.extend(attempts)
+            final.append(attempts[-1])
+            if len(attempts) > 1 and not attempts[-1].get("error"):
+                recovered.append(attempts[0]["error"])
         found = list(
             {
                 json.dumps(f, sort_keys=True): f
-                for c in calls
-                for f in c.get("findings", [])
+                for c in final
+                if not c.get("error")
+                for f in c["findings"]
             }.values()
         )
-        trial = load_trial(path)
         checked = check_citations(
             [{**f, "trial": trial_id, "evidence": [f]} for f in found],
             {trial_id: trial},

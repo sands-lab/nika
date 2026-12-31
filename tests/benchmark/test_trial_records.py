@@ -8,6 +8,7 @@ import pytest
 from nika.audit.trace import load_trial
 from nika.benchmark_engine.engine import deployed_environment
 from nika.benchmark_engine.protocol import TrialHandle
+from nika.execution import session_close as close
 from nika.utils import session, session_store
 from nika.utils.session import Session, frontend_trial_record
 from nika.utils.session_artifacts import RUN_FILENAME, flat_trial_record
@@ -20,7 +21,6 @@ from nika.workflows.benchmark.trial_record import (
 from nika.workflows.benchmark.trials import trial_ready
 from nika.workflows.leaderboard.pack import _published_run_record
 from nika.workflows.leaderboard.trial_results import _topology_counts
-from nika.workflows.session import close
 
 pytestmark = pytest.mark.unit
 
@@ -78,7 +78,7 @@ def test_engine_session_of_a_trial_never_writes_run_json(store, tmp_path):
     trial_dir = tmp_path / "trial"
     with frontend_trial_record():
         engine = _engine_session(trial_dir)
-    engine.update_session("problem_names", ["device_forwarding"])
+    engine.update_session(problem_names=["device_forwarding"])
     assert not (trial_dir / RUN_FILENAME).exists()
 
     record = TrialRecord.create(
@@ -91,11 +91,11 @@ def test_engine_session_of_a_trial_never_writes_run_json(store, tmp_path):
         engine={"release_version": "0.2.0", "environment": {}},
         facts={"scenario_name": "campus_lan", "ready": False},
     )
-    record.update_session("ready", True)
+    record.update_session(ready=True)
     doc_before = store.get_session(SESSION_ID)
 
     engine = Session().load_running_session(session_id=SESSION_ID)
-    engine.update_session("task_description", "Diagnose the network.")
+    engine.update_session(task_description="Diagnose the network.")
     engine.clear_session(status="finished")
 
     run = _run_json(trial_dir)
@@ -107,7 +107,7 @@ def test_engine_session_of_a_trial_never_writes_run_json(store, tmp_path):
 
 def test_hands_on_session_keeps_writing_run_json(store, tmp_path):
     trial_dir = tmp_path / "hands-on"
-    _engine_session(trial_dir).update_session("model", "m")
+    _engine_session(trial_dir).update_session(model="m")
     assert _run_json(trial_dir)["model"] == "m"
 
 
@@ -124,6 +124,7 @@ def test_trial_record_patches_only_its_keys(store, tmp_path):
     record.start_session()
     record.end_session()
     stamp_trial_status(trial_dir, "aborted")
+    stamp_trial_status(trial_dir, "finished")
 
     run = _run_json(trial_dir)
     assert run["remote_clock_offset_sec"] == 2
@@ -136,6 +137,8 @@ def test_trial_record_patches_only_its_keys(store, tmp_path):
 
 
 def test_failed_start_is_a_retryable_frontend_record(store, tmp_path):
+    from nika.workflows.eval.session import TrialChanged
+
     trial_dir = tmp_path / "trial"
     trial_dir.mkdir()
     record_failed_start(
@@ -145,6 +148,10 @@ def test_failed_start_is_a_retryable_frontend_record(store, tmp_path):
     run = _run_json(trial_dir)
     assert run["status"] == "error" and run["scenario_name"] == "campus_lan"
     assert not trial_ready(trial_dir)
+    other = TrialHandle(session_id="competing", trial_dir=str(trial_dir))
+    with pytest.raises(TrialChanged):
+        record_failed_start(other, {})
+    assert _run_json(trial_dir) == run
     # Closing the half-deployed session later keeps the frontend's record.
     meta = close.load_session_meta_for_close(SESSION_ID, session_dir=trial_dir)
     close._clear_session_record(meta, session_id=SESSION_ID, backend="kathara")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -13,16 +14,17 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from nika.runtime.factory import runtime_for_session
 from nika.mcp.gateway.access import TOOL_NODE_ARGUMENTS
 from nika.mcp.registry import (
     DIAGNOSIS_PACKET_CAPTURE_SERVER,
     MCP_SERVER_SPECS,
     select_diagnosis_servers,
 )
+from nika.platforms.srlinux.common import srl_linux_intf
+from nika.runtime.factory import runtime_for_session
 from nika.service.packet_capture import inspect
+from nika.service.packet_capture import manager as capture_manager
 from nika.service.packet_capture.artifact import read_meta, remote_meta_path
-from nika.service.packet_capture.capture_backend import start_capture
 from nika.service.packet_capture.limits import (
     HARD_INSPECT_PAGE_SIZE,
     HARD_MAX_DURATION_SEC,
@@ -31,63 +33,46 @@ from nika.service.packet_capture.limits import (
     clamp_start_limits,
 )
 from nika.service.packet_capture.manager import CaptureManager
-from nika.service.packet_capture.models import CaptureLimits
 from nika.service.packet_capture.protocol_fields import extract_protocol_fields
-from nika.service.containerlab.srl_api import srl_linux_intf
 from tests.support.integration_base import SharedSessionTestCase
-from tests.support.prerequisites import docker_available
-
 
 # --- limits -----------------------------------------------------------------
 
 
 @pytest.mark.unit
-class TestClampStartLimits:
-    def test_uses_defaults_when_agent_omits_args(self) -> None:
-        limits = clamp_start_limits(
-            max_duration_sec=None,
-            max_packets=None,
-            max_bytes=None,
-        )
-        assert limits.max_duration_sec == HARD_MAX_DURATION_SEC
-        assert limits.max_packets == HARD_MAX_PACKETS
-
-    def test_accepts_agent_values_within_ceiling(self) -> None:
-        limits = clamp_start_limits(
-            max_duration_sec=10,
-            max_packets=100,
-            max_bytes=None,
-        )
-        assert limits.max_duration_sec == 10
-        assert limits.max_packets == 100
-
-    def test_clamps_agent_values_above_ceiling(self) -> None:
-        limits = clamp_start_limits(
-            max_duration_sec=60,
-            max_packets=5000,
-            max_bytes=None,
-        )
-        assert limits.max_duration_sec == HARD_MAX_DURATION_SEC
-        assert limits.max_packets == HARD_MAX_PACKETS
-
-    def test_rejects_non_positive_duration(self) -> None:
-        with pytest.raises(ValueError, match="max_duration_sec"):
-            clamp_start_limits(max_duration_sec=0, max_packets=None, max_bytes=None)
+@pytest.mark.parametrize(
+    "duration,packets,page,expected",
+    [
+        (
+            None,
+            None,
+            None,
+            (HARD_MAX_DURATION_SEC, HARD_MAX_PACKETS, HARD_INSPECT_PAGE_SIZE),
+        ),
+        (10, 100, 10, (10, 100, 10)),
+        (
+            60,
+            5000,
+            100,
+            (HARD_MAX_DURATION_SEC, HARD_MAX_PACKETS, HARD_INSPECT_PAGE_SIZE),
+        ),
+    ],
+)
+def test_capture_limits(duration, packets, page, expected):
+    limits = clamp_start_limits(
+        max_duration_sec=duration, max_packets=packets, max_bytes=None
+    )
+    assert (
+        limits.max_duration_sec,
+        limits.max_packets,
+        clamp_inspect_limit(page),
+    ) == expected
 
 
 @pytest.mark.unit
-class TestClampInspectLimit:
-    def test_defaults_to_page_size(self) -> None:
-        assert clamp_inspect_limit(None) == HARD_INSPECT_PAGE_SIZE
-
-    def test_clamps_above_ceiling(self) -> None:
-        assert clamp_inspect_limit(100) == HARD_INSPECT_PAGE_SIZE
-
-    def test_accepts_agent_page_size(self) -> None:
-        assert clamp_inspect_limit(10) == 10
-
-
-# --- protocol fields --------------------------------------------------------
+def test_rejects_non_positive_duration():
+    with pytest.raises(ValueError, match="max_duration_sec"):
+        clamp_start_limits(max_duration_sec=0, max_packets=None, max_bytes=None)
 
 
 def _packet(layers: dict) -> dict:
@@ -506,6 +491,7 @@ def _local_shell(bin_dir: Path):
         return subprocess.check_output(
             command,
             shell=True,
+            cwd=bin_dir,
             text=True,
             stderr=subprocess.STDOUT,
             timeout=timeout,
@@ -516,77 +502,98 @@ def _local_shell(bin_dir: Path):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("mode", ["fail", "stall", "ready"])
+@pytest.mark.parametrize(
+    "mode", ["fail", "stall", "empty", "ready", "poll", "metadata"]
+)
 def test_capture_start_waits_for_writer(mode: str, tmp_path: Path, monkeypatch) -> None:
-    dumpcap = tmp_path / "dumpcap"
-    dumpcap.write_text(
+    # Keep the real launch and readiness loop. Only accelerate the stalled poll.
+    if mode in {"stall", "empty"}:
+        monkeypatch.setattr(
+            "nika.service.packet_capture.capture_backend._START_POLLS", 2
+        )
+    writer = tmp_path / "writer"
+    if mode == "poll":
+        monkeypatch.setattr(
+            "nika.service.packet_capture.capture_backend.detect_capture_backend",
+            lambda *_: "tcpdump",
+        )
+    tool = tmp_path / ("tcpdump" if mode == "poll" else "dumpcap")
+    tool.write_text(
         "#!/bin/sh\n"
-        'while [ "$#" -gt 0 ]; do if [ "$1" = -w ]; then shift; out=$1; fi; shift; done\n'
+        'while [ "$1" != -w ]; do shift; done\n'
+        "echo $$ > writer\n"
         + {
             "fail": "echo 'invalid capture filter' >&2; exit 1\n",
             "stall": "exec sleep 30\n",
-            "ready": 'printf "pcap-header" > "$out"; exec sleep 30\n',
-        }[mode]
+            "empty": ': > "$2"; exec sleep 30\n',
+            "ready": 'printf "pcap-header" > "$2"\n',
+            "poll": 'trap "" TERM; printf "pcap-header" > "$2"; exec sleep 30\n',
+        }.get(mode, 'printf "pcap-header" > "$2"; exec sleep 30\n')
     )
-    dumpcap.chmod(0o755)
-    remote, pid = str(tmp_path / "capture.pcapng"), str(tmp_path / "capture.pid")
-    monkeypatch.setattr(
-        "nika.service.packet_capture.capture_backend.remote_paths",
-        lambda _: (remote, pid),
-    )
+    tool.chmod(0o755)
     shell = _local_shell(tmp_path)
-    log = f"/tmp/capture-{tmp_path.name}.log"
 
     def execute(node, command, *, timeout=10):
-        return shell(
-            node, command.replace(log, str(tmp_path / "capture.log")), timeout=timeout
+        output = shell(
+            node, command.replace("/tmp/capture-", "./capture-"), timeout=timeout
         )
+        if mode == "poll" and output.strip() == "ready":
+            raise TimeoutError("poll timed out")
+        return output
 
-    def start():
-        return start_capture(
-            SimpleNamespace(exec=execute),
-            capture_id=tmp_path.name,
-            device="node",
-            interface="lo",
-            capture_filter=None,
-            limits=CaptureLimits(max_duration_sec=30, max_packets=10),
-        )
+    def write(node, path, content):
+        (tmp_path / Path(path).name).write_text(content)
+        return "disk full" if mode == "metadata" else ""
 
+    manager = CaptureManager(
+        runtime=SimpleNamespace(backend="kathara", exec=execute, write_file=write)
+    )
     try:
         if mode == "ready":
-            assert start().remote_path == remote
+            started = manager.start(device="node", interface="lo")
+            assert started["status"] == "running"
+            assert (
+                tmp_path / f"capture-{started['capture_id']}.pcapng"
+            ).read_bytes() == b"pcap-header"
         else:
-            with pytest.raises(RuntimeError, match="Failed to start capture"):
-                start()
-            assert not Path(remote).exists() and not Path(pid).exists()
+            error, message = {
+                "poll": (TimeoutError, "poll timed out"),
+                "metadata": (RuntimeError, "disk full"),
+                "fail": (RuntimeError, "invalid capture filter"),
+                "stall": (RuntimeError, "Failed to start capture"),
+                "empty": (RuntimeError, "Failed to start capture"),
+            }[mode]
+            with pytest.raises(error, match=message):
+                manager.start(device="node", interface="lo")
+            assert writer.exists()
+            assert not list(tmp_path.glob("capture-*"))
     finally:
-        if Path(pid).exists():
-            execute("node", f'kill $(cat "{pid}") 2>/dev/null || true')
-
-
-# --- registry / gateway -----------------------------------------------------
+        if writer.exists():
+            pid = int(writer.read_text())
+            try:
+                if Path(f"/proc/{pid}/cwd").samefile(tmp_path):
+                    os.kill(pid, signal.SIGKILL)
+                    if mode != "ready":
+                        pytest.fail("capture writer still running")
+            except (FileNotFoundError, ProcessLookupError):
+                pass
 
 
 @pytest.mark.unit
-class TestPacketCaptureRegistry:
-    def test_selected_by_default(self) -> None:
-        servers = select_diagnosis_servers("simple_bgp", backend="kathara")
-        assert DIAGNOSIS_PACKET_CAPTURE_SERVER in servers
-        assert servers.index(DIAGNOSIS_PACKET_CAPTURE_SERVER) == 1
-        assert "kathara_frr_mcp_server" not in servers
-
-    def test_gateway_mount_registered(self) -> None:
-        assert DIAGNOSIS_PACKET_CAPTURE_SERVER in MCP_SERVER_SPECS
-
-    def test_start_targets_device(self) -> None:
-        assert TOOL_NODE_ARGUMENTS["packet_capture_start"] == ("device",)
-
-
-# --- mocked lifecycle -------------------------------------------------------
+def test_packet_capture_is_available_for_diagnosis():
+    servers = select_diagnosis_servers("simple_bgp", backend="kathara")
+    assert servers[1] == DIAGNOSIS_PACKET_CAPTURE_SERVER
+    assert "kathara_frr_mcp_server" not in servers
+    assert DIAGNOSIS_PACKET_CAPTURE_SERVER in MCP_SERVER_SPECS
+    assert TOOL_NODE_ARGUMENTS["packet_capture_start"] == ("device",)
 
 
 class FakeRuntime:
-    def __init__(self) -> None:
+    backend = "kathara"
+    remove_error = ""
+
+    def __init__(self, *, size="11", count="2") -> None:
+        self.size, self.count = size, count
         self.commands: list[tuple[str, str]] = []
         self.files: dict[tuple[str, str], str] = {}
         self.nodes: list[str] = ["client1", "client2", "router1"]
@@ -608,10 +615,6 @@ class FakeRuntime:
             return "/usr/bin/tshark"
         if "tshark -v" in command:
             return "TShark 4.0.0"
-        if "echo $! >" in command and "nohup" in command:
-            return ""
-        if command.startswith("cat /tmp/capture-") and command.endswith(".pid"):
-            return "4242"
         if command.startswith("cat /tmp/capture-") and ".meta.json" in command:
             path = command[len("cat ") :].strip()
             return self.files.get((node, path), "")
@@ -624,31 +627,21 @@ class FakeRuntime:
                 if (node, path) in self.files or path.endswith(".pcapng")
                 else "no"
             )
-        if "then echo ready; break" in command:
+        if "echo ready" in command:
             return "ready"
+        if "rm -f " in command:
+            return self.remove_error
         if "wc -c <" in command:
-            return "11"
+            return self.size
         if "tcpdump -r" in command and "wc -l" in command:
-            return "2"
-        if "dumpcap -v" in command:
-            return ""
-        if command == "sleep 0.5":
-            return ""
+            return self.count
         return ""
 
 
 @pytest.mark.unit
 class TestCaptureLifecycle:
     def test_zero_packets_still_has_a_valid_capture_file(self) -> None:
-        class EmptyCaptureRuntime(FakeRuntime):
-            def exec(self, node, command, timeout=10):
-                if "wc -c <" in command:
-                    return "24"
-                if "tcpdump -r" in command and "wc -l" in command:
-                    return "0"
-                return super().exec(node, command, timeout)
-
-        manager = CaptureManager(runtime=EmptyCaptureRuntime())
+        manager = CaptureManager(runtime=FakeRuntime(size="24", count="0"))
         capture_id = manager.start(device="client1", interface="eth0")["capture_id"]
         stopped = manager.stop(capture_id)
         assert stopped["packet_count"] == 0
@@ -656,13 +649,7 @@ class TestCaptureLifecycle:
         assert stopped["artifact"]["remote_path"]
 
     def test_missing_output_is_failed_not_an_empty_artifact(self) -> None:
-        class MissingOutputRuntime(FakeRuntime):
-            def exec(self, node, command, timeout=10):
-                if "wc -c <" in command:
-                    return "missing"
-                return super().exec(node, command, timeout)
-
-        runtime = MissingOutputRuntime()
+        runtime = FakeRuntime(size="missing")
         manager = CaptureManager(runtime=runtime)
         capture_id = manager.start(device="client1", interface="eth0")["capture_id"]
         with pytest.raises(FileNotFoundError, match="no file"):
@@ -685,13 +672,23 @@ class TestCaptureLifecycle:
         assert first["capture_id"] != second["capture_id"]
         assert first["status"] == "running"
         assert read_meta(runtime, first["capture_id"])["device"] == "client1"
+        with pytest.raises(RuntimeError, match="not stopped"):
+            manager.inspect(first["capture_id"], view="summary")
 
-    def test_stop_persists_meta_on_node_only(self, tmp_path: Path) -> None:
+    def test_stop_persists_meta_on_node_only_after_success(
+        self, tmp_path: Path
+    ) -> None:
         runtime = FakeRuntime()
         manager = CaptureManager(runtime=runtime)
         started = manager.start(device="router1", interface="eth0")
         capture_id = started["capture_id"]
 
+        with (
+            patch.object(runtime, "remove_error", "[TIMEOUT] Command timed out"),
+            pytest.raises(RuntimeError, match="timed out"),
+        ):
+            manager.stop(capture_id)
+        assert read_meta(runtime, capture_id)["status"] == "running"
         stopped = manager.stop(capture_id)
 
         assert stopped["packet_count"] == 2
@@ -713,18 +710,13 @@ class TestCaptureLifecycle:
         manager = CaptureManager(runtime=runtime)
         capture_id = manager.start(device="router1", interface="eth0")["capture_id"]
         with patch.object(
-            inspect, "tshark_version", side_effect=RuntimeError("no tshark image")
+            capture_manager,
+            "tshark_version",
+            side_effect=RuntimeError("no tshark image"),
         ):
             stopped = manager.stop(capture_id)
         assert stopped["artifact"]["tshark_version"] is None
         assert read_meta(runtime, capture_id)["status"] == "stopped"
-
-    def test_inspect_requires_stopped_capture(self) -> None:
-        runtime = FakeRuntime()
-        manager = CaptureManager(runtime=runtime)
-        started = manager.start(device="client1", interface="eth0")
-        with pytest.raises(RuntimeError, match="not stopped"):
-            manager.inspect(started["capture_id"], view="summary")
 
     def test_missing_interface_fails_before_capture(self) -> None:
         class _NoSuchIface(FakeRuntime):
@@ -740,6 +732,61 @@ class TestCaptureLifecycle:
         with pytest.raises(ValueError, match=r"'eth9'.*Available interfaces: lo, eth0"):
             CaptureManager(runtime=runtime).start(device="client1", interface="eth9")
         assert not any("nohup" in command for _node, command in runtime.commands)
+
+    @pytest.mark.parametrize("bad_id", ["../etc/passwd", "short", "A" * 32, "g" * 32])
+    def test_rejects_invalid_capture_id(self, bad_id: str) -> None:
+        runtime = FakeRuntime()
+        manager = CaptureManager(runtime=runtime)
+        with pytest.raises(ValueError, match="Invalid capture_id"):
+            read_meta(runtime, bad_id)
+        with pytest.raises(ValueError, match="Invalid capture_id"):
+            manager.stop(bad_id)
+        with pytest.raises(ValueError, match="Invalid capture_id"):
+            manager.inspect(bad_id, view="summary")
+
+    def test_rejects_forged_cross_node_device_in_meta(self) -> None:
+        runtime = FakeRuntime()
+        manager = CaptureManager(runtime=runtime)
+        capture_id = manager.start(device="client1", interface="eth0")["capture_id"]
+        meta_path = remote_meta_path(capture_id)
+        forged = json.loads(runtime.files[("client1", meta_path)])
+        forged["device"] = "router1"
+        runtime.files[("client1", meta_path)] = json.dumps(forged)
+        with pytest.raises(ValueError, match="does not match capture"):
+            read_meta(runtime, capture_id)
+        with pytest.raises(ValueError, match="does not match capture"):
+            manager.stop(capture_id)
+
+    def test_stop_and_inspect_ignore_forged_paths_in_meta(self) -> None:
+        runtime = FakeRuntime(size="24", count="0")
+        manager = CaptureManager(runtime=runtime)
+        capture_id = manager.start(device="client1", interface="eth0")["capture_id"]
+        meta_path = remote_meta_path(capture_id)
+        forged = json.loads(runtime.files[("client1", meta_path)])
+        forged["pid_path"] = "/etc/passwd"
+        forged["remote_path"] = "/etc/shadow"
+        runtime.files[("client1", meta_path)] = json.dumps(forged)
+
+        stopped = manager.stop(capture_id)
+        expected_remote = f"/tmp/capture-{capture_id}.pcapng"
+        assert stopped["artifact"]["remote_path"] == expected_remote
+        assert not any(
+            "/etc/passwd" in cmd or "/etc/shadow" in cmd for _, cmd in runtime.commands
+        )
+
+        # Even if metadata is tampered again after stop, inspect uses canonical remote_path.
+        forged2 = json.loads(runtime.files[("client1", meta_path)])
+        forged2["remote_path"] = "/etc/shadow"
+        runtime.files[("client1", meta_path)] = json.dumps(forged2)
+        seen_paths: list[str] = []
+
+        def fake_inspect(_rt, _dev, rpath, **_kw):
+            seen_paths.append(rpath)
+            return {"view": "summary", "data": {}}
+
+        with patch.object(capture_manager, "inspect_capture", side_effect=fake_inspect):
+            manager.inspect(capture_id, view="summary")
+        assert seen_paths == [expected_remote]
 
 
 @pytest.mark.unit
@@ -786,7 +833,7 @@ def test_sonic_ports_map_to_container_data_interface(
 
 
 @pytest.mark.e2e
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class PacketCaptureLiveE2ETest(SharedSessionTestCase):
     """Exercise CaptureManager against a real Kathara simple_bgp lab."""
 
@@ -997,18 +1044,3 @@ class PacketCaptureLiveE2ETest(SharedSessionTestCase):
         assert missing["returned"] == 0
         assert missing["total_available"] == 0
         assert not (session_dir / "packet_captures").exists()
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("profile", "server"),
-    [
-        ("iosxr", "kathara_iosxr_mcp_server"),
-        ("routeros", "kathara_routeros_mcp_server"),
-    ],
-)
-def test_device_profile_sessions_get_their_router_cli(profile, server) -> None:
-    from nika.mcp.registry import select_diagnosis_servers
-
-    assert server not in select_diagnosis_servers("dc_clos")
-    assert server in select_diagnosis_servers("dc_clos", device_profile=profile)

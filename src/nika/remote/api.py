@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import hmac
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
-from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from nika.engine_protocol import ATTEMPT_FENCED_HEADER, ENGINE_TOKEN_HEADER
+from nika.remote.artifacts import pack_session_dir
+from nika.remote.config import REMOTE_TOKEN_HEADER, daemon_token
+from nika.remote.engines import EngineHost
 from nika.remote.handlers import (
     handle_artifacts,
     handle_close_session,
@@ -25,42 +30,44 @@ from nika.remote.handlers import (
     handle_list_sessions,
     handle_mcp_attach,
     handle_mcp_detach,
+    handle_schedule,
     handle_session_containers,
     handle_session_log,
     handle_session_rebind,
     handle_session_verify,
-    handle_schedule,
     handle_symptom,
     handle_symptom_baseline,
 )
-from nika.benchmark_engine.protocol import ENGINE_TOKEN_HEADER
-from nika.remote.artifacts import pack_session_dir
-from nika.remote.config import REMOTE_TOKEN_HEADER, daemon_token
-from nika.remote.engines import EngineHost, EngineNotFound
 from nika.remote.protocol import (
+    FOLLOWED_LOGS,
     EngineStartRequest,
     EnvStartRequest,
-    FOLLOWED_LOGS,
     ErrorBody,
     FailureInjectRequest,
     HealthResponse,
     McpAttachRequest,
+    SchedulePrepareRequest,
     SessionCloseRequest,
     SessionRebindRequest,
     SessionVerifyRequest,
-    SchedulePrepareRequest,
 )
+from nika.utils.errors import NikaContractError, http_status_for
+
+logger = logging.getLogger("nika.remote.api")
 
 
-def _error_response(exc: BaseException, *, status: int = 400) -> JSONResponse:
+def _error_response(exc: BaseException, *, status: int | None = None) -> JSONResponse:
+    code = http_status_for(exc) if status is None else status
+    if code >= 500:
+        logger.exception("remote API request failed with server error")
     return JSONResponse(
         ErrorBody(error=str(exc), error_type=type(exc).__name__).model_dump(),
-        status_code=status,
+        status_code=code,
     )
 
 
 async def health(_request: Request) -> JSONResponse:
-    from nika.benchmark_engine.host import local_host_info
+    from nika.runtime.shared.host_info import local_host_info
 
     host = await run_in_threadpool(local_host_info)
     return JSONResponse(
@@ -82,10 +89,8 @@ async def session_schedule(request: Request) -> JSONResponse:
             handle_schedule, request.path_params["session_id"], operation, body
         )
         return JSONResponse(result)
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def env_start(request: Request) -> JSONResponse:
@@ -94,7 +99,7 @@ async def env_start(request: Request) -> JSONResponse:
         result = await run_in_threadpool(handle_env_start, body)
         return JSONResponse(result.model_dump())
     except Exception as exc:  # noqa: BLE001 - map to HTTP error
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def failure_inject(request: Request) -> JSONResponse:
@@ -103,7 +108,7 @@ async def failure_inject(request: Request) -> JSONResponse:
         result = await run_in_threadpool(handle_failure_inject, body)
         return JSONResponse(result.model_dump())
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def fault_artifact(request: Request) -> JSONResponse:
@@ -112,10 +117,8 @@ async def fault_artifact(request: Request) -> JSONResponse:
             handle_fault_artifact, request.path_params["session_id"]
         )
         return JSONResponse(result)
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def symptom_baseline(request: Request) -> JSONResponse:
@@ -127,7 +130,7 @@ async def symptom_baseline(request: Request) -> JSONResponse:
         )
         return JSONResponse(result)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def symptom(request: Request) -> JSONResponse:
@@ -136,10 +139,8 @@ async def symptom(request: Request) -> JSONResponse:
             handle_symptom, request.path_params["session_id"], await request.json()
         )
         return JSONResponse(result)
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def mcp_attach(request: Request) -> JSONResponse:
@@ -150,7 +151,7 @@ async def mcp_attach(request: Request) -> JSONResponse:
         result = await run_in_threadpool(handle_mcp_attach, session_id, body)
         return JSONResponse(result.model_dump())
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def mcp_detach(request: Request) -> JSONResponse:
@@ -159,7 +160,7 @@ async def mcp_detach(request: Request) -> JSONResponse:
         await run_in_threadpool(handle_mcp_detach, session_id)
         return JSONResponse({"ok": True, "session_id": session_id})
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def session_close(request: Request) -> JSONResponse:
@@ -168,11 +169,15 @@ async def session_close(request: Request) -> JSONResponse:
         raw = await request.json()
         body = SessionCloseRequest.model_validate(raw or {})
         await run_in_threadpool(
-            handle_close_session, session_id, undeploy=body.undeploy, stop_all=False
+            handle_close_session,
+            session_id,
+            undeploy=body.undeploy,
+            stop_all=False,
+            expected_agent_session_id=body.agent_session_id,
         )
         return JSONResponse({"ok": True, "session_id": session_id})
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def sessions_wipe(request: Request) -> JSONResponse:
@@ -184,7 +189,7 @@ async def sessions_wipe(request: Request) -> JSONResponse:
         )
         return JSONResponse({"ok": True, "wiped": True})
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def sessions_list(request: Request) -> JSONResponse:
@@ -199,17 +204,15 @@ async def sessions_list(request: Request) -> JSONResponse:
         )
         return JSONResponse({"sessions": sessions})
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def session_get(request: Request) -> JSONResponse:
     session_id = request.path_params["session_id"]
     try:
         return JSONResponse(await run_in_threadpool(handle_get_session, session_id))
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def session_containers(request: Request) -> JSONResponse:
@@ -217,16 +220,16 @@ async def session_containers(request: Request) -> JSONResponse:
     try:
         result = await run_in_threadpool(handle_session_containers, session_id)
         return JSONResponse(result.model_dump())
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def session_artifacts(request: Request) -> Response:
     session_id = request.path_params["session_id"]
     try:
-        payload = await run_in_threadpool(handle_artifacts, session_id)
+        payload = await run_in_threadpool(
+            handle_artifacts, session_id, request.query_params.get("agent_session_id")
+        )
         return Response(
             payload,
             media_type="application/gzip",
@@ -234,10 +237,8 @@ async def session_artifacts(request: Request) -> Response:
                 "Content-Disposition": f'attachment; filename="{session_id}.tar.gz"'
             },
         )
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def session_log(request: Request) -> JSONResponse:
@@ -248,10 +249,8 @@ async def session_log(request: Request) -> JSONResponse:
             handle_session_log, session_id, request.path_params["name"], offset
         )
         return JSONResponse(result.model_dump())
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def session_rebind(request: Request) -> JSONResponse:
@@ -260,10 +259,8 @@ async def session_rebind(request: Request) -> JSONResponse:
         body = SessionRebindRequest.model_validate(await request.json())
         result = await run_in_threadpool(handle_session_rebind, session_id, body)
         return JSONResponse(result.model_dump())
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 async def session_verify(request: Request) -> JSONResponse:
@@ -277,10 +274,8 @@ async def session_verify(request: Request) -> JSONResponse:
                 initial_baseline=body.initial_baseline,
             )
         )
-    except FileNotFoundError as exc:
-        return _error_response(exc, status=404)
     except Exception as exc:  # noqa: BLE001
-        return _error_response(exc, status=400)
+        return _error_response(exc)
 
 
 _Handler = Callable[[Request], Awaitable[Response]]
@@ -325,12 +320,8 @@ def _engine_routes(engines: EngineHost) -> list[Route]:
         async def route(request: Request) -> Response:
             try:
                 return await handler(request)
-            except EngineNotFound as exc:
-                return _error_response(exc, status=404)
-            except FileNotFoundError as exc:
-                return _error_response(exc, status=404)
             except Exception as exc:  # noqa: BLE001 - map to HTTP error
-                return _error_response(exc, status=400)
+                return _error_response(exc)
 
         return route
 
@@ -358,28 +349,39 @@ def _engine_routes(engines: EngineHost) -> list[Route]:
             await request.body(),
             request.headers.get(ENGINE_TOKEN_HEADER, ""),
         )
-        return Response(raw, status_code=status, media_type="application/json")
+        return Response(
+            raw,
+            status_code=status,
+            media_type="application/json",
+            headers={ATTEMPT_FENCED_HEADER: "1"},
+        )
 
-    def trial_path(request: Request) -> object:
-        hosted = engines.get(request.path_params["engine_id"])
-        return hosted.local_path(request.query_params["trial_dir"])
+    def read_trial(request: Request, reader):
+        trial_dir = request.query_params.get("trial_dir")
+        if not trial_dir:
+            raise NikaContractError("Missing required query parameter 'trial_dir'.")
+        return engines.read_trial(
+            request.path_params["engine_id"],
+            trial_dir,
+            request.query_params.get("agent_session_id"),
+            reader,
+        )
 
     async def files(request: Request) -> Response:
-        path = await run_in_threadpool(trial_path, request)
-        payload = await run_in_threadpool(pack_session_dir, path)
+        payload = await run_in_threadpool(read_trial, request, pack_session_dir)
         return Response(payload, media_type="application/gzip")
 
     async def log(request: Request) -> Response:
-        from pathlib import Path
 
         from nika.remote.handlers import read_log_chunk
 
         name = request.path_params["name"]
         if name not in FOLLOWED_LOGS:
             raise ValueError(f"Log {name!r} cannot be followed")
-        path = Path(str(await run_in_threadpool(trial_path, request)))
         offset = int(request.query_params.get("offset", "0"))
-        chunk = await run_in_threadpool(read_log_chunk, path / name, offset)
+        chunk = await run_in_threadpool(
+            read_trial, request, lambda path: read_log_chunk(path / name, offset)
+        )
         return JSONResponse(chunk.model_dump())
 
     prefix = "/v1/engines"

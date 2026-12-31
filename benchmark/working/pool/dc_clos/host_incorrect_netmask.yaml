@@ -31,20 +31,6 @@ failure:
         name: eth0
       fault_type: host_incorrect_netmask
   - topo_size: s
-    device_profile: routeros
-    traffic:
-      pattern: uniform
-      load_mbps: 1.0
-    inject:
-      host_name: client_3_1
-      netmask_prefix: '8'
-    root_causes:
-    - resource:
-        kind: interface
-        node: client_3_1
-        name: eth0
-      fault_type: host_incorrect_netmask
-  - topo_size: s
     backend: containerlab
     device_profile: sonic
     traffic:

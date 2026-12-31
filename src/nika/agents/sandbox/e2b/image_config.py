@@ -17,9 +17,8 @@ from dataclasses import asdict, dataclass
 
 import httpx
 
-from nika.config import CACHE_DIR
+from nika.config import cache_dir
 
-_CACHE_DIR = CACHE_DIR / "image-configs"
 _DOCKER_HUB = "registry-1.docker.io"
 _ACCEPT = ", ".join(
     (
@@ -42,7 +41,7 @@ class ImageConfig:
 def image_config(image: str) -> ImageConfig:
     """Return the runtime settings of *image*, a reference pinned by digest."""
     registry, repository, digest = _parse_reference(image)
-    path = _CACHE_DIR / f"{digest.replace(':', '-')}.json"
+    path = cache_dir() / "image-configs" / f"{digest.replace(':', '-')}.json"
     if path.is_file():
         return ImageConfig(**json.loads(path.read_text(encoding="utf-8")))
     config = _fetch_config(registry, repository, digest)

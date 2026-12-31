@@ -18,7 +18,7 @@ def test_packed_trial_preserves_topology_counts(tmp_path, counts):
         case_key="task",
         trial_index=1,
         scenario="dc_clos",
-        problem="healthy",
+        failure="healthy",
         session_dir=tmp_path,
     )
     result = json.loads(trial.model_dump_json())
@@ -44,7 +44,7 @@ def test_frozen_engine_inventory_counts_isolated_nodes_and_excludes_telemetry(tm
         case_key="task",
         trial_index=1,
         scenario="test",
-        problem="healthy",
+        failure="healthy",
         session_dir=tmp_path,
     )
     assert trial.node_count == 3

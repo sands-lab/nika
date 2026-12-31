@@ -11,8 +11,6 @@ failure:
       down_time: '1'
       host_name: br1_corp_pc
       intf_name: eth0
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -27,8 +25,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth1
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -43,8 +39,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth2
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -59,8 +53,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth3
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -91,8 +83,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth1
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -107,8 +97,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth2
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -123,8 +111,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth3
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -139,8 +125,6 @@ failure:
       down_time: '1'
       host_name: dc2_corp_pc
       intf_name: eth0
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -155,8 +139,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth1
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -171,8 +153,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth2
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -187,8 +167,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth3
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -203,8 +181,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth4
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -219,8 +195,6 @@ failure:
       down_time: '1'
       host_name: hq_corp_pc
       intf_name: eth0
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -235,8 +209,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth1
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -251,8 +223,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth2
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -267,8 +237,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth3
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -283,8 +251,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth4
-      observer_device: br2_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -333,8 +299,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth1
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -350,8 +314,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth2
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -367,8 +329,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth3
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -384,8 +344,6 @@ failure:
       down_time: '1'
       host_name: br2_corp_pc
       intf_name: eth0
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -401,8 +359,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth1
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -418,8 +374,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth2
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -435,8 +389,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth3
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -452,8 +404,6 @@ failure:
       down_time: '1'
       host_name: dc2_corp_pc
       intf_name: eth0
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -469,8 +419,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth1
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -486,8 +434,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth2
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -503,8 +449,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth3
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -520,8 +464,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth4
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -537,8 +479,6 @@ failure:
       down_time: '1'
       host_name: hq_corp_pc
       intf_name: eth0
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -554,8 +494,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth1
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -571,8 +509,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth2
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -588,8 +524,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth3
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -605,8 +539,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth4
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -656,8 +588,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth1
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -673,8 +603,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth2
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -690,8 +618,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth3
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -707,8 +633,6 @@ failure:
       down_time: '1'
       host_name: br2_corp_pc
       intf_name: eth0
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -724,8 +648,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth1
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -741,8 +663,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth2
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -758,8 +678,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth3
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -775,8 +693,6 @@ failure:
       down_time: '1'
       host_name: dc2_corp_pc
       intf_name: eth0
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -792,8 +708,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth1
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -809,8 +723,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth2
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -826,8 +738,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth3
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -843,8 +753,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth4
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -860,8 +768,6 @@ failure:
       down_time: '1'
       host_name: hq_corp_pc
       intf_name: eth0
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -877,8 +783,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth1
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -894,8 +798,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth2
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -911,8 +813,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth3
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -928,8 +828,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth4
-      observer_device: br1_corp_pc
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -961,8 +859,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth3
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -977,8 +873,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth4
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -993,8 +887,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth3
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1009,8 +901,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth4
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1025,8 +915,6 @@ failure:
       down_time: '1'
       host_name: br3_edge
       intf_name: eth3
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1041,8 +929,6 @@ failure:
       down_time: '1'
       host_name: br3_edge
       intf_name: eth4
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1057,8 +943,6 @@ failure:
       down_time: '1'
       host_name: br4_edge
       intf_name: eth3
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1073,8 +957,6 @@ failure:
       down_time: '1'
       host_name: br4_edge
       intf_name: eth4
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1089,8 +971,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth1
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1105,8 +985,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth4
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1121,8 +999,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth5
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1137,8 +1013,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth1
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1153,8 +1027,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth4
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1169,8 +1041,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth5
-      observer_device: dc2_corp_pc2
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1201,8 +1071,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth3
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1217,8 +1085,6 @@ failure:
       down_time: '1'
       host_name: br1_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1233,8 +1099,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth3
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1249,8 +1113,6 @@ failure:
       down_time: '1'
       host_name: br2_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1265,8 +1127,6 @@ failure:
       down_time: '1'
       host_name: br3_edge
       intf_name: eth3
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1281,8 +1141,6 @@ failure:
       down_time: '1'
       host_name: br3_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1297,8 +1155,6 @@ failure:
       down_time: '1'
       host_name: br4_edge
       intf_name: eth3
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1313,8 +1169,6 @@ failure:
       down_time: '1'
       host_name: br4_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1329,8 +1183,6 @@ failure:
       down_time: '1'
       host_name: br5_edge
       intf_name: eth3
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1345,8 +1197,6 @@ failure:
       down_time: '1'
       host_name: br5_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1361,8 +1211,6 @@ failure:
       down_time: '1'
       host_name: br6_edge
       intf_name: eth3
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1377,8 +1225,6 @@ failure:
       down_time: '1'
       host_name: br6_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1393,8 +1239,6 @@ failure:
       down_time: '1'
       host_name: br7_edge
       intf_name: eth3
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1409,8 +1253,6 @@ failure:
       down_time: '1'
       host_name: br7_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1425,8 +1267,6 @@ failure:
       down_time: '1'
       host_name: br8_edge
       intf_name: eth3
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1441,8 +1281,6 @@ failure:
       down_time: '1'
       host_name: br8_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1457,8 +1295,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth1
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1473,8 +1309,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1489,8 +1323,6 @@ failure:
       down_time: '1'
       host_name: dc2_edge
       intf_name: eth5
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1505,8 +1337,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth1
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1521,8 +1351,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth4
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:
@@ -1537,8 +1365,6 @@ failure:
       down_time: '1'
       host_name: hq_edge
       intf_name: eth5
-      observer_device: br3_corp_pc4
-      probe_dst_ip: 10.0.20.2
       up_time: '1'
     root_causes:
     - resource:

@@ -13,7 +13,7 @@ A version 1 `RolloutRequest` contains:
 | Field | Meaning |
 | --- | --- |
 | `request_id` | Client-assigned identity for this attempt |
-| `task` | One native task dictionary |
+| `task` | A `nika.Task` or a dictionary containing one task definition |
 | `run_config` | Standard validated `RunConfig` |
 | `agent_project` | Optional external agent project containing `nika-agent.yaml` |
 
@@ -26,14 +26,15 @@ uv run nika case browse --env dc_clos --failure host_missing_ip --json
 uv run nika case browse --task-id TASK_ID --output my-case.yaml
 ```
 
-Replace `TASK_ID` with a task ID from the listing. Create a request from the exported row and your prepared external project:
+Replace `TASK_ID` with an ID from the listing. Set `project` to your agent project directory and create the request in Python.
 
 ```python
 from pathlib import Path
 
 import yaml
-from nika.rollout import RolloutRequest, run_rollout
-from nika.run_config.schema import RunConfig
+
+from nika import RunConfig
+from nika.rollout import RolloutRequest
 
 config = RunConfig.model_validate(yaml.safe_load(Path("config/nika.yaml").read_text()))
 project = Path("/absolute/path/to/agent-project")
@@ -47,20 +48,28 @@ request = RolloutRequest(
     agent_project=project,
 )
 Path("request.json").write_text(request.model_dump_json(indent=2))
-result = run_rollout(request, Path("results/candidate-task-42-attempt-1"))
+```
+
+Choose one way to run this attempt. The output directory must not already exist. For each retry, change `request_id`, save the updated request and choose a new output directory.
+
+**Python**. Continue in the same interpreter.
+
+```python
+from nika.rollout import run_rollout
+
+result = run_rollout(request, Path("results") / request.request_id)
 print(result.model_dump_json(indent=2))
 ```
 
-The same request can be run by CLI:
+**CLI**. Run the saved request from the directory containing `request.json`.
 
 ```sh
-NIKA_STATE_DIR=/absolute/owned/experiment-state \
-  nika rollout run --request request.json --output-dir results/new-attempt
+uv run nika rollout run --request request.json --output-dir results/candidate-task-42-attempt-1
 ```
 
-Use the worktree's Python environment and set `PYTHONPATH=/path/to/worktree/src` if its editable installation points at another checkout. `NIKA_STATE_DIR` must be absolute. It overrides the normal shared session/cache state root, so independent clients can avoid mixing their registries with another worktree's work.
+The runner writes the effective configuration and native results under the output directory. It runs one task with `benchmark.retry_passes` set to zero. Lab deployment retries still follow `nika.lab.deploy_attempts`. To isolate the session registry and cache, set `NIKA_STATE_DIR` to an absolute path before starting Python or the CLI. If your editable installation points to another checkout, set `PYTHONPATH` to the intended worktree's `src` directory.
 
-The output directory must be new. Each retry needs a new output directory and request identity. The runner forces one task per invocation, disables internal retry passes and writes the effective configuration with the output-local result directory. The client owns retry policy and immutable policy/source attribution.
+---
 
 ## Read terminal outcomes
 
@@ -70,7 +79,7 @@ The output directory must be new. Each retry needs a new output directory and re
 | --- | --- |
 | `request_id`, `request_sha256` | Request identity and digest of its canonical serialization |
 | `outcome` | Native benchmark execution outcome |
-| `reward`, `reward_name` | Native RCA F1, zero for a counted agent failure, or null for unresolved infrastructure failure |
+| `reward`, `reward_name` | Native RCA F1, zero for a counted agent failure, or null for an infrastructure or grading error |
 | `score_status` | Native metric status when available |
 | `session_id` | Native session identity when created |
 | `returncode` | Benchmark subprocess exit code |
@@ -95,7 +104,7 @@ The model proxy records actual request and response bodies, response status, dur
 
 ## Cancel and retry safely
 
-The wrapper runs a benchmark subprocess in its process group. A supervisor must propagate cancellation to the whole group so the benchmark lifecycle can close its session and sandbox. Do not kill only an arbitrary child or delete its result directory while a trial is active. Inspect recorded session identities and the configured Firecracker trial root after an ungraceful host failure.
+The wrapper runs the benchmark subprocess in the caller's process group. A supervisor must propagate cancellation to the whole group so the benchmark lifecycle can close its session and sandbox. Do not kill only an arbitrary child or delete its result directory while a trial is active. Inspect recorded session identities and the configured Firecracker trial root after an ungraceful host failure.
 
 This API does not restore an interrupted model trajectory. Start a new attempt after cleanup, preserving the old attempt's logs. Higher-level experiment resume, source freezing and candidate selection belong to the client.
 

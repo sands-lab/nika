@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from nika.utils.dependencies import raise_missing_extra, require_backend_extra
+from nika.utils.dependencies import require_backend_extra
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
@@ -20,17 +20,12 @@ def create_host_api(
     """Return KatharaBaseAPI or ContainerlabBaseAPI depending on backend."""
     if backend == "kathara":
         require_backend_extra("kathara")
-        try:
-            from nika.service.kathara.base_api import KatharaBaseAPI
-        except ImportError as exc:
-            raise_missing_extra("kathara", cause=exc)
+        from nika.service.kathara.base_api import KatharaBaseAPI
+
         return KatharaBaseAPI(lab_name=lab_name, session_meta=session_meta)
 
     require_backend_extra("containerlab")
-    try:
-        from nika.service.containerlab.base_api import ContainerlabBaseAPI
-    except ImportError as exc:
-        raise_missing_extra("containerlab", cause=exc)
+    from nika.service.containerlab.base_api import ContainerlabBaseAPI
 
     if runtime is None:
         if session_meta is None:

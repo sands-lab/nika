@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import pytest
 from typing import ClassVar
+
+import pytest
+
 from nika.net_env.min3clos.verify import (
     CLIENT1,
     CLIENT2_IP,
@@ -10,16 +12,12 @@ from nika.net_env.min3clos.verify import (
 )
 from nika.runtime.factory import resolve_backend, runtime_for_session
 from tests.support.integration_base import SharedSessionTestCase
-from tests.support.prerequisites import containerlab_prerequisites
 from tests.support.net_env import assert_verify_success
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.skipif(
-    not containerlab_prerequisites(),
-    reason="containerlab, gnmic, or Docker not available",
-)
+@pytest.mark.usefixtures("require_containerlab")
 class Min3ClosVerifyIntegrationTest(SharedSessionTestCase):
     SCENARIO = "min3clos"
     ENV_RUN_ARGS: ClassVar[list[str]] = []

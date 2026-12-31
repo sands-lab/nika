@@ -4,15 +4,30 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import socket
 import subprocess
 import threading
 import time
+from contextlib import AbstractContextManager
 from pathlib import Path
 
-from nika.agents.sandbox.sbx.client import sbx_available, sbx_host_lock
+from nika.config import runtime_dir
+from nika.utils.locks import host_file_lock
 
 logger = logging.getLogger(__name__)
+
+SBX_BIN = "sbx"
+
+
+def sbx_available() -> bool:
+    return shutil.which(SBX_BIN) is not None
+
+
+def sbx_host_lock(name: str) -> AbstractContextManager[None]:
+    """Exclusive lock shared by every NIKA process and thread of this state directory."""
+    return host_file_lock(runtime_dir() / "locks" / f"sbx-{name}.lock")
+
 
 # Keep MCP gateway and loopback off the upstream proxy.
 _SBX_NO_PROXY = "host.docker.internal,localhost,127.0.0.1"
@@ -20,10 +35,7 @@ ENV_DOCKER_SANDBOXES_PROXY = "DOCKER_SANDBOXES_PROXY"
 ENV_DOCKER_SANDBOXES_NO_PROXY = "DOCKER_SANDBOXES_NO_PROXY"
 
 
-def resolve_sbx_upstream_proxy(
-    *,
-    env_file: os.PathLike[str] | None = None,
-) -> str | None:
+def resolve_sbx_upstream_proxy() -> str | None:
     """Optional upstream proxy URL for the sbx daemon (off by default).
 
     Reads ``nika.sandbox.upstream_proxy`` from run config (CLI flags merge into
@@ -34,7 +46,7 @@ def resolve_sbx_upstream_proxy(
         from nika.run_config.loader import get_run_config
 
         upstream = (get_run_config().nika.sandbox.upstream_proxy or "").strip()
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back when no run config is loadable
         upstream = ""
     return upstream or None
 

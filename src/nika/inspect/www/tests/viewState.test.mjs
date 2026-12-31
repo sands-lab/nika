@@ -57,11 +57,13 @@ test("session-only fields and unknown tabs are dropped when parsing", () => {
   assert.equal(parseUrlState("?session=s&source=bogus").source, null);
 });
 
-test("legacy agent / nika tabs open the timeline with that source", () => {
-  const nika = parseUrlState("?session=s&tab=nika");
-  assert.equal(nika.tab, "timeline");
-  assert.equal(nika.source, "nika");
-  assert.equal(parseUrlState("?session=s&tab=agent").source, "agent");
+test("timeline filters use the source field independently of the tab", () => {
+  const state = parseUrlState("?session=s&tab=timeline&source=nika");
+  assert.equal(state.tab, "timeline");
+  assert.equal(state.source, "nika");
+  const unknown = parseUrlState("?session=s&tab=agent");
+  assert.equal(unknown.tab, null);
+  assert.equal(unknown.source, null);
 });
 
 test("numeric filter expressions", () => {

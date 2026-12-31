@@ -7,17 +7,16 @@ import subprocess
 
 import pytest
 
-from nika.net_env.verify import iperf_tcp_metrics
+from nika.execution.env_start import start_net_env
+from nika.execution.session_close import close_session
+from nika.probes.network import iperf_tcp_metrics
 from nika.runtime.factory import runtime_for_session
-from nika.utils.session_store import SessionStore
 from nika.utils.session_id import resolve_session_tag
-from nika.workflows.env.start import start_net_env
-from nika.workflows.session.close import close_session
-from tests.support.prerequisites import docker_available
+from nika.utils.session_store import SessionStore
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not docker_available(), reason="Docker required"),
+    pytest.mark.usefixtures("docker_daemon"),
 ]
 
 

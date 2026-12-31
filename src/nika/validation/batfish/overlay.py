@@ -24,11 +24,10 @@ from nika.validation.batfish.kathara import (
 )
 from nika.validation.batfish.snapshot import (
     _cumulus_frr_snapshot,
-    normalize_frr_for_batfish,
     _edge,
+    normalize_frr_for_batfish,
     prepare_snapshot,
 )
-
 
 _VRF = re.compile(r"^vrf (\S+)\nexit-vrf\n", re.M)
 _VRF_BGP = re.compile(

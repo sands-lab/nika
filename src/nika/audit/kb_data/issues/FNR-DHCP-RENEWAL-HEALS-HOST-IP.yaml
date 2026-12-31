@@ -25,4 +25,4 @@ provenance:
   refs: []
   found_by: manual
 evidence:
-- 'tests/nika/problems/test_dhcp_address_renewal.py checks natural and forced renewal, exact hook restoration, recovered addressing, routing, and connectivity.'
+- 'tests/nika/failures/test_dhcp_address_renewal.py checks natural and forced renewal, exact hook restoration, recovered addressing, routing, and connectivity.'

@@ -8,19 +8,19 @@ from pathlib import Path
 
 import pytest
 
+from nika.execution.env_start import start_net_env
+from nika.execution.session_close import close_session
 from nika.mcp.session_context import SESSION_ID_ENV
 from nika.utils.session_id import resolve_session_tag
 from nika.utils.session_store import SessionStore
-from nika.workflows.env.start import start_net_env
-from nika.workflows.session.close import close_session
 from tests.support.failure_contract import (
     inject_and_assert_ground_truth,
     resolve_inject_params,
 )
-from tests.support.prerequisites import docker_available
 
 pytestmark = [
     pytest.mark.e2e,
+    pytest.mark.usefixtures("docker_daemon"),
 ]
 
 
@@ -39,12 +39,9 @@ def _events_of(rows: list[dict], event: str) -> list[dict]:
 
 
 def test_dc_clos_link_down_session_logs_narrate_verify_and_change() -> None:
-    if not docker_available():
-        pytest.skip("Docker not available")
-
     scenario = "dc_clos"
-    problem = "link_down"
-    inject_params = resolve_inject_params(scenario, problem, topo_size="s")
+    failure = "link_down"
+    inject_params = resolve_inject_params(scenario, failure, topo_size="s")
     session_id = start_net_env(
         scenario,
         "s",
@@ -54,7 +51,7 @@ def test_dc_clos_link_down_session_logs_narrate_verify_and_change() -> None:
     prev = os.environ.get(SESSION_ID_ENV)
     os.environ[SESSION_ID_ENV] = session_id
     try:
-        inject_and_assert_ground_truth(session_id, scenario, problem, inject_params)
+        inject_and_assert_ground_truth(session_id, scenario, failure, inject_params)
         session_dir = Path(SessionStore().get_session(session_id)["session_dir"])
         rows = _load_events(session_dir)
 

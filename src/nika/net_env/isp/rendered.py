@@ -8,15 +8,21 @@ design netlab cannot generate, keeps NIKA's rendering.
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 
-import yaml
-
-from nika.config import BENCHMARK_DIR
-from nika.net_env.isp.igp.config import (
+from nika.config import BENCHMARK_DIR, BENCHMARK_POOL_DIR
+from nika.net_env.routing.bgp import BgpPlan
+from nika.net_env.routing.bgp.config import BgpMode
+from nika.net_env.routing.igp import RoutingPlan
+from nika.net_env.routing.igp.config import (
     DEFAULT_CONSTANT_METRIC,
     DEFAULT_METRIC_STRATEGY,
+    MetricStrategy,
 )
+from nika.utils.yaml_io import load_yaml
 
 # Deployment options that select a stored variant.
 VARIANT_OPTIONS = ("igp", "bgp_mode", "rpki", "rtbh", "device_profile", "backend")
@@ -24,13 +30,22 @@ VARIANT_OPTIONS = ("igp", "bgp_mode", "rpki", "rtbh", "device_profile", "backend
 RENDERED_PROFILES = frozenset({"frr", "nokia_srlinux", "iosxr", "routeros"})
 
 
+@lru_cache(maxsize=2)
+def _release_cases(text: str) -> dict[str, list[dict]]:
+    """Index dev and test by content so edited manifests take effect immediately."""
+    cases = defaultdict(list)
+    for case in load_yaml(text)["cases"]:
+        cases[case["scenario"]].append(case)
+    return dict(cases)
+
+
 def benchmark_variants(scenario: str) -> list[dict]:
     """Deployment options of the scenario's cases in the pool and current release."""
     from nika.config import BENCHMARK_VERSION
 
     cases = []
-    for path in sorted((BENCHMARK_DIR / "working" / "pool" / scenario).glob("*.yaml")):
-        data = yaml.safe_load(path.read_text())
+    for path in sorted((BENCHMARK_POOL_DIR / scenario).glob("*.yaml")):
+        data = load_yaml(path.read_text())
         for section in ("failure", "healthy"):
             cases += (data.get(section) or {}).get("cases", [])
         cases += (data.get("healthy") or {}).get("variants", [])
@@ -38,8 +53,7 @@ def benchmark_variants(scenario: str) -> list[dict]:
     for split in ("dev", "test"):
         path = release / f"{split}.yaml"
         if path.exists():
-            data = yaml.safe_load(path.read_text())
-            cases += [c for c in data["cases"] if c["scenario"] == scenario]
+            cases.extend(_release_cases(path.read_text()).get(scenario, ()))
     variants = []
     for case in cases:
         options = {k: case[k] for k in VARIANT_OPTIONS if k in case}
@@ -53,11 +67,17 @@ def benchmark_variants(scenario: str) -> list[dict]:
 class IspRendered:
     """Rendered-configuration hooks shared by the ISP environment classes."""
 
+    plan: RoutingPlan
+    bgp_plan: BgpPlan | None
+    bgp_mode: BgpMode
+    device_profile: str
+    scenario_id: str
+    metric_strategy: MetricStrategy
+    constant_metric: int
+
     STORES_RENDERED_CONFIGS = True
 
-    @classmethod
-    def rendered_variants(cls, scenario: str) -> list[dict]:
-        return benchmark_variants(scenario)
+    rendered_variants = staticmethod(benchmark_variants)
 
     def rendered_parts(self) -> tuple[str, ...]:
         parts = [self.plan.igp, self.bgp_mode, self.device_profile]
@@ -72,7 +92,7 @@ class IspRendered:
     def _netlab_topology(self) -> dict | None:
         """The netlab input, or None when netlab cannot generate this deployment."""
         if "_netlab_input" not in self.__dict__:
-            from nika.net_env.isp.netlab import netlab_topology
+            from nika.net_env.synthesis.netlab_plan import netlab_topology
 
             try:
                 topology = netlab_topology(
@@ -92,17 +112,13 @@ class IspRendered:
     def netlab_render_input(self) -> dict:
         # The plans also feed the steps that complete netlab's output, such
         # as the RPKI/RTBH overlay and iBGP policy attachment.
-        payload = {
+        return {
             "topology": self._netlab_topology(),
-            "plan": repr(self.plan),
-            "bgp": repr(self.bgp_plan),
+            "plan": asdict(self.plan),
+            "bgp": asdict(self.bgp_plan) if self.bgp_plan else None,
         }
-        if self.backend == "containerlab":
-            # SR Linux keeps attributes of NIKA's documents netlab does not emit.
-            payload["retained"] = self.native_routing_documents()
-        return payload
 
     def render_netlab_configs(self, directory: Path) -> dict[str, str]:
-        from nika.net_env.isp.netlab import generate_isp_configs
+        from nika.net_env.synthesis.netlab_plan import generate_plan_configs
 
-        return generate_isp_configs(self, directory)
+        return generate_plan_configs(self, directory)

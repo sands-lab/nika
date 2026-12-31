@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-import pytest
-
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from nika.net_env.verify import frr_bgp_established_peers, srl_bgp_established_peers
-from nika.runtime.containerlab.runtime import ContainerlabRuntime
 from nika.runtime.base import RuntimeCapabilityError
+from nika.runtime.containerlab.runtime import ContainerlabRuntime
+from nika.runtime.kathara.docker_utils import link_neighbors
 from nika.runtime.shared.containers import isolated_container_pid, run_labelled_helper
 from nika.runtime.shared.execution import merge_exec_output
 from nika.runtime.shared.host_tc import HostTcController
 from nika.runtime.shared.link_faults import host_veth_for
-from nika.service.kathara.docker_utils import link_neighbors
 
 pytestmark = pytest.mark.unit
 
@@ -155,7 +155,7 @@ def test_run_labelled_helper_labels_waits_and_removes() -> None:
     assert kwargs["detach"] is True
     assert kwargs["labels"]["nika.lab_name"] == "lab1"
     container.wait.assert_called_once()
-    container.remove.assert_called_with(force=True)
+    container.remove.assert_called_with(force=True, v=True)
 
 
 def test_run_labelled_helper_stops_on_timeout() -> None:
@@ -170,7 +170,7 @@ def test_run_labelled_helper_stops_on_timeout() -> None:
         )
 
     container.stop.assert_called_once()
-    container.remove.assert_called_with(force=True)
+    container.remove.assert_called_with(force=True, v=True)
 
 
 def test_missing_lab_does_not_remove_other_helpers(monkeypatch) -> None:

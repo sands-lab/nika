@@ -11,16 +11,18 @@ from pathlib import Path
 import yaml
 
 from nika.config import REPO_ROOT, resolve_results_root
-from nika.workflows.benchmark.official_release import ReleaseSource
-from nika.workflows.benchmark.release import load_run_config
+from nika.engine_protocol import UnsupportedContractVersion
+from nika.release.catalog import load_run_record
+from nika.release.hf_remote import (
+    DEFAULT_TRAJECTORIES_REPO,
+    remote_trajectories_relpath,
+)
+from nika.release.official import ReleaseSource
+from nika.utils.errors import NikaLeaderboardError
 from nika.workflows.leaderboard import github_cli as gh
 from nika.workflows.leaderboard import hf_cli as hf
 from nika.workflows.leaderboard.hf_model import HfModelError, resolve_hf_model
 from nika.workflows.leaderboard.issues import GUIDE_URL
-from nika.workflows.leaderboard.hf_remote import (
-    DEFAULT_TRAJECTORIES_REPO,
-    remote_trajectories_relpath,
-)
 from nika.workflows.leaderboard.meta_input import (
     MetaInputError,
     default_meta_template,
@@ -39,21 +41,20 @@ from nika.workflows.leaderboard.remote import (
     submission_branch_name,
 )
 from nika.workflows.leaderboard.schema import (
-    resolve_repo_path,
     IDENTITY_FILENAME,
     METADATA_FILENAME,
     RESULTS_DIRNAME,
+    resolve_repo_path,
 )
 from nika.workflows.leaderboard.validate import validate_leaderboard_submission
 from nika.workflows.leaderboard.validate_trajectories import (
     sibling_trajectories_dir,
 )
 
-
 _RULES_NOTICE = f"By submitting, the authors accept the [submission rules]({GUIDE_URL}#submission-rules)."
 
 
-class LeaderboardSubmitError(RuntimeError):
+class LeaderboardSubmitError(NikaLeaderboardError, RuntimeError):
     """Failed to submit a leaderboard package to GitHub and/or Hugging Face."""
 
 
@@ -322,11 +323,6 @@ def _submit_packed_package(
     release_source: ReleaseSource = "official",
 ) -> SubmitResult:
     """Validate (optional) a packed package, then open GitHub and/or HF PRs."""
-    if skip_github and skip_trajectories and not dry_run:
-        raise LeaderboardSubmitError(
-            "nothing to submit: both --skip-github and --skip-trajectories set"
-        )
-
     root = resolve_repo_path(package_dir)
     if not root.is_dir():
         raise LeaderboardSubmitError(f"package directory not found: {root}")
@@ -489,6 +485,11 @@ def submit_leaderboard_package(
     Hugging Face repo and pinned revision in ``agent.extra``
     (see :func:`resolve_hf_model`).
     """
+    if skip_github and skip_trajectories and not dry_run:
+        raise LeaderboardSubmitError(
+            "nothing to submit: both --skip-github and --skip-trajectories set"
+        )
+
     try:
         metadata = None
         readme_text = None
@@ -498,7 +499,7 @@ def submit_leaderboard_package(
             raise MetaInputError(
                 "Use either --submission DIR or --name/--authors/--email."
             )
-        run_cfg = load_run_config(resolve_results_root(result_dir)) or {}
+        run_cfg = load_run_record(resolve_results_root(result_dir)) or {}
         if submission_dir is None:
             if not all(v and v.strip() for v in (name, authors, email)):
                 raise MetaInputError(
@@ -536,10 +537,17 @@ def submit_leaderboard_package(
             readme_text=readme_text,
             out_dir=out_dir,
             release_source=release_source,
+            _source_dir=submission_dir,
         )
     except HfModelError as exc:
         raise LeaderboardSubmitError(str(exc)) from exc
-    except (LeaderboardPackError, MetaInputError) as exc:
+    except (
+        LeaderboardPackError,
+        MetaInputError,
+        UnsupportedContractVersion,
+        OSError,
+        UnicodeError,
+    ) as exc:
         raise LeaderboardSubmitError(f"pack failed: {exc}") from exc
 
     extra = metadata.agent.extra

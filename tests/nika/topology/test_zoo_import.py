@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 from nika.net_env.isp.bgp import compile_bgp_plan
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
-from nika.net_env.isp.igp.plan import igp_components
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
+from nika.net_env.routing.igp.plan import igp_components
 from nika.topology import link_preinstalled_capacity, list_topologies
 from nika.topology.catalog import (
     ISP_TOPOLOGY_NAMES,
@@ -92,7 +92,7 @@ def test_each_zoo_topology_compiles_connected_isp(name: str) -> None:
     assert topo.source_format == "topology-zoo-graphml"
     assert all(len(node.id) <= 19 for node in topo.nodes)
     for igp in ("isis", "ospf"):
-        plan = compile_isp_plan(IspConfig(topology=name, igp=igp))
+        plan = compile_routing_plan(IgpConfig(topology=name, igp=igp))
         assert len(plan.nodes) == len(topo.nodes)
         assert len(igp_components(plan)) == 1
     assert compile_bgp_plan(plan, "ebgp") is not None

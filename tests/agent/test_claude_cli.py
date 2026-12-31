@@ -1,9 +1,11 @@
 from __future__ import annotations
-import pytest
+
 import asyncio
 import json
 import os
 import unittest.mock
+
+import pytest
 
 from agent.cli.claude.claude_worker import ClaudeWorker, _build_mcp_json
 from agent.cli.claude.config import claude_env, use_bare_claude_mode
@@ -34,95 +36,37 @@ class ClaudeConfigTest:
             assert not use_bare_claude_mode()
 
 
-class ClaudeMcpJsonTest:
-    """MCP config JSON generation for Claude Code CLI."""
-
-    def test_produces_valid_json_with_mcp_servers_key(self) -> None:
-        json_str = _build_mcp_json(
-            {
-                "kathara_base_mcp_server": {
-                    "command": "python3",
-                    "args": ["/path/base.py"],
-                    "env": {"SESSION": "sess-abc"},
-                }
-            }
-        )
-        config = json.loads(json_str)
-        assert "mcpServers" in config
-        srv = config["mcpServers"]["kathara_base_mcp_server"]
-        assert srv["type"] == "stdio"
-        assert srv["command"] == "python3"
-        assert srv["args"] == ["/path/base.py"]
-        assert srv["env"]["SESSION"] == "sess-abc"
-
-    def test_multiple_servers_all_present(self) -> None:
-        json_str = _build_mcp_json(
-            {
-                "kathara_base_mcp_server": {
-                    "command": "python3",
-                    "args": ["/path/base.py"],
-                },
-                "task_mcp_server": {"command": "python3", "args": ["/path/task.py"]},
-            }
-        )
-        config = json.loads(json_str)
-        assert "kathara_base_mcp_server" in config["mcpServers"]
-        assert "task_mcp_server" in config["mcpServers"]
-
-    def test_server_without_env_omits_env_key(self) -> None:
-        json_str = _build_mcp_json(
-            {"task_mcp_server": {"command": "python3", "args": ["/path/task.py"]}}
-        )
-        config = json.loads(json_str)
-        assert "env" not in config["mcpServers"]["task_mcp_server"]
-
-
-class ClaudeWorkerConfigTest:
-    """ClaudeWorker constructor validation."""
-
-    def test_rejects_invalid_phase(self) -> None:
-        with pytest.raises(ValueError):
-            ClaudeWorker(
-                session_id="sess-123",
-                session_dir="/tmp/sess-123",
-                phase="invalid_phase",
-                llm_provider="anthropic",
-            )
-
-    @pytest.mark.parametrize(
-        ("phase", "expected_servers"),
-        [
-            ("diagnosis", {"kathara_base_mcp_server"}),
-            ("submission", {"task_mcp_server"}),
-        ],
+def test_stdio_servers_keep_separate_arguments_and_environment():
+    base = {
+        "command": "python3",
+        "args": ["/path/base.py"],
+        "env": {"SESSION": "sess-abc"},
+    }
+    task = {"command": "python3", "args": ["/path/task.py"]}
+    config = json.loads(
+        _build_mcp_json({"kathara_base_mcp_server": base, "task_mcp_server": task})
     )
-    def test_mcp_config_exposes_only_current_phase_servers(
-        self, tmp_path, agent_task, phase: str, expected_servers: set[str]
-    ) -> None:
-        agent_task()
-        worker = ClaudeWorker(
-            session_id="sess-123",
-            session_dir=str(tmp_path),
-            phase=phase,
-            model="test-model",
-            llm_provider="anthropic",
-        )
-        worker.workspace.mkdir()
-        worker._write_mcp_config()
+    assert config["mcpServers"] == {
+        "kathara_base_mcp_server": {"type": "stdio", **base},
+        "task_mcp_server": {"type": "stdio", **task},
+    }
 
-        config = json.loads(worker._mcp_config_path.read_text())
-        assert set(config["mcpServers"]) == expected_servers
+
+def test_claude_mcp_config(tmp_path, phase_server):
+    phase, server = phase_server
+    worker = ClaudeWorker(
+        "sess", tmp_path, phase, "test-model", llm_provider="anthropic"
+    )
+    worker._setup_workspace()
+    config = json.loads(worker._mcp_config_path.read_text())
+    assert set(config["mcpServers"]) == {server}
 
 
 def test_claude_runs_with_only_its_mcp_tools(tmp_path, agent_task) -> None:
     """``claude -p`` loads only its MCP config and no network built-ins."""
     agent_task()
     worker = ClaudeWorker(
-        session_id="sess-123",
-        session_dir=str(tmp_path),
-        phase="diagnosis",
-        model="test-model",
-        llm_provider="anthropic",
+        "sess", tmp_path, "diagnosis", "test-model", llm_provider="anthropic"
     )
     captured: dict = {}
 
@@ -131,7 +75,7 @@ def test_claude_runs_with_only_its_mcp_tools(tmp_path, agent_task) -> None:
         raise FileNotFoundError
 
     with unittest.mock.patch(
-        "agent.cli.claude.claude_worker.asyncio.create_subprocess_exec",
+        "asyncio.create_subprocess_exec",
         side_effect=fake_exec,
     ):
         asyncio.run(worker.run("prompt"))

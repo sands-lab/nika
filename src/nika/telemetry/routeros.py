@@ -12,9 +12,10 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
-from nika.net_env.verify import exec_for_discovery, exec_or_empty
-from nika.service.lab.routeros_api import CLI_COMMAND
-from nika.telemetry import CONFIG_DIR
+from nika.platforms.routeros.common import CLI_COMMAND
+from nika.probes.exec import exec_for_discovery, exec_or_empty
+from nika.telemetry import CONFIG_DIR, IPFIX_PORT, SYSLOG_PORT
+from nika.telemetry.exporter import COLLECTOR_SERVER
 
 if TYPE_CHECKING:
     from nika.runtime.base import LabRuntime
@@ -25,28 +26,6 @@ SYSLOG_SCRIPT = f"{CONFIG_DIR}/routeros_syslog.sh"
 EXPORTER = f"{CONFIG_DIR}/routeros_exporter.py"
 EXPORTER_PORT = 9101
 _VERSION = re.compile(r"\bversion:\s*(\d[\w.]*)", re.I)
-_STATS_ROW = re.compile(
-    r'(?:^|\s)(?:name="(?P<qname>[^"]+)"|(?P<name>ether\d+|loopback|bridge\d+))\s+'
-    r"(?:rx-byte[=:]?\s*)?(?P<rx_byte>\d+)\s+"
-    r"(?:tx-byte[=:]?\s*)?(?P<tx_byte>\d+)\s+"
-    r"(?:rx-packet[=:]?\s*)?(?P<rx_packet>\d+)\s+"
-    r"(?:tx-packet[=:]?\s*)?(?P<tx_packet>\d+)",
-    re.I,
-)
-_COLUMN_ROW = re.compile(
-    r"^(?P<name>ether\d+|loopback|bridge\d+)\s+"
-    r"(?P<rx_byte>\d+)\s+(?P<tx_byte>\d+)\s+"
-    r"(?P<rx_packet>\d+)\s+(?P<tx_packet>\d+)"
-    r"(?:\s+(?P<rx_drop>\d+)\s+(?P<tx_drop>\d+)"
-    r"\s+(?P<rx_error>\d+)\s+(?P<tx_error>\d+))?",
-    re.I | re.M,
-)
-_TERSE = re.compile(
-    r"^\s*\d+\s+(?P<flags>[A-Z]*)\s+(?P<name>ether\d+|loopback|bridge\d+)",
-    re.I | re.M,
-)
-_BGP_ADDR = re.compile(r"(?:^|\s)remote\.address=(\S+)")
-_BGP_UP = re.compile(r"(?:^|\s)established=(yes|true|no|false)\b", re.I)
 
 
 def is_ros(version: str) -> bool:
@@ -106,58 +85,6 @@ def traffic_flow_enabled(runtime: LabRuntime, name: str) -> bool:
     )
 
 
-def parse_interface_stats(output: str) -> list[dict[str, str | int]]:
-    """Parse ``/interface print stats`` rows, plus terse running flags."""
-    running = {
-        match.group("name"): 1 if "R" in match.group("flags").upper() else 0
-        for match in _TERSE.finditer(output)
-    }
-    rows: list[dict[str, str | int]] = []
-    seen: set[str] = set()
-    for match in (*_COLUMN_ROW.finditer(output), *_STATS_ROW.finditer(output)):
-        name = (match.group("name") or match.groupdict().get("qname") or "").strip()
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        groups = match.groupdict()
-        rows.append(
-            {
-                "device": name,
-                "up": running.get(name, 0),
-                "rx_bytes": int(match.group("rx_byte")),
-                "tx_bytes": int(match.group("tx_byte")),
-                "rx_packets": int(match.group("rx_packet")),
-                "tx_packets": int(match.group("tx_packet")),
-                "rx_drops": int(groups.get("rx_drop") or 0),
-                "tx_drops": int(groups.get("tx_drop") or 0),
-                "rx_errors": int(groups.get("rx_error") or 0),
-                "tx_errors": int(groups.get("tx_error") or 0),
-            }
-        )
-    return rows
-
-
-def parse_bgp_sessions(output: str) -> list[dict[str, str | int]]:
-    """Read configured peers and session flags from RouterOS terse rows."""
-    peers: dict[str, int] = {}
-    for line in output.splitlines():
-        address = _BGP_ADDR.search(line)
-        if not address:
-            continue
-        established = _BGP_UP.search(line)
-        flags = re.match(r"^\s*\d+\s+([A-Z]+)\s", line)
-        up = int(
-            established.group(1).lower() in {"yes", "true"}
-            if established
-            else bool(flags and "E" in flags[1])
-        )
-        neighbor, _, prefix = address[1].split("@", 1)[0].partition("/")
-        if prefix and prefix not in {"32", "128"}:
-            continue
-        peers[neighbor] = max(peers.get(neighbor, 0), up)
-    return [{"neighbor": neighbor, "up": up} for neighbor, up in peers.items()]
-
-
 def setup_script(device: dict[str, Any], address: str, collector: str = "") -> str:
     """Assign the extra ether address and optionally enable traffic-flow."""
     ether = device.get("mgmt_port") or linux_to_ether(str(device["mgmt_iface"]))
@@ -173,8 +100,6 @@ def setup_script(device: dict[str, Any], address: str, collector: str = "") -> s
         ),
     ]
     if collector:
-        from nika.telemetry.netflow import IPFIX_PORT
-
         lines.append(
             _ssh(
                 cli,
@@ -194,8 +119,6 @@ def setup_script(device: dict[str, Any], address: str, collector: str = "") -> s
 
 def syslog_script(address: str, collector: str) -> str:
     """Send protocol information to the collector through the remote action."""
-    from nika.telemetry.syslog import SYSLOG_PORT
-
     cli = CLI_COMMAND
     return (
         "\n".join(
@@ -233,7 +156,8 @@ def _ssh(cli: str, command: str) -> str:
 
 def exporter_script() -> str:
     """Prometheus exporter on the collector: SSH to each RouterOS telemetry IP."""
-    return r"""#!/usr/bin/env python3
+    return (
+        r"""#!/usr/bin/env python3
 import json
 import os
 import re
@@ -399,23 +323,6 @@ def metrics():
             labels = 'node="%s",neighbor="%s"' % (node, neighbor)
             lines.append("routeros_bgp_peer_up{%s} %s" % (labels, up))
     return ("\n".join(lines) + "\n").encode()
-
-
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path not in ("/metrics", "/"):
-            self.send_error(404)
-            return
-        body = metrics()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; version=0.0.4")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format, *args):
-        return
-
-
-HTTPServer((BIND, PORT), Handler).serve_forever()
 """
+        + COLLECTOR_SERVER
+    )

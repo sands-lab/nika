@@ -48,5 +48,6 @@ def run_scenario_e2e(
         kwargs.setdefault("topo_size", case.topo_size)
     net_env = get_net_env_instance(case.scenario, **kwargs)
     ok, result = evaluate_scenario(net_env)
+    assert not result.get("skipped"), (case, result)
     assert ok is True, result
     return result

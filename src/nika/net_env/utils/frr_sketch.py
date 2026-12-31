@@ -54,9 +54,7 @@ class Policy:
 
     prefix_lists: dict[str, list[str]] = field(default_factory=dict)
     # route-map -> [(seq, permit, prefix-list)]
-    route_maps: dict[str, list[tuple[int, bool, str | None]]] = field(
-        default_factory=dict
-    )
+    route_maps: dict[str, list[tuple[int, bool, str]]] = field(default_factory=dict)
     ospf_costs: dict[str, int] = field(default_factory=dict)
 
 
@@ -98,7 +96,10 @@ def parse_startup(startup: str) -> Startup:
     names = [name for name, _ in parsed.interfaces]
     if len(set(names)) != len(names):
         raise ValueError("Native translation needs one address per interface")
-    if any(_SHAPING.fullmatch(line)[1] not in names for line in parsed.shaping):
+    if any(
+        not (match := _SHAPING.fullmatch(line)) or match[1] not in names
+        for line in parsed.shaping
+    ):
         raise ValueError("Linux shaping must target an addressed router interface")
     if "br0" in names and parsed.bridge_ports is None:
         raise ValueError("br0 is addressed but never created")
@@ -108,7 +109,9 @@ def parse_startup(startup: str) -> Startup:
 def parse_frr(frr_conf: str, hostname: str) -> tuple[Bgp | None, Ospf | None, Policy]:
     bgp = ospf = None
     policy = Policy()
-    block = entry = None
+    block = None
+    interface = ""
+    route_map: list[tuple[int, bool, str]] = []
     for raw in frr_conf.splitlines():
         line = raw.strip()
         indented = raw[:1].isspace()
@@ -139,16 +142,16 @@ def parse_frr(frr_conf: str, hostname: str) -> tuple[Bgp | None, Ospf | None, Po
                 policy.prefix_lists.setdefault(match[1], []).append(str(prefix))
                 continue
             if match := re.fullmatch(r"route-map (\S+) (permit|deny) (\d+)", line):
-                entry = [int(match[3]), match[2] == "permit", None]
-                policy.route_maps.setdefault(match[1], []).append(entry)
+                route_map = policy.route_maps.setdefault(match[1], [])
+                route_map.append((int(match[3]), match[2] == "permit", ""))
                 block = "route-map"
                 continue
             if match := re.fullmatch(r"interface (eth\d+)", line):
-                block, entry = "interface", match[1]
+                block, interface = "interface", match[1]
                 continue
-        elif block == "bgp" and _bgp_statement(bgp, line):
+        elif block == "bgp" and bgp is not None and _bgp_statement(bgp, line):
             continue
-        elif block == "ospf":
+        elif block == "ospf" and ospf is not None:
             if match := re.fullmatch(r"(?:ospf )?router-id (\S+)", line):
                 ospf.router_id = str(IPv4Address(match[1]))
                 continue
@@ -159,17 +162,18 @@ def parse_frr(frr_conf: str, hostname: str) -> tuple[Bgp | None, Ospf | None, Po
                 continue
         elif block == "route-map":
             match = re.fullmatch(r"match ip address prefix-list (\S+)", line)
-            if match and entry[2] is None:
-                entry[2] = match[1]
+            seq, permit, prefix = route_map[-1]
+            if match and not prefix:
+                route_map[-1] = seq, permit, match[1]
                 continue
         elif block == "interface":
             if match := re.fullmatch(r"ip ospf cost (\d+)", line):
-                policy.ospf_costs[entry] = int(match[1])
+                policy.ospf_costs[interface] = int(match[1])
                 continue
         raise ValueError(f"Unsupported FRR statement: {line!r}")
     for name, entries in policy.route_maps.items():
         for _, _, plist in entries:
-            if plist is None or plist not in policy.prefix_lists:
+            if plist not in policy.prefix_lists:
                 raise ValueError(f"Route map {name} needs a defined exact prefix list")
     if bgp is not None:
         for name in bgp.route_maps.values():

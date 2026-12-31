@@ -5,14 +5,12 @@ from __future__ import annotations
 from mcp.server.fastmcp import FastMCP
 
 from nika.mcp.k8s.client import get_client
-from nika.utils.errors import safe_tool
 
 SERVER_NAME = "k8s_mcp_server"
 
 mcp = FastMCP(name=SERVER_NAME, host="127.0.0.1", port=8000, log_level="INFO")
 
 
-@safe_tool
 @mcp.tool()
 def k8s_list_events(
     namespace: str = "",

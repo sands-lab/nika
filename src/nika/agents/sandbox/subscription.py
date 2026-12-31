@@ -5,7 +5,7 @@ requests; the sandbox only ever sees the per-session proxy token:
 
 * Claude: ``CLAUDE_CODE_OAUTH_TOKEN`` in ``.env``, made with
   ``claude setup-token``. It is long-lived, so NIKA never refreshes it.
-* Codex: a ChatGPT login in NIKA's own ``CODEX_HOME`` (:data:`CODEX_LOGIN_HOME`),
+* Codex: a ChatGPT login in NIKA's own ``CODEX_HOME`` (:func:`codex_login_home`),
   made with ``codex login``. :class:`CodexLogin` refreshes its access token
   when it expires and writes the login back, as Codex does. Being separate
   from ``~/.codex``, the refresh never signs out the user's own Codex.
@@ -18,20 +18,21 @@ import json
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from nika.agents.sandbox.locks import host_file_lock
-from nika.config import RUNTIME_DIR
 from agent.runtime.contract import ENV_CLAUDE_CODE_OAUTH_TOKEN
+from nika.config import runtime_dir
+from nika.utils.locks import host_file_lock
 
-CODEX_LOGIN_HOME = RUNTIME_DIR / "codex"
-# Earlier NIKA versions kept the login here; it is used while
-# CODEX_LOGIN_HOME has none, so older checkouts can keep sharing it.
-_LEGACY_CODEX_LOGIN_HOME = Path.home() / ".local" / "state" / "nika" / "codex"
+
+def codex_login_home() -> Path:
+    return runtime_dir() / "codex"
+
+
 # Where Codex sends model calls for ChatGPT logins.
 CHATGPT_CODEX_URL = "https://chatgpt.com/backend-api/codex"
 SUBSCRIPTION_DOCS = "docs/operations/agent-sandbox.md#subscriptions"
@@ -59,11 +60,9 @@ class CodexLogin:
 
     @classmethod
     def load(cls, home: Path | None = None) -> CodexLogin | None:
-        """The login in *home* (:data:`CODEX_LOGIN_HOME`), or None without one."""
+        """The login in *home* (:func:`codex_login_home`), or None without one."""
         if home is None:
-            home = CODEX_LOGIN_HOME
-            if not (home / "auth.json").exists():
-                home = _LEGACY_CODEX_LOGIN_HOME
+            home = codex_login_home()
         path = home / "auth.json"
         try:
             return cls(path)
@@ -129,7 +128,7 @@ class CodexLogin:
         for key in ("access_token", "refresh_token", "id_token"):
             if fresh.get(key):
                 data["tokens"][key] = fresh[key]
-        data["last_refresh"] = datetime.now(timezone.utc).isoformat()
+        data["last_refresh"] = datetime.now(UTC).isoformat()
         tmp = self.path.with_name("auth.json.tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         tmp.chmod(0o600)

@@ -2,26 +2,25 @@
 
 from __future__ import annotations
 
-import pytest
-
 from pathlib import Path
 
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
-from nika.net_env.isp.traffic import (
-    attach_traffic_stubs,
+import pytest
+
+from nika.net_env.isp.traffic_stubs import attach_traffic_stubs
+from nika.net_env.routing.igp import IgpConfig, compile_routing_plan
+from nika.topology import load_topology
+from nika.traffic.matrix import (
     dynamic_cache_dir,
     resolve_traffic_series,
     series_from_demands,
-    series_to_od_dicts,
     stub_host_name,
     write_normalized_series,
 )
-from nika.net_env.isp.traffic.models import (
+from nika.traffic.matrix.models import (
     TrafficFlow,
     TrafficInterval,
     TrafficMatrixSeries,
 )
-from nika.topology import load_topology
 
 pytestmark = pytest.mark.unit
 
@@ -78,7 +77,7 @@ def test_cache_round_trip(tmp_path: Path) -> None:
 
 
 def test_attach_stubs_and_od_mapping() -> None:
-    plan = compile_isp_plan(IspConfig(topology="polska"))
+    plan = compile_routing_plan(IgpConfig(topology="polska"))
     series = resolve_traffic_series("polska", "demands")
     assert series is not None
     attachment = attach_traffic_stubs(plan, series, scale=2.0)
@@ -87,7 +86,7 @@ def test_attach_stubs_and_od_mapping() -> None:
     assert stub_host_name("warsaw") == "pc_warsaw"
     assert any(i.passive for n in attachment.plan.nodes for i in n.interfaces)
     assert attachment.edge_links[0].prefixlen == 30
-    od_list = series_to_od_dicts(series, scale=2.0, inventory=attachment.plan.inventory)
+    od_list = series.to_od_dicts(scale=2.0, inventory=attachment.plan.inventory)
     assert len(od_list) == 1
     assert od_list[0]
     src = next(iter(od_list[0]))
@@ -98,7 +97,7 @@ def test_attach_stubs_and_od_mapping() -> None:
 
 
 def test_frr_passive_edge_no_ospf_neighbor() -> None:
-    plan = compile_isp_plan(IspConfig(topology="polska", igp="ospf"))
+    plan = compile_routing_plan(IgpConfig(topology="polska", igp="ospf"))
     series = resolve_traffic_series("polska", "demands")
     assert series is not None
     attachment = attach_traffic_stubs(plan, series)
@@ -111,7 +110,7 @@ def test_frr_passive_edge_no_ospf_neighbor() -> None:
 
 
 def test_frr_isis_passive_edge_is_interface_scoped() -> None:
-    plan = compile_isp_plan(IspConfig(topology="polska", igp="isis"))
+    plan = compile_routing_plan(IgpConfig(topology="polska", igp="isis"))
     series = resolve_traffic_series("polska", "demands")
     assert series is not None
     attachment = attach_traffic_stubs(plan, series)
