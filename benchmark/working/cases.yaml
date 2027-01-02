@@ -143,6 +143,10 @@ cases:
       kind: node
       node: leaf_10
     fault_type: bgp_md5_password_mismatch
+  - resource:
+      kind: node
+      node: spine_1
+    fault_type: bgp_md5_password_mismatch
 - scenario: isp_dfn-gwin
   failure: bgp_missing_route_advertisement
   inject:
@@ -1048,6 +1052,11 @@ cases:
   root_causes:
   - resource:
       kind: interface
+      node: client_1_1
+      name: eth0
+    fault_type: mac_address_conflict
+  - resource:
+      kind: interface
       node: web_1
       name: eth0
     fault_type: mac_address_conflict
@@ -1152,11 +1161,11 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: n7
+      node: n11
     fault_type: ospf_duplicate_router_id
   - resource:
       kind: node
-      node: n11
+      node: n7
     fault_type: ospf_duplicate_router_id
 - scenario: isp_ta2
   failure: ospf_hello_interval_mismatch
@@ -1175,13 +1184,13 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: n35
-      name: eth2
+      node: n11
+      name: eth0
     fault_type: ospf_hello_interval_mismatch
   - resource:
       kind: interface
-      node: n11
-      name: eth0
+      node: n35
+      name: eth2
     fault_type: ospf_hello_interval_mismatch
 - scenario: isp_polska
   failure: ospf_neighbor_missing
@@ -1215,13 +1224,13 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: fr1_fr
-      name: eth3
+      node: es1_es
+      name: eth0
     fault_type: ospf_network_type_mismatch
   - resource:
       kind: interface
-      node: es1_es
-      name: eth0
+      node: fr1_fr
+      name: eth3
     fault_type: ospf_network_type_mismatch
 - scenario: campus_lan
   failure: ospf_stub_area_mismatch
@@ -1824,6 +1833,10 @@ cases:
     pattern: gravity
     load_mbps: 1.0
   root_causes:
+  - resource:
+      kind: node
+      node: berlin
+    fault_type: bgp_md5_password_mismatch
   - resource:
       kind: node
       node: muenchen
@@ -2699,11 +2712,11 @@ cases:
       kind: node
       node: load_balancer
     fault_type: load_balancer_overload
-- scenario: llmd_lab
+- scenario: campus_lan
   failure: mac_address_conflict
   inject:
-    host_name: client
-    host_name_2: web
+    host_name: web_server_1
+    host_name_2: web_server_0
   topo_size: s
   traffic:
     pattern: uniform
@@ -2711,7 +2724,12 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: client
+      node: web_server_0
+      name: eth0
+    fault_type: mac_address_conflict
+  - resource:
+      kind: interface
+      node: web_server_1
       name: eth0
     fault_type: mac_address_conflict
 - scenario: dc_clos
@@ -2815,11 +2833,11 @@ cases:
   root_causes:
   - resource:
       kind: node
-      node: stuttgart
+      node: berlin
     fault_type: ospf_duplicate_router_id
   - resource:
       kind: node
-      node: berlin
+      node: stuttgart
     fault_type: ospf_duplicate_router_id
 - scenario: isp_abilene
   failure: ospf_hello_interval_mismatch
@@ -2838,12 +2856,12 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: atlang
+      node: atlam5
       name: eth1
     fault_type: ospf_hello_interval_mismatch
   - resource:
       kind: interface
-      node: atlam5
+      node: atlang
       name: eth1
     fault_type: ospf_hello_interval_mismatch
 - scenario: isp_dfn-bwin
@@ -2881,12 +2899,12 @@ cases:
   root_causes:
   - resource:
       kind: interface
-      node: atlang
+      node: atlam5
       name: eth1
     fault_type: ospf_network_type_mismatch
   - resource:
       kind: interface
-      node: atlam5
+      node: atlang
       name: eth1
     fault_type: ospf_network_type_mismatch
 - scenario: campus_lan

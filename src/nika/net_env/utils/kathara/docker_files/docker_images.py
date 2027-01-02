@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import re
 import subprocess
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
 from nika.config import BENCHMARK_VERSION, cache_dir, owned_runtime_dir
 from nika.runtime.shared.containers import docker_client
@@ -319,9 +321,31 @@ def _copy_sources(dockerfile: Path) -> list[Path]:
     return files
 
 
+def canonical_image_digest(image: Any) -> str:
+    """Return a Docker-store-independent SHA-256 digest for ``image``.
+
+    Classic Docker stores report the config JSON digest in ``image.id``,
+    whereas containerd-backed Docker stores report the OCI manifest/index
+    digest for the exact same loaded tarball. Hashing the ordered RootFS
+    layer diff_ids produces one deterministic ``sha256:...`` digest across
+    both stores, falling back to ``image.id`` when RootFS metadata is absent.
+    """
+    attrs = getattr(image, "attrs", None)
+    rootfs = attrs.get("RootFS") if isinstance(attrs, dict) else None
+    layers = rootfs.get("Layers") if isinstance(rootfs, dict) else None
+    if (
+        isinstance(layers, (list, tuple))
+        and layers
+        and all(isinstance(layer, str) for layer in layers)
+    ):
+        payload = json.dumps(list(layers), separators=(",", ":")).encode("utf-8")
+        return "sha256:" + hashlib.sha256(payload).hexdigest()
+    return str(image.id)
+
+
 def _local_image_id(image: str) -> str | None:
     found = _local_image(image)
-    return found.id if found is not None else None
+    return canonical_image_digest(found) if found is not None else None
 
 
 def image_build_hash(image: str) -> str | None:

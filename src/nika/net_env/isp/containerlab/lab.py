@@ -56,6 +56,7 @@ from nika.platforms.registry import (
     normalize_device_profile,
     validate_backend_profile,
 )
+from nika.platforms.sonic.common import IMAGE as SONIC_IMAGE
 from nika.platforms.sonic.common import KIND as SONIC_KIND
 from nika.platforms.sonic.common import sonic_port
 from nika.platforms.srlinux.common import SRL_IMAGE, SRL_PASSWORD, SRL_TYPE, srl_e1_name
@@ -548,7 +549,8 @@ exit "$FAILED"
         setup.chmod(0o755)
 
     def _collect_lab_images(self) -> set[str]:
-        return {LINUX_IMAGE}
+        router_image = SONIC_IMAGE if self.sonic else SRL_IMAGE
+        return {LINUX_IMAGE, router_image}
 
     def _gnmi_ready(self, mgmt_ipv4: str) -> bool:
         return gnmi_ready(mgmt_ipv4)

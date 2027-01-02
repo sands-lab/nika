@@ -83,6 +83,7 @@ class MacAddressConflict(Failure):
 
     root_cause_name = "mac_address_conflict"
     root_cause_owner = "interface"
+    root_cause_resource_match = "any"
     description = "Two hosts share the same MAC address."
     TAGS = ["mac"]
 
@@ -107,7 +108,10 @@ class MacAddressConflict(Failure):
         require_l2_capability(ctx, cls.root_cause_name, "mac-learning")
 
     def root_cause_resources(self, params: MacAddressConflictParams):
-        return [interface_on(self.net_env, params.host_name, "eth0")]
+        primary = interface_on(self.net_env, params.host_name, "eth0")
+        if params.host_name_2 == params.host_name:
+            return [primary]
+        return [primary, interface_on(self.net_env, params.host_name_2, "eth0")]
 
     def inject_fault(self, params: MacAddressConflictParams):
         device_0 = params.host_name

@@ -25,6 +25,8 @@ docker pull "$(uv run python -c 'from nika.validation.netkat.verifier import KAT
 
 [Prepare the Dev and Test splits](benchmark-configuration.md#prepare-dev-and-test-splits) as `dev.yaml` and `test.yaml` in `benchmark/candidates/VERSION/`. Commit the split files and any task files they reference before running the checks. Freeze embeds referenced tasks in the release so it can run without the candidate directory.
 
+When revising a published release rather than adding new failure types, set `revision_of` to that base release version in both `dev.yaml` and `test.yaml`. Each split must cover every failure type from the base release (see [Dev and Test split rules](../../specs/benchmark-construction.md#dev-and-test-splits)); `nika benchmark freeze` then permits shared network variants across splits and copies `revision_of` into `RELEASE.yaml`.
+
 1. Replace `VERSION` with the candidate version and run the static checks. They compare stored router configurations with their designs and verify supported network requirements.
 
    ```shell

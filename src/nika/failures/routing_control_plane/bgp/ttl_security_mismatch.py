@@ -8,6 +8,8 @@ from nika.failures.base import (
     HostFailure,
     build_verify_result,
 )
+from nika.failures.rca import node_resource
+from nika.failures.routing_control_plane.bgp.peers import ttl_security_symmetric_peer
 from nika.failures.routing_control_plane.bgp_oracle import (
     oracle_bgp_config,
     oracle_bgp_peers,
@@ -50,6 +52,7 @@ class BGPTtlSecurityMismatch(HostFailure):
         return CustomProbes(baseline=probes.bgp_baseline, symptom=probes.bgp_some_lost)
 
     root_cause_name = "bgp_ttl_security_mismatch"
+    root_cause_resource_match = "any"
     CONFUSABLE_WITH = ("bgp_acl_block", "bgp_md5_password_mismatch")
     description = "BGP TTL security is configured on one side of the sessions only."
     effect_protocol = "bgp"
@@ -80,6 +83,12 @@ class BGPTtlSecurityMismatch(HostFailure):
         return {"host_name": host}
 
     @classmethod
+    def benchmark_inject_options(cls, ctx, base):
+        from nika.failures.support.benchmark_targets import node_target_options
+
+        return node_target_options(cls, ctx, base, node=base["host_name"])
+
+    @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
         from nika.failures.support.benchmark_targets import require_node_capability
 
@@ -87,6 +96,12 @@ class BGPTtlSecurityMismatch(HostFailure):
         require_node_capability(ctx, cls.root_cause_name, host, "bgp")
         if not host or declared_ebgp(ctx.net_env, host) is False:
             raise ValueError(f"{cls.root_cause_name} needs a router with eBGP sessions")
+
+    def root_cause_resources(self, params: BGPTtlSecurityMismatchParams):
+        peer = ttl_security_symmetric_peer(self.net_env, params.host_name)
+        if peer is not None:
+            return [node_resource(params.host_name), node_resource(peer)]
+        return [node_resource(params.host_name)]
 
     def _established(self, host: str) -> set[str]:
         from nika.probes.routing import bgp_neighbors

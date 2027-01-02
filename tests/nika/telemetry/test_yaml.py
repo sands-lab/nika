@@ -98,8 +98,10 @@ def test_case_yaml_keeps_telemetry_on_sdn_p4_and_containerlab(tmp_path: Path) ->
     ]
 
 
-def test_run_config_rejects_undeclared_telemetry_subnet(tmp_path: Path) -> None:
+def test_run_config_warns_and_ignores_deprecated_telemetry_section(
+    tmp_path: Path,
+) -> None:
     path = tmp_path / "nika.yaml"
     path.write_text("nika:\n  telemetry:\n    subnet: 172.26.0.0/16\n")
-    with pytest.raises(ValueError, match="nika.telemetry"):
+    with pytest.warns(UserWarning, match=r"nika\.telemetry"):
         load_run_config(path)

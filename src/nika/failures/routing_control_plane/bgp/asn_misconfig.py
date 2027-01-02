@@ -8,6 +8,8 @@ from nika.failures.base import (
     HostFailure,
     build_verify_result,
 )
+from nika.failures.rca import node_resource
+from nika.failures.routing_control_plane.bgp.peers import symmetric_bgp_peer
 from nika.failures.routing_control_plane.bgp_oracle import (
     asn_playbook,
     external_interfaces,
@@ -59,6 +61,7 @@ class BGPAsnMisconfig(HostFailure):
         )
 
     root_cause_name = "bgp_asn_misconfig"
+    root_cause_resource_match = "any"
     # SR Linux splits gNMI payloads at byte boundaries, including inside "default".
     NATIVE_LOG_KEYWORDS = (r"(\{part#[0-9]+/[0-9]+\} )fault_bgp_export",)
     NATIVE_LOG_COPIES = tuple(
@@ -121,6 +124,12 @@ class BGPAsnMisconfig(HostFailure):
         return {"host_name": ctx.router0}
 
     @classmethod
+    def benchmark_inject_options(cls, ctx, base):
+        from nika.failures.support.benchmark_targets import node_target_options
+
+        return node_target_options(cls, ctx, base, node=base["host_name"])
+
+    @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
         from nika.failures.support.benchmark_targets import require_node_capability
 
@@ -152,6 +161,12 @@ class BGPAsnMisconfig(HostFailure):
         return params_by_failure
 
     symptom_desc = "Some hosts are experiencing connectivity issues."
+
+    def root_cause_resources(self, params: BGPAsnMisconfigParams):
+        peer = symmetric_bgp_peer(self.net_env, params.host_name)
+        if peer is not None:
+            return [node_resource(params.host_name), node_resource(peer)]
+        return [node_resource(params.host_name)]
 
     def oracle_playbook(self, params: BGPAsnMisconfigParams) -> OraclePlaybook:
         return asn_playbook(self.net_env, params.host_name)

@@ -9,6 +9,11 @@ from nika.failures.base import (
     HostFailure,
     build_verify_result,
 )
+from nika.failures.rca import node_resource
+from nika.failures.routing_control_plane.bgp.peers import (
+    md5_expected_neighbor_ip,
+    md5_target_peer,
+)
 from nika.failures.routing_control_plane.bgp_oracle import (
     oracle_bgp_config,
     oracle_bgp_peers,
@@ -91,6 +96,7 @@ class BGPMd5PasswordMismatch(HostFailure):
         )
 
     root_cause_name = "bgp_md5_password_mismatch"
+    root_cause_resource_match = "any"
     CONFUSABLE_WITH = ("bgp_acl_block", "bgp_ttl_security_mismatch")
     description = (
         "A BGP neighbor requires a TCP MD5 password configured on one side only."
@@ -127,6 +133,12 @@ class BGPMd5PasswordMismatch(HostFailure):
         return {"host_name": choice(ctx.rng, originators, ctx.router0)}
 
     @classmethod
+    def benchmark_inject_options(cls, ctx, base):
+        from nika.failures.support.benchmark_targets import node_target_options
+
+        return node_target_options(cls, ctx, base, node=base["host_name"])
+
+    @classmethod
     def validate_benchmark_inject(cls, ctx, inject):
         from nika.failures.support.benchmark_targets import require_node_capability
 
@@ -140,6 +152,13 @@ class BGPMd5PasswordMismatch(HostFailure):
             raise ValueError(
                 f"{cls.root_cause_name} needs a router with a declared BGP prefix"
             )
+
+    def root_cause_resources(self, params: BGPMd5PasswordMismatchParams):
+        neighbor_ip = params.neighbor_ip or getattr(self, "neighbor_ip", None)
+        peer = md5_target_peer(self.net_env, params.host_name, neighbor_ip)
+        if peer is not None:
+            return [node_resource(params.host_name), node_resource(peer)]
+        return [node_resource(params.host_name)]
 
     def _established(self, host: str) -> set[str]:
         return platform_fault_ops(
@@ -168,12 +187,16 @@ class BGPMd5PasswordMismatch(HostFailure):
         peers = self._established(params.host_name)
         selected = params.neighbor_ip or getattr(self, "neighbor_ip", None)
         if not selected:
-            addresses = sorted(
-                ipaddress.IPv4Address(p)
-                for p in peers
-                if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", p)
-            )
-            selected = str(addresses[0]) if addresses else None
+            expected_ip = md5_expected_neighbor_ip(self.net_env, params.host_name)
+            if expected_ip and expected_ip in peers:
+                selected = expected_ip
+            else:
+                addresses = sorted(
+                    ipaddress.IPv4Address(p)
+                    for p in peers
+                    if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", p)
+                )
+                selected = str(addresses[0]) if addresses else None
         if selected is None or str(ipaddress.IPv4Address(selected)) not in peers:
             raise RuntimeCapabilityError(
                 f"No established IPv4 BGP peer {selected!r} on {params.host_name!r}."

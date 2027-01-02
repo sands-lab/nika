@@ -85,6 +85,7 @@ def test_recursive_ebgp_discard_requires_a_resolvable_next_hop():
     projected = normalize_frr_for_batfish(route + policy)
     assert "disable-ebgp-connected-route-check" not in projected
     assert route in projected and "set ip next-hop 192.0.2.1" in projected
+    assert normalize_frr_for_batfish(projected) == projected
     with pytest.raises(ValueError, match="discard"):
         normalize_frr_for_batfish(policy)
     with pytest.raises(ValueError, match="recursive"):

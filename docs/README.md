@@ -10,7 +10,7 @@
 | Run local tasks from Python | [Launch a batch with `nika.run`](benchmarks/benchmark-configuration.md#run-a-task-from-python) · [Get a reward for one attempt with `nika.rollout`](development/rollout-clients.md) |
 | Review an investigation | [Inspect sessions](operations/session-inspect.md) · [Read the scores](benchmarks/evaluation-pipeline.md) · [Scoring rules](benchmarks/root-cause-evaluation.md) |
 | Publish results | [Leaderboard submission](benchmarks/leaderboard-submission.md) · [Release versions](../VERSIONING.md) |
-| Run the original release | [Run release 0.1.0](compat/release-0.1.0.md) |
+| Migrate or run older releases | [Migrate older configs and tasks](compat/migration.md) · [Run release 0.1.0](compat/release-0.1.0.md) |
 
 ## Use your own agent
 

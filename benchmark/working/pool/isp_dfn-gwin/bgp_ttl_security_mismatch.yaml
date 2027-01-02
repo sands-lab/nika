@@ -371,6 +371,10 @@ failure:
         kind: node
         node: berlin
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: erlangen
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -403,6 +407,10 @@ failure:
         kind: node
         node: essen
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: erlangen
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -434,6 +442,10 @@ failure:
     - resource:
         kind: node
         node: hamburg
+      fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: erlangen
       fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
@@ -483,6 +495,10 @@ failure:
         kind: node
         node: koeln
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: erlangen
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -498,6 +514,10 @@ failure:
     - resource:
         kind: node
         node: leipzig
+      fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: erlangen
       fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
@@ -515,6 +535,10 @@ failure:
         kind: node
         node: muenchen
       fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: erlangen
+      fault_type: bgp_ttl_security_mismatch
   - topo_size: s
     igp: ospf
     bgp_mode: ebgp
@@ -530,4 +554,8 @@ failure:
     - resource:
         kind: node
         node: stuttgart
+      fault_type: bgp_ttl_security_mismatch
+    - resource:
+        kind: node
+        node: erlangen
       fault_type: bgp_ttl_security_mismatch

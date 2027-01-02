@@ -14,6 +14,8 @@ class K8sLabBase(K8sTrafficPods):
 
     # In-cluster images cached as tars and sideloaded into k3s.
     K8S_WORKLOAD_IMAGES: ClassVar[tuple[str, ...]] = ()
+    # Cluster nodes and hosts connect to Kathara bridge links without a learning switch.
+    L2_CAPABILITIES = frozenset({"arp-broadcast"})
 
     @classmethod
     def prepare_k8s_image_cache(cls) -> None:

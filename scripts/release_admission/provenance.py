@@ -26,6 +26,10 @@ class AdmissionProvenance(BaseModel):
 
 
 def capture_provenance(session_id: str, runtime: Any) -> AdmissionProvenance:
+    from nika.net_env.utils.kathara.docker_files.docker_images import (
+        canonical_image_digest,
+    )
+
     commit, dirty = read_git_commit()
     images: dict[str, dict[str, Any]] = {}
     for node in runtime.list_nodes():
@@ -33,7 +37,7 @@ def capture_provenance(session_id: str, runtime: Any) -> AdmissionProvenance:
         image = container.image
         images[node] = {
             "reference": container.attrs["Config"]["Image"],
-            "image_id": image.id,
+            "image_id": canonical_image_digest(image),
             "repo_digests": image.attrs.get("RepoDigests") or [],
         }
     return AdmissionProvenance(
@@ -101,7 +105,10 @@ def record_helper_images(
     refs = sorted(set(helper_images))
     if provenance is None or not refs:
         return
-    from nika.net_env.utils.kathara.docker_files.docker_images import docker_image_ref
+    from nika.net_env.utils.kathara.docker_files.docker_images import (
+        canonical_image_digest,
+        docker_image_ref,
+    )
     from nika.runtime.shared.containers import docker_client
 
     try:
@@ -116,7 +123,7 @@ def record_helper_images(
             continue
         provenance.images[f"helper:{ref}"] = {
             "reference": ref,
-            "image_id": image.id,
+            "image_id": canonical_image_digest(image),
             "repo_digests": image.attrs.get("RepoDigests") or [],
         }
 

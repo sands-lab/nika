@@ -49,7 +49,7 @@ Taxonomy category `routing_control_plane`: BGP, OSPF, and MPLS control-plane com
 - **Parameters:** `host_name`
 - **Injection method:** Changes the local ASN on the running BGP instance (FRR, SR Linux, IOS XR, RouterOS, or SONiC) and keeps the startup file in agreement.
 - **Trigger and signal:** Peers reject or reset sessions because the configured remote AS no longer matches.
-- **Verification evidence:** Running configuration contains the changed ASN.
+- **Verification evidence:** Running configuration contains the changed ASN. Ground truth accepts either router when the target peers with one BGP neighbor, and otherwise identifies the target router.
 - **Router platforms:**
   - IOS XR: Renumbers `router bgp`
   - RouterOS: Sets `/routing bgp instance` `as=`
@@ -90,7 +90,7 @@ Taxonomy category `routing_control_plane`: BGP, OSPF, and MPLS control-plane com
 - **Parameters:** `host_name`, optional `neighbor_ip`
 - **Injection method:** Configures a password on one side of one established IPv4 BGP session and resets that session. FRR uses `neighbor ... password`, IOS XR uses `neighbor ... password clear`, and RouterOS uses `tcp-md5-key`. FRR first checks kernel TCP MD5 support. Benchmark targets in declared BGP plans originate a prefix. The enterprise IOS XR profile keeps its overlay edges on FRR. Based on [RFC 2385](https://www.rfc-editor.org/rfc/rfc2385).
 - **Trigger and signal:** The session leaves Established and the peer withdraws paths learned from the target. FRR exposes kernel TCP MD5 error counters; IOS XR logs invalid MD5 digests. Alternate BGP paths can preserve connectivity.
-- **Verification evidence:** The selected neighbor has a password and its session is not Established. Recovery removes that password and waits for the original sessions; E2E checks also require the withdrawn paths to return. Ground truth identifies the target router.
+- **Verification evidence:** The selected neighbor has a password and its session is not Established. Recovery removes that password and waits for the original sessions; E2E checks also require the withdrawn paths to return. Ground truth accepts either router of the modified BGP session.
 - **Sources:** [RFC 2385, Protection of BGP Sessions via the TCP MD5 Signature Option](<https://www.rfc-editor.org/rfc/rfc2385.html#section-2.0>)
 - **Implementation:** [`BGPMd5PasswordMismatch`](../../../src/nika/failures/routing_control_plane/bgp/md5_password_mismatch.py)
 
@@ -149,7 +149,7 @@ Taxonomy category `routing_control_plane`: BGP, OSPF, and MPLS control-plane com
 - **Parameters:** `host_name`
 - **Injection method:** Enables one-sided TTL security (GTSM, [RFC 5082](https://www.rfc-editor.org/rfc/rfc5082)) on every BGP neighbor and resets the sessions. FRR adds `neighbor … ttl-security hops 1` to the running daemon and startup file; IOS XR adds `ttl-security` under each eBGP neighbor, the only neighbors on which IOS XR accepts it. RouterOS and SR Linux are unsupported by this failure. The peers keep their default TTL. Based on [AWS Direct Connect, Troubleshoot BGP TTL security](https://docs.aws.amazon.com/directconnect/latest/UserGuide/ts-ttl-security.html).
 - **Trigger and signal:** The router rejects low-TTL BGP traffic, so its eBGP peers, which send with TTL 1, cannot establish sessions. FRR also rejects iBGP packets that arrive below TTL 255 from peers more than one hop away; directly connected iBGP peers still get through. On FRR, the router stays in OpenSent or Active and its peers in OpenConfirm or Active. No ACL or firewall rule matches TCP 179, and a packet capture shows the peers' BGP packets arriving with TTL 1 (eBGP) or another value below 255 (multi-hop iBGP).
-- **Verification evidence:** Every BGP neighbor in the running configuration carries the platform's TTL security setting.
+- **Verification evidence:** Every BGP neighbor in the running configuration carries the platform's TTL security setting. Ground truth accepts either router when the change affects one BGP peer, and otherwise identifies the target router.
 - **Sources:** [AWS Direct Connect, Troubleshoot BGP TTL security (GTSM) issues](<https://docs.aws.amazon.com/directconnect/latest/UserGuide/ts-ttl-security.html>)
 - **Implementation:** [`BGPTtlSecurityMismatch`](../../../src/nika/failures/routing_control_plane/bgp/ttl_security_mismatch.py)
 

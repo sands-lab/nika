@@ -48,3 +48,79 @@ def test_healthy_endpoint_ports_have_room_for_fan_in(scenario):
             for p in ports
             if p.peer in endpoints
         }
+
+
+def _incast_sample(
+    *,
+    drops_delta: int,
+    mean_utilization: float = 0.05,
+    control_loss_percent: float = 0.0,
+) -> dict:
+    return {
+        "egress": "leaf_1:eth4",
+        "window_s": 12.0,
+        "drops_delta": drops_delta,
+        "mean_rate_bps": 1_000_000,
+        "port_rate_bps": 20_000_000,
+        "mean_utilization": mean_utilization,
+        "observer": "client_1",
+        "receiver_ip": "10.0.1.11",
+        "victim_rtt_ms": 5.0,
+        "victim_loss_percent": 0.0,
+        "control": "service_2_1",
+        "control_rtt_ms": 2.0,
+        "control_loss_percent": control_loss_percent,
+    }
+
+
+def test_incast_queueing_samples_windows_and_requires_positive_drops(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from nika.failures.traffic_queueing_resource import queueing_probes
+
+    failure = SimpleNamespace(root_cause_name="incast_traffic_network_limitation")
+    params = SimpleNamespace()
+    max_attempts = queueing_probes._INCAST_MAX_ATTEMPTS
+
+    # Passes immediately on the first window.
+    windows = [_incast_sample(drops_delta=4)]
+    calls = 0
+
+    def fake_sample(_failure, _params):
+        nonlocal calls
+        sample = windows[calls]
+        calls += 1
+        return sample
+
+    monkeypatch.setattr(queueing_probes, "_sample", fake_sample)
+    ok, result = queueing_probes.incast_queueing(failure, params)
+    assert ok is True
+    assert calls == 1
+    assert result["details"]["attempt"] == 1
+    assert result["details"]["drops_delta"] == 4
+
+    # Retries when early windows see zero or negative drops, and stops on pass.
+    windows = [
+        _incast_sample(drops_delta=-2),
+        _incast_sample(drops_delta=0),
+        _incast_sample(drops_delta=7),
+    ]
+    calls = 0
+    ok, result = queueing_probes.incast_queueing(failure, params)
+    assert ok is True
+    assert calls == 3
+    assert result["details"]["attempt"] == 3
+    assert result["details"]["drops_delta"] == 7
+
+    # Stops after max_attempts windows when positive drops never occur.
+    windows = [
+        _incast_sample(drops_delta=-1 if idx == 0 else 0) for idx in range(max_attempts)
+    ]
+    calls = 0
+    ok, result = queueing_probes.incast_queueing(failure, params)
+    assert ok is False
+    assert calls == max_attempts
+    assert result["details"]["attempt"] == max_attempts
+    assert result["details"]["tail_drops"] is False

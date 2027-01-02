@@ -160,7 +160,7 @@ def incast_queueing(failure: Any, params: Any) -> tuple[bool, dict[str, Any]]:
     for attempt in range(1, _INCAST_MAX_ATTEMPTS + 1):
         sample = _sample(failure, params)
         utilization = sample["mean_utilization"]
-        tail_drops = bool(sample["drops_delta"])
+        tail_drops = bool(sample["drops_delta"] and sample["drops_delta"] > 0)
         below_rate = utilization is not None and utilization < _MAX_MEAN_UTILIZATION
         control_ok = _control_ok(sample)
         verified = tail_drops and below_rate and control_ok

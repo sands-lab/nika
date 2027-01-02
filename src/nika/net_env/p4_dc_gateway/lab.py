@@ -81,6 +81,7 @@ STATUS_WORKERS = 4
 
 
 class P4DcGateway(NetworkEnvBase):
+    L2_CAPABILITIES = frozenset()
     LAB_NAME: ClassVar[str] = "p4_dc_gateway"
     LINK_TARGETS = LinkTargets(corruption_percentage="10")
     PROBE_PEERS = {
@@ -374,7 +375,7 @@ class P4DcGateway(NetworkEnvBase):
             {client.name: client.ip for client in self.model.clients[:STATUS_WORKERS]},
             count=STATUS_ANSWER_DATAGRAMS,
             size=STATUS_DATAGRAM_BYTES,
-            period="2-4",
+            period="1-2",
             worker_command="site-agent",
             aggregator_command="status-collector",
         )

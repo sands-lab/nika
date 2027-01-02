@@ -86,10 +86,6 @@ def _lb_agent_steps(
             f"Read the L4 connection learner's live status on {gateway}.",
             status_check,
             evidence=True,
-            # A client opens its next connection within 30 s; learning it can
-            # take another 8 s.
-            attempts=9,
-            interval_sec=5,
         ),
     ]
     if peer:

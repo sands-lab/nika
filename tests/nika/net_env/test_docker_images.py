@@ -125,6 +125,25 @@ def test_build_hash_tracks_local_parent_image_id() -> None:
         assert di.build_hash(FABRIC) != before
 
 
+def test_canonical_image_digest_is_independent_of_docker_store() -> None:
+    layers = ["sha256:" + "a" * 64, "sha256:" + "b" * 64]
+    classic = SimpleNamespace(
+        id="sha256:" + "1" * 64, attrs={"RootFS": {"Layers": layers}}
+    )
+    containerd = SimpleNamespace(
+        id="sha256:" + "2" * 64, attrs={"RootFS": {"Layers": list(layers)}}
+    )
+    different = SimpleNamespace(
+        id="sha256:" + "2" * 64, attrs={"RootFS": {"Layers": layers[:1]}}
+    )
+    stub = SimpleNamespace(id="sha256:" + "3" * 64, attrs={})
+
+    assert di.canonical_image_digest(classic) == di.canonical_image_digest(containerd)
+    assert di.canonical_image_digest(classic).startswith("sha256:")
+    assert di.canonical_image_digest(classic) != di.canonical_image_digest(different)
+    assert di.canonical_image_digest(stub) == stub.id
+
+
 def test_build_hash_ignores_nika_tag() -> None:
     # A retag keeps the parent image ID; only the tag differs.
     with patch.object(di, "_local_image_id", return_value="same-nika-base"):
