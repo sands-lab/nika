@@ -305,12 +305,15 @@ def _run_one_shot(
     from nika.agents.config import resolve_agent_type, resolve_llm_provider
     from nika.agents.registry import get_agent_spec
     from nika.agents.sandbox.model_proxy import require_agent_credentials
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
     from nika.task import validate_inject_params
     from nika.workflows.benchmark.task_label import (
         parse_task_label,
         resolve_default_inject_params,
     )
     from nika.workflows.benchmark.trial_execution import run_single_case
+
+    ensure_monitoring_hooks_registered()
 
     try:
         # Fail before deploying the environment.

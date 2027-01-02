@@ -310,6 +310,46 @@ class CliSmokeTest:
         assert options["model"] == "mock-v1"
         assert options["max_steps"] == 17
 
+    def test_benchmark_run_single_case_allows_healthy_without_set(self) -> None:
+        with patch(
+            "nika.workflows.benchmark.trial_execution.run_single_case"
+        ) as run_single:
+            result = _RUNNER.invoke(
+                app,
+                [
+                    "benchmark",
+                    "run",
+                    "dc_clos",
+                    "-s",
+                    "s",
+                    "--problem",
+                    "healthy",
+                    "-m",
+                    "mock-v1",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert run_single.call_args.kwargs["row"] == {
+            "failure": "healthy",
+            "scenario": "dc_clos",
+            "topo_size": "s",
+            "inject": {},
+        }
+
+    def test_benchmark_run_handles_engine_error_without_traceback(self) -> None:
+        from nika.benchmark_engine.container import EngineContainerError
+
+        with patch(
+            "nika.workflows.benchmark.run.run_benchmark_from_release",
+            side_effect=EngineContainerError("engine ref missing"),
+        ):
+            result = _RUNNER.invoke(
+                app,
+                ["benchmark", "run", "--release", "0.3.0", "-m", "mock-v1"],
+            )
+        assert result.exit_code == 1
+        assert "engine ref missing" in f"{result.output}\n{result.stderr or ''}"
+
 
 def test_remote_serve_binds_loopback_by_default() -> None:
     with patch("nika.remote.server.serve_remote") as serve:

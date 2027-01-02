@@ -40,6 +40,7 @@ DOCKERFILE = "src/nika/benchmark_engine/docker/Dockerfile"
 ENV_ENGINE_TOKEN = "NIKA_ENGINE_TOKEN"
 _READY_TIMEOUT_SEC = 120.0
 _LOGS_TIMEOUT_SEC = 15.0
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
 class EngineContainerError(NikaEngineError, RuntimeError):
@@ -50,13 +51,71 @@ def _run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, text=True, check=False, **kwargs)
 
 
+def _release_for_engine_ref(ref: str, repo_root: Path) -> str | None:
+    """Find a local release version whose manifest pins ``ref``, if any."""
+    import yaml
+
+    releases_root = repo_root / "benchmark" / "releases"
+    if not releases_root.is_dir():
+        return None
+    for manifest in sorted(releases_root.glob("*/RELEASE.yaml")):
+        try:
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - best-effort lookup for auto-fetch
+            continue
+        engine = data.get("engine") if isinstance(data, dict) else None
+        if isinstance(engine, dict) and str(engine.get("tag") or "") == ref:
+            return manifest.parent.name
+    return None
+
+
+def _fetch_engine_ref(ref: str, repo_root: Path, release: str | None) -> None:
+    """Try a shallow fetch from ``origin`` for a missing pinned engine ref."""
+    candidates: list[str] = []
+    if release:
+        candidates.append(f"refs/heads/release/{release}")
+        candidates.append(f"refs/tags/v{release}:refs/tags/v{release}")
+    if _FULL_SHA_RE.fullmatch(ref):
+        candidates.append(ref)
+    else:
+        tag_spec = f"refs/tags/{ref}:refs/tags/{ref}"
+        if tag_spec not in candidates:
+            candidates.append(tag_spec)
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    for spec in candidates:
+        try:
+            fetched = _run(
+                ["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", spec],
+                cwd=repo_root,
+                env=env,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if fetched.returncode == 0:
+            check = _run(
+                ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                cwd=repo_root,
+            )
+            if check.returncode == 0:
+                return
+
+
 def git_commit(ref: str) -> str:
     repo_root = nika_config.REPO_ROOT
     result = _run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=repo_root)
+    release: str | None = None
     if result.returncode != 0:
+        release = _release_for_engine_ref(ref, repo_root)
+        _fetch_engine_ref(ref, repo_root, release)
+        result = _run(
+            ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=repo_root
+        )
+    if result.returncode != 0:
+        branch_hint = f"release/{release}" if release else "release/<version>"
         raise EngineContainerError(
             f"Git ref {ref!r} not found in {repo_root}. Fetch the release branch "
-            "(git fetch origin release/<version>) and retry."
+            f"(git fetch origin {branch_hint}) and retry."
         )
     return result.stdout.strip()
 

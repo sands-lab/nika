@@ -12,7 +12,9 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from nika.config import BENCHMARK_VERSION, cache_dir, owned_runtime_dir
+from nika.config import cache_dir, owned_runtime_dir
+from nika.platforms.sonic.common import IMAGE as SONIC_IMAGE
+from nika.platforms.sonic.common import SOURCE_IMAGE as SONIC_SOURCE_IMAGE
 from nika.runtime.shared.containers import docker_client
 from nika.utils.locks import host_file_lock
 
@@ -20,9 +22,9 @@ _IMAGE_LOCK_DIR = Path("/tmp") / f"nika-image-locks-{os.getuid()}"
 NIKA_IMAGE_PREFIX = "nika/"
 DOCKER_FILES_DIR = Path(__file__).resolve().parent
 
-# Locally built nika/* images carry the benchmark version as their tag.
+# Locally built nika/* lab images keep the 0.2.0 tag matching release manifests.
 # Dockerfiles reference other nika/* parents through this build arg.
-NIKA_IMAGE_TAG = BENCHMARK_VERSION
+NIKA_IMAGE_TAG = "0.2.0"
 NIKA_IMAGE_TAG_ARG = "NIKA_IMAGE_TAG"
 _BUILD_ARGS = {NIKA_IMAGE_TAG_ARG: NIKA_IMAGE_TAG}
 
@@ -451,6 +453,19 @@ def build_nika_image(image: str, *, expected_hash: str | None = None) -> None:
 
 def pull_image(image: str, *, platform: str | None = None) -> None:
     from docker.errors import APIError
+
+    if image == SONIC_IMAGE:
+        pull_image(SONIC_SOURCE_IMAGE, platform=platform or "linux/amd64")
+        repo, tag = _split_image_tag(image)
+        if (
+            not docker_client()
+            .images.get(docker_image_ref(SONIC_SOURCE_IMAGE))
+            .tag(repo, tag=tag)
+        ):
+            raise RuntimeError(
+                f"Failed to tag Docker image {SONIC_SOURCE_IMAGE} as {image}"
+            )
+        return
 
     docker_platform = platform if platform is not None else _platform_for_image(image)
     if docker_platform:

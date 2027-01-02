@@ -16,7 +16,7 @@ status: implemented
 
 Part of the [benchmark release contracts](../benchmark-contracts.md). The [versioning policy](../../VERSIONING.md) governs release compatibility and evaluation-affecting changes.
 
-[`RELEASE.yaml`](../../benchmark/releases/0.2.0/RELEASE.yaml) declares release identity, split files and hashes, trial defaults, required images, and scoring policy. Its `engine` block selects the engine implementation and lifecycle API:
+[`RELEASE.yaml`](../../benchmark/releases/0.3.0/RELEASE.yaml) declares release identity, split files and hashes, trial defaults, required images, and scoring policy. Its `engine` block selects the engine implementation and lifecycle API:
 
 ```yaml
 engine:
@@ -25,7 +25,7 @@ engine:
     version: 1
 ```
 
-Despite the field name, `engine.tag` accepts a Git tag or commit (for example `489acb5e74e4` in release `0.1.0` and `e0d61cc7be62` in release `0.2.0`). The frontend builds that reference from a clean `git archive`, so uncommitted changes cannot enter the image. `nika engine build <ref>` builds it ahead of time; otherwise the first release run builds it when no local image carries a matching commit label. Start maintenance from the pinned commit, keep pinned commits reachable, and never move a published tag. A fix that leaves the tasks, fault injection and scoring of a release unchanged may move its pin to a new commit on `release/<version>`. Push that commit first, put it first in [`PUBLISHED_COMMITS`](../../src/nika/release/official.py), and keep the earlier pins there so that their runs still validate.
+Despite the field name, `engine.tag` accepts a Git tag or commit (for example `489acb5e74e4` in release `0.1.0`, `e0d61cc7be62` in release `0.2.0`, and the pinned `release/0.3.0` commit in release `0.3.0`). The frontend builds that reference from a clean `git archive` (fetching a missing commit or `release/<version>` branch from `origin` automatically when reachable), so uncommitted changes cannot enter the image. `nika engine build <ref>` builds it ahead of time; otherwise the first release run builds it when no local image carries a matching commit label. Start maintenance from the pinned commit, keep pinned commits reachable, and never move a published tag. A fix that leaves the tasks, fault injection and scoring of a release unchanged may move its pin to a new commit on `release/<version>`. Push that commit first, put it first in [`PUBLISHED_COMMITS`](../../src/nika/release/official.py), and keep the earlier pins there so that their runs still validate.
 
 When reading the exact published commit from the official repository, supply the registered tag before validating the temporary manifest (since the commit cannot name itself), retain its API version, and verify declared task hashes. Other manifests must supply their own valid engine reference whenever they declare an engine.
 

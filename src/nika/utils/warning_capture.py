@@ -7,6 +7,7 @@ pydantic_settings ``lifespan`` warning is buffered instead of printed mid-panel.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from typing import Any
 
@@ -15,7 +16,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-_console = Console()
+_console = Console(stderr=True)
 _lock = threading.Lock()
 _counts: dict[str, int] = {}
 _installed = False
@@ -159,10 +160,10 @@ def print_deferred_warnings(*, plain: bool = False) -> None:
     if not items:
         return
     if plain:
-        print("Warnings:")
+        print("Warnings:", file=sys.stderr)
         for key, count in items:
             suffix = f"  (x{count})" if count > 1 else ""
-            print(f"  - {key}{suffix}")
+            print(f"  - {key}{suffix}", file=sys.stderr)
         return
     body = Table.grid(expand=True)
     body.add_column()

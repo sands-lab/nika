@@ -460,7 +460,7 @@ checkout_track() {
   remote_ref="origin/${branch}"
 
   need_cmd git
-  [[ -d "${ROOT}/.git" ]] || die "--track requires a git checkout of the NIKA repository"
+  [[ -e "${ROOT}/.git" ]] || die "--track requires a git checkout of the NIKA repository"
 
   if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
     die "working tree is dirty; commit or stash before --track ${TRACK}"
@@ -1054,17 +1054,20 @@ install_vendor_images() {
 }
 
 print_next_steps() {
-  local track_note=""
+  local run_block=""
   case "${TRACK}" in
     stable)
-      track_note="Track: stable (main). Prefer frozen benchmarks:
-     uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
-"
+      run_block="Track: stable (main). Prefer published releases:
+     uv run nika benchmark run --release 0.3.0 --split test --result_dir results/my-run"
       ;;
     latest)
-      track_note="Track: latest (dev). Working matrix / newest scenarios:
+      run_block="Track: latest (dev). Working matrix / newest scenarios:
      uv run nika agent run -a byo.langgraph --problem dc_clos_s_link_down
-"
+     uv run nika benchmark run --release 0.3.0 --split test --result_dir results/my-run"
+      ;;
+    *)
+      run_block="     uv run nika benchmark run --release 0.3.0 --split test --result_dir results/my-run
+     # or: uv run nika agent run -a byo.langgraph -p openai -m gpt-5-mini --problem dc_clos_s_link_down"
       ;;
   esac
 
@@ -1080,8 +1083,7 @@ Done.
      OPENAI_API_KEY=...
 
 2) Run:
-${track_note}     uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
-     # or: uv run nika agent run -a byo.langgraph -p openai -m gpt-5-mini --problem dc_clos_s_link_down
+${run_block}
 
 Vendor labs (after --with-vendor-images):
      uv run nika env run iosxr_simple_bgp

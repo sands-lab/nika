@@ -4,25 +4,25 @@ Use a published release to compare agents on the same tasks and scoring rules. T
 
 ## Run a published task
 
-[Configure your agent](../agents/agent-implementations.md) and start Docker locally. Published releases use their own benchmark engines, built from a commit on the release branch. If your clone lacks that branch, run `git fetch origin release/0.2.0`. The first run may build or download images. To check the default release in advance, run `uv run nika benchmark releases`.
+[Configure your agent](../agents/agent-implementations.md) and start Docker locally. Published releases use their own benchmark engines, built from a commit on the release branch (fetched automatically from `origin` when missing, or manually with `git fetch origin release/0.3.0`). The first run may build or download images. To check the default release in advance, run `uv run nika benchmark releases`.
 
 List the available releases and choose a task from a split.
 
 ```shell
 uv run nika benchmark list
-uv run nika benchmark list --release 0.2.0 --split test
+uv run nika benchmark list --release 0.3.0 --split test
 ```
 
 Replace `TASK_ID` with a listed ID. This runs all repetitions of one task. Append `__t01` to the ID to run just the first trial.
 
 ```shell
-uv run nika benchmark run --release 0.2.0 --split test --task-id TASK_ID --result_dir results/try-one
+uv run nika benchmark run --release 0.3.0 --split test --task-id TASK_ID --result_dir results/try-one
 ```
 
 To run every mandatory Test task, omit `--task-id`. [Optional vendor-twin tasks](#optional-vendor-twin-tasks) run only when you select them. Use a separate results directory for each agent and configuration. Check the trial count and model cost before confirming.
 
 ```shell
-uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
+uv run nika benchmark run --release 0.3.0 --split test --result_dir results/my-run
 uv run nika eval summary --result_dir results/my-run
 ```
 

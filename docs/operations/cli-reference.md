@@ -149,7 +149,7 @@ Use a separate results directory for each batch. These examples run a published 
 
 ```shell
 uv run nika benchmark releases
-uv run nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
+uv run nika benchmark run --release 0.3.0 --split test --result_dir results/my-run
 uv run nika benchmark run --config benchmark/working/cases.yaml --result_dir results/working
 ```
 
@@ -159,12 +159,12 @@ uv run nika benchmark run --config benchmark/working/cases.yaml --result_dir res
 
 ### Task IDs
 
-Copy a task ID from the same release and split you plan to run. In `list`, `describe` and `run`, passing `--config benchmark/releases/0.2.0/test.yaml` selects the same release engine and task IDs as `--release 0.2.0 --split test`. The first command that needs the engine may build its image.
+Copy a task ID from the same release and split you plan to run. In `list`, `describe` and `run`, passing `--config benchmark/releases/0.3.0/test.yaml` selects the same release engine and task IDs as `--release 0.3.0 --split test`. The first command that needs the engine may build its image.
 
 ```shell
-uv run nika benchmark list --release 0.2.0 --split test
-uv run nika benchmark describe TASK_ID --release 0.2.0 --split test
-uv run nika benchmark run --release 0.2.0 --split test --task-id TASK_ID__t01 --result_dir results/one-case
+uv run nika benchmark list --release 0.3.0 --split test
+uv run nika benchmark describe TASK_ID --release 0.3.0 --split test
+uv run nika benchmark run --release 0.3.0 --split test --task-id TASK_ID__t01 --result_dir results/one-case
 ```
 
 * `nika benchmark list`: with no `--release` or `--config`, lists release manifests without preflight; with either flag, lists `SCENARIO`, `FAILURE`, `DEPLOY`, and `TASK_ID` (`--json` for scripts).

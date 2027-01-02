@@ -431,3 +431,23 @@ def test_cold_import_resolves_scenario_routinator_dockerfile() -> None:
         "assert di._dockerfile_for_image(img).is_file()"
     )
     subprocess.run([sys.executable, "-c", probe], check=True)
+
+
+def test_pull_image_uses_sonic_mirror_and_tags_local_name() -> None:
+    from nika.platforms.sonic.common import IMAGE as SONIC_IMAGE
+    from nika.platforms.sonic.common import SOURCE_IMAGE as SONIC_SOURCE_IMAGE
+
+    client = MagicMock()
+    client.images.get.return_value.attrs = {"Architecture": "amd64"}
+    client.images.get.return_value.tag.return_value = True
+    with (
+        patch.object(di, "docker_client", return_value=client),
+        patch.object(di, "_require_platform_support"),
+    ):
+        di.pull_image(SONIC_IMAGE)
+
+    client.images.pull.assert_called_once_with(
+        di.docker_image_ref(SONIC_SOURCE_IMAGE), platform="linux/amd64"
+    )
+    repo, tag = SONIC_IMAGE.split(":", 1)
+    client.images.get.return_value.tag.assert_called_once_with(repo, tag=tag)

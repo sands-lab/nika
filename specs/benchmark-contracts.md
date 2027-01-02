@@ -77,10 +77,10 @@ Close pinned trials through the engine that deployed them, recovering the record
 
 | Field | Scope | Supported value |
 | --- | --- | --- |
-| `engine.api.version` | Engine lifecycle API, manifest format, and engine-written files | `1` (pinned by published releases `0.1.0` and `0.2.0`) |
+| `engine.api.version` | Engine lifecycle API, manifest format, and engine-written files | `1` (pinned by published releases `0.1.0`, `0.2.0`, and `0.3.0`) |
 | `schema_version` | Frontend-written run records (`run.json`, traces, `identity.yaml`) | `1` |
 
-Within a version, changes are strictly backward-compatible: the frontend ignores unknown reply fields, while the engine rejects unknown fields in `TrialRequest` and `GatewayRequest` so it never runs with an unrecognized option. Because releases `0.1.0` and `0.2.0` pin API v1, API v1 is frozen against incompatible changes; any breaking change requires adding a new integer version in [`nika.engine_protocol`](../src/nika/engine_protocol.py) or [`nika.release.provenance`](../src/nika/release/provenance.py) while retaining support for published engines. See [Public API versioning](architecture.md#public-python-api-stability-versioning-and-deprecation-policy) and [VERSIONING.md](../VERSIONING.md).
+Within a version, changes are strictly backward-compatible: the frontend ignores unknown reply fields, while the engine rejects unknown fields in `TrialRequest` and `GatewayRequest` so it never runs with an unrecognized option. Because releases `0.1.0`, `0.2.0`, and `0.3.0` pin API v1, API v1 is frozen against incompatible changes; any breaking change requires adding a new integer version in [`nika.engine_protocol`](../src/nika/engine_protocol.py) or [`nika.release.provenance`](../src/nika/release/provenance.py) while retaining support for published engines. See [Public API versioning](architecture.md#public-python-api-stability-versioning-and-deprecation-policy) and [VERSIONING.md](../VERSIONING.md).
 
 ## Verify an integration
 

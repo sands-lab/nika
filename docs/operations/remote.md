@@ -70,10 +70,10 @@ Use the details below to check which runs support remote execution and how to co
 
 ## Run a benchmark release
 
-Use a [sandboxed agent](agent-sandbox.md). For releases `0.1.0` and `0.2.0`, fetch the Git commit named by `engine.tag` in `RELEASE.yaml` on the lab host, for example with `git fetch origin release/0.2.0`. NIKA uses that commit to verify a cached engine image or build a new one.
+Use a [sandboxed agent](agent-sandbox.md). For pinned releases (`0.1.0`, `0.2.0`, and `0.3.0`), NIKA fetches the Git commit named by `engine.tag` in `RELEASE.yaml` on the lab host when missing; if the host is offline, fetch it ahead of time (for example, `git fetch origin release/0.3.0`). NIKA uses that commit to verify a cached engine image or build a new one.
 
 ```shell
-uv run --no-group labs nika benchmark run --release 0.2.0 -a AGENT --result_dir results/my-run
+uv run --no-group labs nika benchmark run --release 0.3.0 -a AGENT --result_dir results/my-run
 ```
 
 Replace `AGENT` with the configured harness. The engine deploys and scores trials on the lab host. Inspect the copied results on the agent host. Close an interrupted trial there with `uv run --no-group labs nika session close --session_id ID`. If the connection fails, allow five minutes for the lab host to abort outstanding trials and confirm the old engine has stopped before retrying.
