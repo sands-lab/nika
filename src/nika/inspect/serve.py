@@ -15,8 +15,9 @@ from typing import IO
 
 import uvicorn
 
-from nika.config import RUNTIME_DIR, resolve_results_root
+from nika.config import resolve_results_root, runtime_dir
 from nika.inspect.server import create_inspect_app
+from nika.utils.net import pick_free_port
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 7580
@@ -30,9 +31,12 @@ _background_url: str | None = None
 _background_server: uvicorn.Server | None = None
 
 # Cross-process singleton: only one foreground `nika inspect` dashboard may
-# run at a time. The flock is held for the life of the process, so a crash
-# (not just a clean exit) still releases it automatically.
-_SINGLETON_LOCK_PATH = RUNTIME_DIR / "inspect.lock"
+# run on the default port at a time. The flock is held for the life of the
+# process, so a crash (not just a clean exit) still releases it automatically.
+
+
+def _singleton_lock_path() -> Path:
+    return runtime_dir() / "inspect.lock"
 
 
 def validate_bind_host(host: str) -> str:
@@ -91,17 +95,25 @@ def _port_available(host: str, port: int) -> bool:
 
 
 def _pick_port(host: str, port: int) -> int:
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
     if port == 0:
-        with socket.socket(family, socket.SOCK_STREAM) as sock:
-            sock.bind((host, 0))
-            return int(sock.getsockname()[1])
+        return pick_free_port(host)
     if _port_available(host, port):
         return port
     # Fall back to an ephemeral port when the default is busy.
-    with socket.socket(family, socket.SOCK_STREAM) as sock:
-        sock.bind((host, 0))
-        return int(sock.getsockname()[1])
+    return pick_free_port(host)
+
+
+def _require_port(host: str, port: int) -> int:
+    """Return ``port`` (or an OS-assigned one for ``0``); raise if it is busy."""
+    if port == 0:
+        return _pick_port(host, 0)
+    if not _port_available(host, port):
+        raise ValueError(
+            f"Port {port} is already in use (another dashboard, e.g. one started "
+            "by `nika benchmark run`?). Stop it, or pass --port <N> to start "
+            "this dashboard on another port."
+        )
+    return port
 
 
 def _browse_url(host: str, port: int) -> str:
@@ -150,7 +162,7 @@ def _print_startup(
 
 def _read_lock_info() -> dict:
     try:
-        raw = _SINGLETON_LOCK_PATH.read_text(encoding="utf-8").strip()
+        raw = _singleton_lock_path().read_text(encoding="utf-8").strip()
     except OSError:
         return {}
     try:
@@ -166,8 +178,9 @@ def _acquire_singleton_lock() -> IO:
     for any reason (including a crash), so a stale lock file left behind by
     a killed process never blocks a later start.
     """
-    _SINGLETON_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(_SINGLETON_LOCK_PATH, "a+")
+    lock_path = _singleton_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
@@ -216,20 +229,27 @@ def serve_inspect(
     """Start the session viewer (blocking).
 
     Default bind is loopback. ``0.0.0.0`` / ``::`` listen on all interfaces;
-    specific interface IPs are rejected. Only one instance may run at a time;
-    a second invocation errors out with the running instance's URL.
+    specific interface IPs are rejected. Only one instance may run on the
+    default port; a second invocation errors out with the running instance's
+    URL. Any other ``port`` runs alongside it. A busy port is an error, never
+    a silent move to another port.
     """
     host = validate_bind_host(host)
 
     results_root = resolve_results_root(result_dir)
-    lock_handle = _acquire_singleton_lock()
+    lock_handle = _acquire_singleton_lock() if port == DEFAULT_PORT else None
     try:
-        bind_port = _pick_port(host, port)
+        bind_port = _require_port(host, port)
         app = create_inspect_app(results_root=results_root, bind_host=host)
         url = _browse_url(host, bind_port)
-        _write_lock_info(
-            lock_handle, host=host, port=bind_port, url=url, results_root=results_root
-        )
+        if lock_handle is not None:
+            _write_lock_info(
+                lock_handle,
+                host=host,
+                port=bind_port,
+                url=url,
+                results_root=results_root,
+            )
         _print_startup(
             results_root=results_root,
             host=host,
@@ -240,7 +260,8 @@ def serve_inspect(
 
         uvicorn.run(app, host=host, port=bind_port, log_level="warning")
     finally:
-        _release_singleton_lock(lock_handle)
+        if lock_handle is not None:
+            _release_singleton_lock(lock_handle)
 
 
 def start_inspect_background(
@@ -268,9 +289,7 @@ def start_inspect_background(
 
         config = uvicorn.Config(app, host=host, port=bind_port, log_level="warning")
         server = uvicorn.Server(config)
-        # Keep Ctrl+C / signals on the owning CLI process (benchmark run).
-        server.install_signal_handlers = False
-
+        # Uvicorn only captures signals on the main thread. The CLI owns Ctrl+C.
         thread = threading.Thread(
             target=server.run,
             name="nika-inspect-background",

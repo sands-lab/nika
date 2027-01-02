@@ -6,18 +6,16 @@ failure:
   - topo_size: m
     backend: kathara
     device_profile: frr
+    traffic:
+      pattern: gravity
+      load_mbps: 1.0
     inject:
       host_name: at1_at
-      intf_name: eth0
+      intf_name: eth3
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
         node: at1_at
-        name: eth0
-      fault_type: mtu_mismatch
-    - resource:
-        kind: interface
-        node: ch1_ch
-        name: eth0
+        name: eth3
       fault_type: mtu_mismatch

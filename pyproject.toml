@@ -11,23 +11,22 @@ authors = [{ name = "Zhihao Wang", email = "zhihaowang9802@gmail.com" },
 license = { text = "MIT" }
 readme = "README.md"
 requires-python = ">=3.12"
-# Agent and LLM frameworks are pinned exactly: their behaviour affects benchmark
-# results. Infrastructure libraries accept compatible releases.
+# LLM clients are pinned exactly: their behaviour affects benchmark results.
+# Infrastructure libraries accept compatible releases. Agents run in sandboxes
+# with their own pinned packages (src/nika/agents/sandbox/requirements/); NIKA
+# itself needs only the clients of the unstructured submission and the mock agent.
 dependencies = [
-    # Agent and LLM frameworks
-    "openai==2.37.0",
-    "langchain==1.0.0",
-    "langchain-core==1.5.5",
-    "langchain-openai==1.2.1",
-    "langchain-anthropic==1.5.6",
-    "langchain-deepseek==1.0.1",
-    "langchain-mcp-adapters==0.2.2",
-    "langgraph==1.0.10",
-    "mcp[cli]==1.28.0",
-    "mcp-agent[openai]==0.2.6",
-    "autogen-agentchat==0.7.5",
-    "autogen-core==0.7.5",
-    "autogen-ext[mcp,openai]==0.7.5",
+    # LLM clients and MCP
+    "openai==2.54.0",
+    "langchain-core==1.9.6",
+    "langchain-openai==1.8.11",
+    "langchain-anthropic==1.9.2",
+    "langchain-deepseek==1.2.1",
+    "langchain-mcp-adapters==0.3.2",
+    "mcp[cli]==1.30.0",
+    # Sandbox runtimes: the E2B SDK reaches E2B and E2B-compatible services
+    # such as AgentENV (nika.sandbox.backend: e2b).
+    "e2b>=2.55.1,<3",
     # Infrastructure
     "pydantic>=2.13.4,<2.14",
     "python-dotenv>=1.2.2,<2",
@@ -38,19 +37,24 @@ dependencies = [
     "httpx>=0.28.1,<0.29",
     "func_timeout>=4.3.5,<5",
     "pyyaml>=6.0.3,<7",
+    "loky>=3.7,<4",
+    "packaging>=24.0,<27",
     "huggingface_hub>=1.29.0,<2",
     "starlette>=1.0.0,<2",
     "uvicorn>=0.47.0,<0.48",
+    "zstandard>=0.25.0,<0.26",
+    "prometheus-client>=0.26.0,<1",
+    "scipy>=1.13,<2",
+    "pyrage>=1.4.0,<2",
 ]
 
 [project.optional-dependencies]
 # SADE community agent (src/agent/community/sade) drives Claude Code via the SDK.
-# SDK pins match src/agent/sandbox/sbx/requirements-sdk.txt.
-sade = ["claude-agent-sdk==0.2.119"]
+# SDK pins match src/nika/agents/sandbox/requirements/*.txt.
+sade = ["claude-agent-sdk==0.2.121"]
 # SDK agents (src/agent/sdk/claude_sdk, src/agent/sdk/codex_sdk).
-sdk = ["claude-agent-sdk==0.2.119", "openai-codex==0.1.0b3"]
-# Optional Langfuse tracing for byo.langgraph.
-observability = ["langfuse"]
+sdk = ["claude-agent-sdk==0.2.121", "openai-codex==0.179.0"]
+netlab = ["networklab==26.10"]
 batfish = [
     "docker>=7.1.0,<8",
     "pybatfish==2025.7.7.2423",
@@ -64,52 +68,75 @@ where = ["src"]
 include = ["nika*", "agent*"]
 
 [tool.setuptools.package-data]
+"nika.audit" = ["kb_data/*.yaml", "kb_data/checks/*.yaml", "kb_data/issues/*.yaml"]
 # Runtime data loaded from the installed package (lab files, images, prompts).
+"nika.validation.netkat" = ["KatchBatch.java"]
 "nika.inspect" = ["www/dist/**/*"]
-"nika.net_env.compat.v010.p4_bloom_filter" = ["*.p4", "cmds/*.txt"]
-"nika.net_env.compat.v010.p4_counter" = ["p4_src/*.p4", "cmds/*.txt"]
-"nika.net_env.compat.v010.p4_mpls" = ["*.p4", "cmds/*/*.txt", "cmds/*/*.py", "startups/*.startup"]
-"nika.net_env.compat.v010.rip_small_internet_vpn" = ["confs/**/*", "frr/*"]
-"nika.net_env.isp.sndlib" = ["*/network.xml"]
-"nika.net_env.k8s_lab" = ["lab.conf", "*.startup", "*/etc/**/*", "*/k8s/*.yaml", "shared/*.yaml"]
-"nika.net_env.llmd_lab" = ["lab.conf", "*.startup", "*/etc/**/*", "*/k8s/*.yaml"]
-"nika.net_env.campus_lan" = ["nginx.conf"]
-"nika.net_env.min3clos" = ["*.tmpl", "configs/*"]
-"nika.net_env.p4_dc_fabric" = ["*.p4"]
-"nika.net_env.p4_dc_gateway" = ["*.p4"]
-"nika.net_env.utils" = ["k8s_bootstrap.sh"]
-"nika.net_env.utils.kathara" = [
+"nika.firecracker" = ["*.patch"]
+"nika.metrics" = ["stack/*.yml", "stack/grafana/**/*"]
+"nika.topology.data" = ["*.xml", "*.graphml"]
+"nika.net_env" = [
+    "*/rendered/**/*",
+    "*/configs/**/*",
+    "*/shared/*.yaml",
+    "*/*.conf",
+    "*/*.crt",
+    "*/*.key",
+    "*/*.p4",
+    "*/*.startup",
+    "*/*.tmpl",
+    "*/*.txt",
     "*/daemons*",
     "*/vtysh.conf",
-    "docker_files/Dockerfile.*",
-    "docker_files/*.sh",
-    "isp/rpki/Dockerfile.*",
-    "isp/rpki/*.json",
-    "web/web_server.service",
-    "wireguard/keys.txt",
+    "*/*/Dockerfile.*",
+    "*/*/*.json",
+    "*/*/etc/**/*",
+    "*/*/k8s/*.yaml",
+    "synthesis/netcomplete_adapter.py2",
+    "utils/k8s_bootstrap.sh",
+    "utils/kathara/*/daemons*",
+    "utils/kathara/*/vtysh.conf",
+    "utils/kathara/docker_files/Dockerfile.*",
+    "utils/kathara/docker_files/*.sh",
+    "utils/kathara/web/web_server.service",
 ]
-"nika.problems.forwarding_encapsulation_policy" = ["*.bpf.c", "*.p4"]
+"nika.failures.forwarding_encapsulation_policy" = ["*.bpf.c", "*.p4"]
 "agent.skills" = [".claude/**/*"]
 "agent.community.sade" = [".claude/**/*"]
-"agent.sandbox.sbx" = ["requirements-sdk.txt"]
+"nika.agents.sandbox" = ["requirements/*.in", "requirements/*.txt"]
 
 [dependency-groups]
 dev = ["pytest>=9.1.1,<10", "pytest-asyncio>=1.4.0,<2", "ruff==0.15.21"]
+typecheck = ["pyright==1.1.414", "grpcio-tools==1.71.0", "hatchling>=1.27,<2"]
+# Host-side tests of the controller that normally runs in the P4 lab.
+p4 = ["p4runtime==1.6.0"]
+# Agent frameworks, for unit tests of the agent package on the host. Agents run in
+# sandboxes with the pins in src/nika/agents/sandbox/requirements/.
+agents = [
+    "langchain==1.7.1",
+    "langgraph==1.3.5",
+    "mcp-agent[openai,anthropic]==0.2.6",
+    "autogen-agentchat==0.7.5",
+    "autogen-core==0.7.5",
+    "autogen-ext[mcp,openai,anthropic]==0.7.5",
+    "anthropic==0.125.0",
+]
 # Both lab backends, installed by default (see `tool.uv.default-groups`). Kathara also
 # covers the Kubernetes scenarios. Containerlab needs the external `clab` binary, plus
 # `gnmic` for SR Linux. Agent-only hosts skip this group with `uv sync --no-group labs`.
-labs = ["kathara>=3.8.3,<4", "kubernetes>=35.0.0,<36", "docker>=7.1.0,<8"]
+labs = ["kathara>=3.9.0,<4", "kubernetes>=35.0.0,<36", "docker>=7.1.0,<8"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 python_classes = ["Test*", "*Test", "*Tests", "*TestCase"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "unit: isolated logic without Docker or external services",
     "contract: offline benchmark, registry, schema, and artifact contracts",
     "integration: real backend or service interaction without a complete workflow",
     "e2e: complete user, benchmark, scenario, or failure workflows",
-    "sandbox: Docker Sandbox isolation and security tests (additional marker)",
+    "sandbox: agent sandbox (sbx or E2B) isolation and security tests (additional marker)",
     "live: real LLM, GitHub, or Batfish service tests (additional marker)",
     "ci_smoke: curated dual-arch GitHub Actions smoke (images, startup, pipeline)",
     "nightly: heavy suites for scheduled/self-hosted runners (k8s, llmd, full verify)",
@@ -121,10 +148,18 @@ filterwarnings = [
 ]
 
 [tool.uv]
-# openai-codex (sdk extra) is a prerelease and pulls prerelease openai-codex-cli-bin.
-prerelease = "allow"
-default-groups = ["dev", "labs"]
+default-groups = ["dev", "labs", "agents"]
 
 [tool.ruff]
 # Ruff defaults otherwise; this matches requires-python.
 target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "BLE", "RUF100"]
+ignore = ["B027"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Option", "typer.Argument"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["BLE001", "B017", "B011"]

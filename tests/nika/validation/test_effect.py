@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import pytest
-
 from types import SimpleNamespace
+
+import pytest
 
 from nika.net_env.contract import (
     AdjacencyExpectation,
@@ -66,13 +66,13 @@ def _report(
     )
 
 
-def test_build_ospf_failure_effect_from_declared_problem_metadata() -> None:
-    problem = SimpleNamespace(
+def test_build_ospf_failure_effect_from_declared_failure_metadata() -> None:
+    failure = SimpleNamespace(
         root_cause_name="ospf_area_misconfiguration",
         effect_protocol="ospf",
-        _resolved_params=SimpleNamespace(host_name="r1"),
+        resolved_params=SimpleNamespace(host_name="r1"),
     )
-    effect = build_failure_effect_contract(problem, _contract())
+    effect = build_failure_effect_contract(failure, _contract())
     assert effect.supported is True
     assert effect.expected_change[0].from_state == "established"
     assert effect.expected_change[0].to_state == "not_established"
@@ -125,12 +125,12 @@ def test_reachability_effect_only_targets_prefix_destinations() -> None:
             ),
         ),
     )
-    problem = SimpleNamespace(
+    failure = SimpleNamespace(
         root_cause_name="bgp_missing_route_advertisement",
         effect_property="reachability",
-        _resolved_params=SimpleNamespace(host_name="r2"),
+        resolved_params=SimpleNamespace(host_name="r2"),
     )
-    effect = build_failure_effect_contract(problem, contract)
+    effect = build_failure_effect_contract(failure, contract)
     assert effect.supported is True
     assert [item.intent for item in effect.expected_change] == [
         "reach.bgp.r3.bgp_198_51_100_0_24.icmp"
@@ -146,7 +146,7 @@ def test_compare_effect_requires_static_and_runtime_agreement() -> None:
         SimpleNamespace(
             root_cause_name="ospf_area_misconfiguration",
             effect_protocol="ospf",
-            _resolved_params=SimpleNamespace(host_name="r1"),
+            resolved_params=SimpleNamespace(host_name="r1"),
         ),
         contract,
     )
@@ -155,15 +155,15 @@ def test_compare_effect_requires_static_and_runtime_agreement() -> None:
         contract,
         healthy_static=_report(contract, "batfish", "passed"),
         faulty_static=_report(contract, "batfish", "failed"),
-        healthy_runtime=_report(contract, "isp-runtime-v1", "passed"),
-        faulty_runtime=_report(contract, "isp-runtime-v1", "failed"),
+        healthy_runtime=_report(contract, "isp-runtime", "passed"),
+        faulty_runtime=_report(contract, "isp-runtime", "failed"),
     )
     assert report.status == "PASS"
     intent_evidence = report.evidence["intents"]["adj.ospf.r1.r2"]
     assert intent_evidence["expected"]["faulty"] == "not_established"
     assert intent_evidence["batfish"]["faulty"]["state"] == "not_established"
     assert intent_evidence["runtime"]["faulty"]["evidence"] == (
-        {"command": "isp-runtime-v1 probe", "output": "failed"}
+        {"command": "isp-runtime probe", "output": "failed"}
     )
 
     mismatch = compare_failure_effect(
@@ -171,8 +171,8 @@ def test_compare_effect_requires_static_and_runtime_agreement() -> None:
         contract,
         healthy_static=_report(contract, "batfish", "passed"),
         faulty_static=_report(contract, "batfish", "failed"),
-        healthy_runtime=_report(contract, "isp-runtime-v1", "passed"),
-        faulty_runtime=_report(contract, "isp-runtime-v1", "passed"),
+        healthy_runtime=_report(contract, "isp-runtime", "passed"),
+        faulty_runtime=_report(contract, "isp-runtime", "passed"),
     )
     assert mismatch.status == "STATIC_RUNTIME_MISMATCH"
 

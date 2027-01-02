@@ -1,0 +1,40 @@
+name: NIKA lab setup
+description: Prepare a GitHub-hosted runner for NIKA lab jobs.
+
+inputs:
+  containerlab:
+    description: Install Containerlab and gnmic with the NIKA installer.
+    default: "false"
+  uv-version:
+    description: uv version; pass the workflow's UV_VERSION.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/docker-registry-mirror
+    - uses: ./.github/actions/lab-host
+    - name: Set installer dependency policy
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/uv-policy.sh"
+    - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+      with:
+        version: ${{ inputs.uv-version }}
+        enable-cache: true
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      with:
+        python-version-file: .python-version
+    - name: Install Containerlab and gnmic
+      if: inputs.containerlab == 'true'
+      shell: bash
+      run: |
+        if ! sudo modprobe -n vrf; then
+          sudo apt-get update
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+        fi
+        ./scripts/install.sh --skip-images
+    # install.sh already syncs the default groups, including labs and dev.
+    - name: Install NIKA (labs)
+      if: inputs.containerlab != 'true'
+      shell: bash
+      run: uv sync --group labs --group dev

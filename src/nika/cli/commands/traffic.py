@@ -9,13 +9,17 @@ from typing import Any, Literal
 
 import typer
 
+from nika.net_env.deploy_options import RESTORED_KEYS
+from nika.net_env.net_env_pool import (
+    get_net_env_instance,
+    scenario_requires_topo_size,
+    scenario_topology,
+)
+from nika.runtime.factory import runtime_for_net_env
 from nika.traffic.od_flows import ODFLowGenerator
 from nika.traffic.web_access import WebBrowsingTrafficGenerator
-from nika.net_env.net_env_pool import get_net_env_instance, scenario_requires_topo_size
-from nika.runtime.factory import runtime_for_net_env
 from nika.utils.session_resolve import resolve_running_session_id
 from nika.utils.session_store import SessionStore
-from nika.net_env.isp.identity import ISP_NET_ENV_PARAM_KEYS
 
 traffic_app = typer.Typer(help="Generate traffic in the Kathará lab.")
 
@@ -23,7 +27,7 @@ _TRAFFIC_TYPE_HELP: dict[str, str] = {
     "burst": "Synchronized deterministic UDP or TCP incast.",
     "od": "OD-matrix iperf3 between hosts (--od-json, --mesh-mbps, or --all-to-host + --mbps).",
     "web": "Synthetic web browsing (ab) for scenarios with web_urls.",
-    "sndlib": "Replay SNDlib demands/dynamic series on isp stub hosts (interval order).",
+    "matrix-replay": "Replay an ISP PoP-to-PoP traffic matrix (static demands or a measured time series) on stub hosts, interval by interval.",
 }
 
 
@@ -44,6 +48,7 @@ def _net_env_kwargs_for_scenario(scenario: str, size: str | None) -> dict[str, A
 def _resolve_lab_and_size(
     lab: str | None,
     size: str | None,
+    session_id: str | None = None,
 ) -> tuple[str, str | None]:
     store = SessionStore()
     if lab:
@@ -64,7 +69,7 @@ def _resolve_lab_and_size(
         except (OSError, KeyError, TypeError, json.JSONDecodeError):
             pass
     try:
-        resolved_id = resolve_running_session_id()
+        resolved_id = resolve_running_session_id(session_id)
         meta = store.get_session(resolved_id)
     except (
         FileNotFoundError,
@@ -101,11 +106,10 @@ def _normalize_size(raw: str | None) -> str | None:
     return raw
 
 
-def _active_runtime_lab_name(scenario: str) -> str | None:
+def _active_runtime_lab_name(scenario: str, session_id: str | None) -> str | None:
     """Return the concrete lab name when the current session matches a scenario."""
     try:
-        session_id = resolve_running_session_id()
-        meta = SessionStore().get_session(session_id)
+        meta = SessionStore().get_session(resolve_running_session_id(session_id))
     except (FileNotFoundError, ValueError, OSError, KeyError, TypeError):
         return None
     if meta.get("scenario_name") != scenario:
@@ -126,7 +130,7 @@ def traffic_fetch(
     ),
 ) -> None:
     """Fetch dynamic traffic into ``.nika_cache/sndlib/traffic/<topo>/``."""
-    from nika.net_env.isp.traffic import fetch_dynamic_traffic
+    from nika.traffic.matrix import fetch_dynamic_traffic
 
     src = source.strip().lower()
     if src != "sndlib":
@@ -142,21 +146,26 @@ def traffic_fetch(
 def traffic_list() -> None:
     """List supported traffic types for `nika traffic run`."""
     for name, desc in sorted(_TRAFFIC_TYPE_HELP.items()):
-        typer.echo(f"{name:8}  {desc}")
+        typer.echo(f"{name:13}  {desc}")
 
 
 @traffic_app.command("run")
 def traffic_run(
     traffic_type: str = typer.Argument(
-        ..., metavar="TYPE", help="od | web | sndlib | burst"
+        ..., metavar="TYPE", help="od | web | matrix-replay | burst"
     ),
     background: bool = typer.Option(
         False,
         "--background/--no-background",
-        help="Run traffic in the background where supported (od/sndlib); web always blocks the CLI.",
+        help="Run traffic in the background where supported (od/matrix-replay); web always blocks the CLI.",
     ),
     lab: str | None = typer.Option(
         None, "--lab", help="Kathará lab name (defaults to current session scenario)."
+    ),
+    session_id: str | None = typer.Option(
+        None,
+        "--session_id",
+        help="Target session id. Auto-selects when only one session is running.",
     ),
     size: str | None = typer.Option(
         None,
@@ -199,17 +208,17 @@ def traffic_run(
     max_intervals: int | None = typer.Option(
         None,
         "--max-intervals",
-        help="[sndlib] Replay at most N intervals (smoke / CI).",
+        help="[matrix-replay] Replay at most N intervals (smoke / CI).",
     ),
     mode: str | None = typer.Option(
         None,
         "--mode",
-        help="[sndlib] Traffic matrix: demands (static XML) or dynamic (cache).",
+        help="[matrix-replay] Traffic matrix: demands (static XML) or dynamic (cache).",
     ),
     scale: float | None = typer.Option(
         None,
         "--scale",
-        help="[sndlib] Multiply SNDlib rates before iperf -b (default: 1.0).",
+        help="[matrix-replay] Multiply matrix rates before iperf -b (default: 1.0).",
     ),
     # web-only
     request_delay_min: float = typer.Option(
@@ -256,7 +265,9 @@ def traffic_run(
         )
 
     size_n = _normalize_size(size)
-    scenario, size_resolved = _resolve_lab_and_size(lab=lab, size=size_n)
+    scenario, size_resolved = _resolve_lab_and_size(
+        lab=lab, size=size_n, session_id=session_id
+    )
 
     if t == "burst":
         from nika.traffic.burst import BurstTrafficGenerator
@@ -269,7 +280,7 @@ def traffic_run(
         if packet_size <= 0 or duration <= 0:
             raise typer.BadParameter("--packet-size and --duration must be positive.")
         kwargs = _net_env_kwargs_for_scenario(scenario, size_resolved)
-        runtime_lab_name = lab or _active_runtime_lab_name(scenario)
+        runtime_lab_name = lab or _active_runtime_lab_name(scenario, session_id)
         if runtime_lab_name:
             kwargs["lab_name"] = runtime_lab_name
         net_env = get_net_env_instance(scenario, **kwargs)
@@ -291,9 +302,10 @@ def traffic_run(
         raise typer.BadParameter('--unit must be "K" or "M".')
     unit_lit: Literal["K", "M"] = unit  # type: ignore[assignment]
 
-    if t == "sndlib":
-        _run_sndlib(
+    if t == "matrix-replay":
+        _run_matrix_replay(
             scenario=scenario,
+            session_id=session_id,
             size_resolved=size_resolved,
             unit=unit_lit,
             udp=udp,
@@ -312,22 +324,22 @@ def traffic_run(
                 "`web` traffic always blocks this CLI until interrupted; do not pass `--background`."
             )
         kwargs = _net_env_kwargs_for_scenario(scenario, size_resolved)
-        runtime_lab_name = lab or _active_runtime_lab_name(scenario)
+        runtime_lab_name = lab or _active_runtime_lab_name(scenario, session_id)
         if runtime_lab_name:
             kwargs["lab_name"] = runtime_lab_name
+        net_env = get_net_env_instance(scenario, **kwargs)
         gen = WebBrowsingTrafficGenerator(
-            scenario_name=scenario,
+            net_env,
             request_delay_range=(request_delay_min, request_delay_max),
             pages_per_session_range=(pages_min, pages_max),
             loop_forever=not no_loop,
-            **kwargs,
         )
         asyncio.run(gen.generate_traffic())
         return
 
     if t == "od":
         kwargs = _net_env_kwargs_for_scenario(scenario, size_resolved)
-        runtime_lab_name = lab or _active_runtime_lab_name(scenario)
+        runtime_lab_name = lab or _active_runtime_lab_name(scenario, session_id)
         if runtime_lab_name:
             kwargs["lab_name"] = runtime_lab_name
         net_env = get_net_env_instance(scenario, **kwargs)
@@ -402,9 +414,10 @@ def traffic_run(
         return
 
 
-def _run_sndlib(
+def _run_matrix_replay(
     *,
     scenario: str,
+    session_id: str | None,
     size_resolved: str | None,
     unit: Literal["K", "M"],
     udp: bool,
@@ -415,17 +428,13 @@ def _run_sndlib(
     server_args: str,
     client_args: str,
 ) -> None:
+    from nika.traffic.matrix import resolve_traffic_series
+    from nika.traffic.matrix.models import DEFAULT_TRAFFIC_SCALE
     from nika.traffic.sndlib_replay import SndlibTrafficReplayer
-    from nika.net_env.isp.traffic import resolve_traffic_series
-    from nika.net_env.isp.traffic.models import DEFAULT_TRAFFIC_SCALE
-    from nika.net_env.isp.identity import (
-        is_isp_scenario,
-        isp_topo_from_scenario,
-    )
 
-    if not is_isp_scenario(scenario):
+    if scenario_topology(scenario) is None:
         raise typer.BadParameter(
-            "sndlib traffic replay requires an ISP scenario (e.g. isp_abilene)."
+            "matrix-replay traffic requires an ISP scenario (e.g. isp_abilene)."
         )
 
     traffic_mode = (mode or "demands").strip().lower()
@@ -435,14 +444,12 @@ def _run_sndlib(
     if traffic_scale <= 0:
         raise typer.BadParameter("--scale must be > 0.")
 
-    resolved_id = resolve_running_session_id()
+    resolved_id = resolve_running_session_id(session_id)
     meta = SessionStore().get_session(resolved_id)
     params = dict(meta.get("scenario_params") or {})
     lab_name = meta.get("lab_name") or params.get("lab_name")
     kwargs = {
-        k: params[k]
-        for k in ISP_NET_ENV_PARAM_KEYS
-        if k in params and params[k] is not None
+        k: params[k] for k in RESTORED_KEYS if k in params and params[k] is not None
     }
     backend = meta.get("backend") or params.get("backend")
     if backend:
@@ -462,15 +469,15 @@ def _run_sndlib(
     topo = (
         params.get("topo")
         or getattr(net_env, "topo", None)
-        or isp_topo_from_scenario(scenario)
+        or scenario_topology(scenario)
     )
-    series = resolve_traffic_series(topo, traffic_mode)
+    series = resolve_traffic_series(topo, traffic_mode) if topo else None
     if series is None:
-        raise typer.BadParameter("Could not resolve SNDlib traffic series.")
+        raise typer.BadParameter("Could not resolve the traffic matrix series.")
     inventory = getattr(net_env, "inventory", {}) or {}
     if not (inventory.get("hosts") or inventory.get("traffic", {}).get("stubs")):
         raise typer.BadParameter(
-            "isp lab has no traffic stub hosts; redeploy with a current nika build."
+            "The lab has no traffic stub hosts; redeploy with a current nika build."
         )
 
     replayer = SndlibTrafficReplayer(runtime=runtime_for_net_env(net_env))

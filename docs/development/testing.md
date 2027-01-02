@@ -1,344 +1,133 @@
-# Testing guide
+# Test a change
 
-This guide is for contributors who need to choose and run the smallest relevant NIKA test suite. The test layout mirrors the product packages:
-
-Source: [`tests/`](../../tests/) contains the suites, and [`tests/support/`](../../tests/support/) contains shared integration helpers.
-
-- `tests/agent/` → `src/agent/`
-- `tests/nika/` → `src/nika/`
-- `tests/benchmark/` → `nika benchmark` (YAML cases + `src/nika/workflows/benchmark/`)
-- `tests/leaderboard/` → `nika leaderboard` (submit packs/validates + release→submit E2E)
-- `tests/ci/` → curated dual-arch GitHub Actions smoke
-- `tests/support/` → shared helpers
-
-## Layout
-
-| Directory | Maps to | Purpose |
-|-----------|---------|---------|
-| `tests/agent/` | `src/agent/` | Per-agent unit tests and sandbox E2E |
-| `tests/benchmark/` | `benchmark/` + workflow run/resume | Batch, release, trials, sandbox benchmark runs; runner YAML load contracts |
-| `tests/compat/` | `src/nika/net_env/compat/` + `src/nika/problems/compat/` + `benchmark/releases/0.1.0/` | 0.1.0 release contracts and isolation of the restored labs and failures |
-| `tests/leaderboard/` | `src/nika/workflows/leaderboard/` + CLI | Pack/validate/submit unit tests; mocked release→submit E2E; opt-in live GitHub PR (`NIKA_LEADERBOARD_E2E=1`) |
-| `tests/ci/` | GitHub Actions smoke | Dual-arch image build, light startup, failure/pipeline/clab curated jobs |
-| `tests/nika/cli/` | `src/nika/cli/` | CLI smoke and import wiring |
-| `tests/nika/workflows/integration/` | end-to-end session pipeline | env → inject → mock agent → close → metrics → summary |
-| `tests/nika/problems/` | `src/nika/problems/` | Failure injection smoke tests (Kathara + Containerlab) |
-| `tests/nika/net_env/` | `src/nika/net_env/` | Network environment deploy and topology checks |
-| `tests/nika/service/` | `src/nika/service/` | Service-layer unit and live API smoke tests |
-| `tests/nika/runtime/` | `src/nika/runtime/` | Runtime/backend unit tests and session index |
-| `tests/nika/evaluator/` | `src/nika/evaluator/` | Rule-based scoring unit tests |
-| `tests/support/` | Not applicable | Shared bases, prerequisites, and pipeline helpers |
-
-Local lab integration tests need the `labs` dependency group, which `uv sync` installs by default.
-
-Packet capture inspect tests and live inspect operations require `tshark` on lab nodes (`nika/base` and `nika/frr` images). Rebuild those images after Dockerfile changes. Capture uses `tcpdump` or `dumpcap` when present on the node.
-
-## Pytest markers
-
-Markers are registered in `pyproject.toml`. Each test declares exactly one execution tier: `unit`, `contract`, `integration`, or `e2e`. Collection fails when a test has no tier or multiple tiers. `sandbox`, `live`, `ci_smoke`, and `nightly` add run requirements or scheduling information.
-
-| Marker | Purpose |
-|--------|---------|
-| `unit` | Isolated logic without Docker or external services |
-| `contract` | Offline registry, benchmark YAML, schema, and artifact contracts |
-| `integration` | Real backend or service interaction without a complete workflow |
-| `e2e` | Complete user, benchmark, scenario, or failure workflow |
-| `sandbox` | Docker Sandbox isolation and security |
-| `live` | Real LLM, GitHub, or Batfish service |
-| `ci_smoke` | Curated dual-arch GitHub Actions smoke (`tests/ci/`) |
-| `nightly` | Heavy suites for scheduled runners |
+Run the offline suite from the repository root. It works without Docker. Append a test path to check one component.
 
 ```shell
-# Fast local smoke (no Docker)
-uv run pytest -m "(unit or contract) and not live" -q
-
-# Curated CI smoke (Docker; same set as Actions)
-uv run pytest -m ci_smoke -q
-
-# Emulator / lab integration (Docker / containerlab)
-uv run pytest -m integration -q
-
-# Complete workflows that do not need live credentials
-uv run pytest -m "e2e and not live" -q
-
-# Sandbox isolation (serial; sbx + Docker)
-uv run pytest -m sandbox -q
-
-# Real LLM / live services (credentials required)
-uv run pytest -m live -q
+uv run pytest -q -rs -m '(unit or contract) and not live'
 ```
 
-## GitHub Actions
+Check the skip summary. To include the netlab, P4 and agent SDK checks that CI runs, use
 
-Workflows live under [`.github/workflows/`](../../.github/workflows/):
+```bash
+PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python uv run --group p4 --extra netlab --extra sade --extra sdk pytest -q -rs -m '(unit or contract) and not live'
+```
 
-| Workflow | When | Runners | What |
-|----------|------|---------|------|
-| [`ci.yml`](../../.github/workflows/ci.yml) | PR / push (code and benchmark paths) | `ubuntu-24.04` and `ubuntu-24.04-arm` | `unit`+`contract` (including the published release preflight); dual-arch `nika/*` images; Kathara light startups; one-shot install through user CLI benchmark completion; `dc_clos` and Containerlab `min3clos` mock-agent pipelines |
-| [`nightly.yml`](../../.github/workflows/nightly.yml) | schedule + manual | same dual-arch (k8s/llmd amd64 serial) | Artifact/boot checks (`NIKA_CI_VERIFY_DEPTH=artifact`): light scenario startup, inject contract + artifact `verify_fault`, ISP light matrix, k8s/llmd startup. Deep `evaluate_scenario` / symptom / recover stay local. |
+If you changed network behavior, also run the affected task on Docker and check what the agent can observe.
 
-PR jobs shard one lab or image per runner (containerlab-style). amd64 and arm64 use the **same** scenario and image lists. There is **no** per-job path filtering: any change under the workflow `paths` runs the full PR job set; docs-only changes skip CI. Light startup uses default `nika.runtime_validation.depth: light` inside `nika env run`. Curated cases use published net-env pool scenarios (not test-only fixtures).
+## Choose a test
 
-Shard locally the same way Actions does:
+| Change | Start here |
+| --- | --- |
+| Agent or harness | [Agent tests](#agent-tests) |
+| Submission or scoring | `uv run pytest -q tests/benchmark/test_score_reply.py tests/nika/evaluator` |
+| Task definition or release | [Run that task](#test-a-changed-task-as-written) · [Verify its engine](#verify-benchmark-engines) |
+| Environment or failure | [Check startup and injection](#run-ci-tests-locally) |
+| Test selection | `uv run python -m tests.ci.plan --base origin/dev` |
+
+Use `-m integration` for real services or backends and `-m e2e` for complete workflows. Add `and not live` to exclude tests that use external services. Live tests may incur charges or publish results. Read the [test contracts](../../specs/testing.md) before adding or merging tests.
+
+## Environment prerequisites
+
+Start from the Linux host setup in [Installation](../operations/installation.md). Some environments need more than Docker, for CI tests and for task runs alike:
+
+- `enterprise_branch`: a host that supports WireGuard and lets the test create a Linux VRF device, with the `ip` command and `sudo` (passwordless if you cannot create VRF devices directly). If the VRF device cannot be created, pytest skips the test; see [Host kernel lacks the vrf module](../operations/troubleshooting.md#host-kernel-lacks-the-vrf-module-enterprise_branch) to fix it.
+- Containerlab environments such as `min3clos`:
+  - Shared host setup: `clab` on `PATH` and permission to deploy with it (open a new login shell after the installer adds you to `clab_admins`), and [passwordless `sudo` for the host commands NIKA runs](../operations/installation.md#allow-passwordless-sudo-for-containerlab).
+  - Task runs: `gnmic` for Nokia SR Linux devices, the default, or for telemetry. SONiC devices on an arm64 host also need amd64 emulation; see [SONiC routers on Containerlab](../operations/scenarios/isp-wan-vendor.md#sonic-routers-on-containerlab).
+  - Local CI tests that deploy Containerlab on the host, such as the failure check and the Containerlab pipeline: `gnmic` always; pytest skips the test if `clab` or `gnmic` is missing. The benchmark-engine test needs neither, because the engine image supplies them.
+- Kubernetes environments: a Docker daemon that allows privileged containers, enough free space on the Docker filesystem that Kubernetes does not evict pods during the run (Nightly's Kubernetes startup job requires at least 30 GiB free before pytest), and raised [host inotify limits](../operations/troubleshooting.md#host-inotify-limits-too-low-k3s--xrd). Pytest checks Docker access only; without privileged-container support, disk space, or inotify capacity, startup can still fail.
+- Licensed router profiles: Cisco IOS XR (XRd) needs the raised [host inotify limits](../operations/troubleshooting.md#host-inotify-limits-too-low-k3s--xrd) and its image, as described in [Native IOS XR routers](../operations/scenarios/isp-wan-vendor.md#native-ios-xr-routers); RouterOS needs `/dev/kvm` access and its image, as described in [Install the RouterOS image](../operations/scenarios/isp-wan-vendor.md#install-the-routeros-image).
+
+## Run CI tests locally
+
+Add `--require-docker` to the pytest commands below to fail if Docker is unavailable, as CI does. Set CI variables for one command at a time. Pytest also reads `.env`, so remove stale `NIKA_CI_*` values from it.
 
 ```shell
 # One image on the host arch
-NIKA_CI_IMAGE=nika/onos uv run pytest tests/ci/test_images.py -q
+NIKA_CI_IMAGE=nika/frr uv run pytest tests/ci/test_images.py -q -rs
 
 # One scenario light startup
-NIKA_CI_SCENARIO=dc_clos uv run pytest tests/ci/test_scenario_startup.py -q
+NIKA_CI_SCENARIO=campus_lan uv run pytest tests/ci/test_scenario_startup.py -q -rs
 
-# One failure-inject case (PR curated)
-NIKA_CI_FAILURE_CASE=dc_clos-link_down uv run pytest tests/ci/test_failure_inject_smoke.py -q
-
-# Optional ISP nightly subset (default is every ISP variant used by a runnable release)
-NIKA_CI_VERIFY_DEPTH=artifact NIKA_CI_ISP_TOPOS=pdh,abilene,janos-us NIKA_CI_ISP_BGP_MODES=ibgp_rr \
-  uv run pytest tests/nika/net_env/isp/test_isp_integration.py -q
+# The check the planner picks for one failure, at full verification depth
+env -u NIKA_CI_FAILURE_CASE NIKA_CI_VERIFY_DEPTH=full NIKA_CI_FAILURE=bgp_acl_block \
+  uv run pytest tests/ci/test_failure_case.py -q -rs
 ```
 
-## Shared support (`tests/support/`)
+## Rerun a CI failure check
 
-| Module | Purpose |
-|--------|---------|
-| `integration_base.py` | Session/env/failure workflow test bases |
-| `integration_pipeline.py` | Ordered agent pipeline steps and credential probes |
-| `prerequisites.py` | Docker, Containerlab, and image availability checks |
-| `api_smoke.py` | Live API smoke mixin and JSON assertions |
-| `net_env.py` | `verify_lab` assertion helpers |
-| `kathara_api_base.py` | Shared Kathara API smoke test base class |
-
-## Agent tests (`tests/agent/`)
-
-Run agent unit tests to check configuration, authentication mapping, and output parsing without LLM calls. Live agent E2E tests exercise the sandbox workflow on a test-only BGP environment with `link_down`.
-
-| Module | Agent | Unit tests | External requirements |
-|--------|-------|------------|-------------------|
-| `test_agent_config.py` | shared config | agent model/env resolution, judge env | None |
-| `test_codex_cli.py` | `cli.codex` | Codex TOML/display/worker config | None (unit tests) |
-| `test_claude_cli.py` | `cli.claude` | Claude JSON/display/auth helpers | None (unit tests) |
-| `test_langgraph_max_steps.py` | `byo.langgraph` | `max_steps` counts LLM turns | None |
-| `test_mcp_agent_bootstrap.py` | `byo.mcp_agent` | import hygiene regression | None |
-| `test_sade.py` | `community.sade` | SDK env + MCP adapter | None (unit tests) |
-| `test_claude_sdk.py` | `sdk.claude_sdk` | SDK env + MCP adapter | None (unit tests) |
-| `test_codex_sdk.py` | `sdk.codex_sdk` | auth/reasoning + MCP TOML | None (unit tests) |
-| `test_mcp_read_timeout.py` | shared MCP | client read-timeout configuration | None |
-| `test_sbx.py` | sandbox | sbx manager, credentials, proxy | None |
-| `test_sandbox.py` | sandbox | manifest, redaction, SDK context | None |
-| `test_sandbox_security.py` | sandbox | microVM security probe | sbx + Docker |
-| `test_sandbox_isolation.py` | sandbox | distinct gateway ports + cross-sandbox MCP policy isolation | unit; sbx for peer-gateway probe |
-| `test_sandbox_agents.py` | sandbox | five-agent E2E (test BGP fixture / `link_down`) | See [Live agent credentials](#live-agent-credentials) |
-
-### Live agent credentials
-
-Choose the agent tests that match your available credentials. Set API keys and test overrides in the repository-root `.env` or process environment. Missing credentials skip the corresponding tests; you can still run unit tests and mock-agent E2E with no LLM account. Live calls use your provider's API billing or subscription quota. A present credential does not guarantee access to the selected model or available quota.
-
-| Live E2E coverage | Provider and model | Required credentials |
-|-------------------|--------------------|----------------------|
-| Codex CLI/SDK sandbox agents; Codex sandbox benchmark | `openai`, default `gpt-5-mini` | `OPENAI_API_KEY`, or a native `openai` sbx secret containing an API key or ChatGPT OAuth login with Codex access |
-| Claude CLI/SDK and SADE sandbox agents; Claude sandbox benchmark; Kubernetes Claude agent E2E | Default `deepseek` / `deepseek-v4-flash` | `DEEPSEEK_API_KEY`; no Claude subscription required |
-| The same Claude-family tests with the Anthropic override below | `anthropic`, explicit account-accessible Claude model | `ANTHROPIC_API_KEY` (legacy `ANTHROPIC_AUTH_TOKEN` also works), or a native `anthropic` sbx secret containing an API key or Claude subscription login with Claude Code access |
-| BYO LangGraph/MCP Agent/AutoGen pipelines in `test_agent_pipeline_contract.py`; curated release live E2E | Fixed DeepSeek configuration | `DEEPSEEK_API_KEY`; the Claude/Codex overrides below do not apply |
-| Sandbox security and isolation probes | No LLM calls | No LLM key or subscription; authenticated sbx runtime required |
-
-Sandbox tests require a working Docker engine and an authenticated Docker Sandboxes runtime (`sbx login`), plus the templates described in [Agent sandbox prerequisites](../operations/agent-sandbox.md#prerequisites). Docker login is separate from LLM authentication. Install the host agent CLI for CLI tests; install SDK dependencies with `uv sync --extra sdk --extra sade` for SDK and SADE tests. Kubernetes agent E2E also needs privileged Kathara/k3s support; the BYO Containerlab pipeline needs `clab` and `gnmic`.
-
-For **API-key mode**, NIKA syncs the selected provider's key into sbx before creating the sandbox. An API key uses the provider's API account; a ChatGPT or Claude subscription is an alternative authentication path for the corresponding sandbox agents, not an API key for BYO frameworks. See [OpenAI authentication](https://learn.chatgpt.com/docs/auth) and [Docker's Claude authentication](https://docs.docker.com/ai/sandboxes/agents/claude-code/#authentication).
-
-For subscription mode, complete [sbx subscription login](../operations/agent-sandbox.md#subscription--oauth-interactive-once) and confirm a global service entry with `sbx secret ls`. Local CLI login and sandbox-scoped credentials do not cover newly created test sandboxes.
-
-Use these test-only overrides to select a model your account can access. Selecting Anthropic without a model, or an unsupported provider, stops collection with a configuration error:
-
-| Variable | Default | Applies to |
-|----------|---------|------------|
-| `NIKA_TEST_ANTHROPIC_PROVIDER` | `deepseek` | Claude CLI/SDK, SADE, Claude sandbox benchmark, Kubernetes Claude E2E; accepts `deepseek` or `anthropic` |
-| `NIKA_TEST_ANTHROPIC_MODEL` | `deepseek-v4-flash` for DeepSeek; required for Anthropic | The same Claude-family tests |
-| `NIKA_TEST_CODEX_MODEL` | `gpt-5-mini` | Codex CLI/SDK sandbox agents and sandbox benchmark; provider stays `openai` |
-
-For example, with an Anthropic API key or sbx subscription login configured, replace `YOUR_CLAUDE_MODEL` with a model available to that account:
-
-```bash
-NIKA_TEST_ANTHROPIC_PROVIDER=anthropic \
-NIKA_TEST_ANTHROPIC_MODEL=YOUR_CLAUDE_MODEL \
-uv run pytest tests/agent/test_sandbox_agents.py -k 'Claude or Sade' -v
-```
-
-With an OpenAI API key or sbx ChatGPT login configured, replace `YOUR_CODEX_MODEL` with an accessible model:
-
-```bash
-NIKA_TEST_CODEX_MODEL=YOUR_CODEX_MODEL \
-uv run pytest tests/agent/test_sandbox_agents.py -k Codex -v
-```
-
-These tests choose provider/model pairs independently of `config/nika.yaml`. DeepSeek or custom endpoint keys do not satisfy the OpenAI check; Anthropic or custom keys do not satisfy the DeepSeek check. The test overrides support the providers listed above. To exercise a custom endpoint, use the normal [agent workflow](../operations/agent-sandbox.md) with a compatible provider and model.
-
-### Agent test commands
+On an amd64 host at the tested commit, save the job’s `NIKA_CI_FAILURE_CASE` value as `case.json`. Use full verification to include symptoms and recovery.
 
 ```shell
-# All agent tests (missing prerequisites skip live tests)
-uv run pytest tests/agent/ -v
-
-# Sandbox unit tests only (no sbx/lab)
-uv run pytest tests/agent/test_sbx.py tests/agent/test_sandbox.py -v
-
-# Security probe (sbx + MCP gateway)
-uv run pytest tests/agent/test_sandbox_security.py -v
-
-# Cross-sandbox isolation (unit + sbx peer-gateway probe)
-uv run pytest tests/agent/test_sandbox_isolation.py -v
-
-# Sandbox E2E (credentials and model overrides above).
-# Template images preload when a sandbox agent is configured; manual pull if needed:
-#   docker pull docker/sandbox-templates:codex-docker
-#   docker pull docker/sandbox-templates:claude-code-docker
-#   docker pull docker/sandbox-templates:shell-docker
-# Missing images skip CLI cases.
-uv run pytest tests/agent/test_sandbox_agents.py -v
+NIKA_CI_VERIFY_DEPTH=full NIKA_CI_FAILURE_CASE="$(cat case.json)" \
+  uv run pytest tests/ci/test_failure_case.py -q -rs
 ```
-## Benchmark tests (`tests/benchmark/`)
 
-Covers `nika benchmark run` / resume / release orchestration and runner YAML load contracts (`alias`, `migrate`). Offline inject-param generation, ISP option/symptom targeting, healthy-case rules, and task-label contracts live next to their packages (`tests/nika/problems/`, `tests/nika/net_env/isp/`, `tests/nika/workflows/`). Bare `nika benchmark run` (no `SCENARIO`, `--config`, `--release`, or `benchmark.release`) runs the candidate pool at `benchmark/working/pool`.
+## Test a changed task as written
 
-| Module | Purpose |
-|--------|---------|
-| `test_release.py` | Freeze/preflight/job metadata on mini releases |
-| `test_trials.py` | Trial / release runs: cases×K trials, resume, agent_failed retain, isolation, `runtime/benchmark_runs` progress; Docker E2E mini-release run |
-| `test_batch.py` | Parallel mock batch under shared `trials/` layout (`--config`, `n_trials=1`) |
-| `test_sandbox_benchmark.py` | Claude + Codex sandbox single/parallel (`--batch-size 2`) |
-| `test_curated_release_contract.py` | Test-only curated rows from `0.2.0` `test` split: subset contract, mock pack/validate, timeout+continue |
-| `test_curated_release_e2e.py` | Live Docker + `byo.langgraph` / DeepSeek on the curated subset (batch, resume, summary, pack/validate) |
-| `test_alias_load.py` | Reject legacy scenario aliases / invalid workload columns |
-| `test_migrate.py` | Benchmark YAML migrate → `root_causes` |
-| `helpers.py` | Load inject params from bundled benchmark YAML |
-| `curated.py` / `fixtures/curated_0_2_0_test.yaml` | Curated 0.2.0 test-split rows (tests only; not a published release) |
-
-Related (moved out of this directory):
-
-| Module | Purpose |
-|--------|---------|
-| `tests/nika/problems/test_inject_resolve.py` | Offline inject-target resolve/validate for YAML generation |
-| `tests/nika/net_env/isp/test_isp_options.py` | ISP deploy-option selection + row normalize/fingerprint |
-| `tests/nika/net_env/isp/test_isp_bgp_symptom.py` | ISP BGP inject symptom host / probe target attachment |
-| `tests/nika/workflows/test_healthy_cases.py` | Healthy (no-fault) case normalize + selected YAML coverage |
-| `tests/nika/workflows/test_multi_fault_benchmark_row.py` | Compound task label format/parse and multi-fault fingerprint contracts |
+A CI failure check may choose a different deployment. To run the exact task, set `TASKS` to your file and list its IDs.
 
 ```shell
-uv run pytest tests/benchmark/test_release.py -v
-uv run pytest tests/benchmark/test_release.py -v -k DockerSmoke   # requires Docker
-uv run pytest tests/benchmark/test_trials.py -v
-uv run pytest tests/benchmark/test_trials.py -v -k ReleaseRunE2E  # requires Docker
-uv run pytest tests/benchmark/test_batch.py -v                 # requires Docker
-uv run pytest tests/benchmark/test_sandbox_benchmark.py -v    # sbx + live agent credentials
-uv run pytest tests/benchmark/test_curated_release_contract.py -v
-# Live curated path (serial; needs Docker + DEEPSEEK_API_KEY; avoid parallel k8s/llmd suites)
-uv run pytest tests/benchmark/test_curated_release_e2e.py -m live -v
+TASKS=benchmark/working/cases.yaml
+uv run nika benchmark list --config "$TASKS"
 ```
 
-## Leaderboard tests (`tests/leaderboard/`)
-
-Covers `nika leaderboard template|submit` (submit packs and validates before opening PRs). The default suite does not require Docker. Submissions require a filled `metadata.yaml` and `README.md`. See the [leaderboard submission guide](../benchmarks/leaderboard-submission.md).
-
-| Module | Purpose |
-|--------|---------|
-| `test_pack_validate.py` | Schema/pack/validate unit tests (coverage, hashes, secrets, bad meta) |
-| `test_submit_unit.py` | Mocked submit (direct push + fork path) |
-| `test_e2e_release_pack.py` | Mocked `run_benchmark_from_release` → template → pack → validate |
-| `test_e2e_release_submit.py` | Mocked release → submit (pack + validate + PRs, no network) |
-| `test_e2e_submit_github.py` | Opt-in live draft PR + close (`NIKA_LEADERBOARD_E2E=1`) |
+Set `TASK_ID` to an ID from the list, then run it into a new results directory, so NIKA does not resume an earlier trial:
 
 ```shell
-uv run pytest tests/leaderboard/ -v
-uv run pytest tests/leaderboard/test_e2e_release_pack.py -v
-uv run pytest tests/leaderboard/test_e2e_release_submit.py -v
-NIKA_LEADERBOARD_E2E=1 uv run pytest tests/leaderboard/test_e2e_submit_github.py -v
+RUN_DIR="results/check-$TASK_ID-$(date +%s)"
+uv run nika benchmark run --config "$TASKS" --task-id "$TASK_ID" --agent oracle --result_dir "$RUN_DIR"
+uv run nika inspect --result-dir "$RUN_DIR"
 ```
 
-## Integration pipeline (`tests/nika/workflows/integration/`)
+Confirm the benchmark plan when prompted; declining exits without running a trial.
 
-| Module | Purpose |
-|--------|---------|
-| `test_pipeline_kathara.py` | Kathara pipeline: env → inject → MCP → mock agent → close → metrics → summary |
-| `test_pipeline_clab.py` | Containerlab min3clos pipeline (same steps) |
+The command can exit successfully even when the oracle does not solve the task. Open the URL that `nika inspect` prints and select the trial's Scores tab. Check that `detection_score` under Detection is 1.0 and, for a task with a failure, that `f1` under RCA is 1.0. If not, check the trial's `oracle.json` for failed evidence (see [Oracle solver](../benchmarks/oracle-solver.md)). If the evidence passed but the score is low or missing, or the trial has no `oracle.json`, the submission and the trial logs show where the run went wrong.
+
+## Verify benchmark engines
+
+Run one task through your frontend and the engine pinned in the release manifest. Set `NIKA_CI_ENGINE_COMPARE=1` to repeat the task in process with the frontend and engine bundled in that same image.
 
 ```shell
-uv run pytest tests/nika/workflows/integration/test_pipeline_kathara.py -v   # requires Docker
-uv run pytest tests/nika/workflows/integration/test_pipeline_clab.py -v      # requires containerlab + gnmic
+NIKA_CI_ENGINE_RELEASE=0.2.0 NIKA_CI_ENGINE_SPLIT=dev \
+NIKA_CI_ENGINE_TASK_ID=dc_clos__dns_service_down__s__hd9aff9b74462 \
+NIKA_CI_ENGINE_COMPARE=1 \
+  uv run pytest tests/benchmark/test_engine_container_e2e.py::test_pinned_release_runs_on_engine_container -q -ra
 ```
 
-## Service tests (`tests/nika/service/`)
+To verify every task of a release on its pinned engine, start [Release engine verification](../../.github/workflows/release-engine-verify.yml) manually. [Nightly](../../.github/workflows/nightly.yml) uses the same workflow to run one working task per failure on an engine built from the tested commit. Use a separate Docker daemon for each pinned engine version.
 
-MCP gateway wiring and MCP server tool delegation are **not** unit-tested in isolation; they are covered by the workflow integration pipelines (`test_pipeline_kathara`, `test_pipeline_clab`, agent pipelines) and live API smokes where applicable.
+## Agent tests
 
-| Directory / module | Purpose |
-|--------------------|---------|
-| `pingmesh/test_parser.py` | Ping output parsing (`loss`, RTT, unreachable) |
-| `pingmesh/test_endpoints.py` | Endpoint discovery and Containerlab data-plane IP selection |
-| `pingmesh/test_engine.py` | Snapshot orchestration, anomaly summary, parameter bounds |
-| `pingmesh/test_integration.py` | Live PingMesh MCP: healthy mesh → inject `link_down` → faulty mesh |
-| `kathara/test_kathara_*.py` | Live Kathara API smoke tests (Docker) |
-| `containerlab/test_containerlab_api.py` | Live Containerlab API smoke tests |
-| `containerlab/test_srl_api.py` | SRL API parsing/script logic (mocked runtime) |
+Test the harness and report mapping offline.
 
 ```shell
-uv run pytest tests/nika/service/pingmesh/ -v
-uv run pytest tests/nika/service/pingmesh/test_integration.py::KatharaPingMeshIntegrationTest -v
+uv run pytest -q tests/agent/test_external_agents.py tests/agent/test_runtime_schemas.py tests/nika/evaluator/test_report_mapper.py
 ```
 
-## Problem injection (`tests/nika/problems/`)
-
-| Module | Backend | Purpose |
-|--------|---------|---------|
-| `test_failure_inject_contract.py` | Kathara + Containerlab | **Verify-only**: parametrized inject + ground-truth via `verify_fault` |
-| `test_symptom_contracts.py` | none | Symptom contract registry + gray probe unit coverage |
-| `test_scenario_failure_compat.py` | Kathara | Parametrized scenario and failure compatibility sweeps (inject + verify) |
-| `test_pmtu_blackhole_combo.py` | Kathara | MTU + Frag Needed filter black-hole combo |
-| `test_failure_e2e.py` | Kathara + Containerlab | Parametrized inject, artifact verification, symptom evaluation, and recovery; core cases include sender resource contention |
-| `test_web_dos_attack.py` | Kathara | Web DoS: separate verify-only and symptom suites |
+For sandbox tests, first [set up the runtime](../operations/agent-sandbox.md#set-up-the-runtime). Run sandbox checks serially. To test a live model, configure the [provider credentials](../agents/agent-implementations.md) and select the matching test.
 
 ```shell
-uv run pytest tests/nika/problems/test_symptom_contracts.py -v
-uv run pytest tests/nika/problems/test_failure_inject_contract.py -v
+uv run pytest -q -rs tests/agent/test_sandbox_security.py tests/agent/test_sandbox_isolation.py
+uv run pytest -q -rs tests/agent/test_sandbox_agents.py -k Codex
 ```
 
-Artifact `verify_fault` gates `nika failure inject`. Symptom checks use the unified test API `nika.validation.symptom.evaluate_symptom` (per-failure contracts + custom handlers). User workflows must not import that package. Gray/statistical failures use heavier probes inside `evaluate_symptom`. Every failure declares a probe that measures its effect.
+The test-only `mock` agent reads ground truth. Use it to exercise a workflow without inference charges. Use [Oracle](../benchmarks/oracle-solver.md) to check whether a task has observable evidence.
 
-## Network environment (`tests/nika/net_env/`)
+## Run leaderboard submission audits
 
-Startup uses fast `startup_verify_lab()`; full healthy baseline checks run in tests via `tests.support.scenario_evaluate.evaluate_scenario` (calls `verify_lab()`). User workflows must not import that module.
+Follow the [submission guide](../benchmarks/leaderboard-submission.md) to validate a package. Maintainers can check the [audit job and runner setup](../../specs/review-runners.md#run-leaderboard-submission-audits).
 
-| Module | Backend | Purpose |
-| --- | --- | --- |
-| `test_kathara_verify.py` | FakeRuntime + Kathara | Unit tests for startup/full verify; test-only `simple_bgp` deploy and full verify |
-| `test_scenario_e2e.py` | Kathara, Containerlab, k8s | Parametrized Docker E2E for representative scenarios |
-| `test_clab_min3clos_verify.py` | Containerlab | min3clos backend, node inventory, and cross-leaf ping |
-| `isp/test_isp_integration.py` | Kathara + Containerlab | ISP matrix; includes full `verify_lab` |
+## Check Nightly before merging into main
+
+For a pull request targeting `main`, `ci-ok` requires the latest completed [Nightly](../../.github/workflows/nightly.yml) on the exact head commit to pass. Changes confined to `.github/` are exempt. A run cancelled before any job failed does not count.
+
+If the check reports no matching run, start Nightly on the branch that points to the head commit. You need write access to the repository. For a fork, ask a maintainer to publish the same commit on a repository branch.
 
 ```shell
-uv run pytest tests/nika/net_env/test_kathara_verify.py -q -k 'not Integration'
-uv run pytest tests/nika/net_env/test_scenario_e2e.py -q
+gh workflow run nightly.yml --repo sands-lab/nika --ref <branch>
 ```
 
-Integration tests close only the test-tag session they create (`close_session(session_id=...)`). Do not use `nika session wipe` while other sessions are running.
+In Actions, open **Nightly · dev** to see the test results for `dev`. [Report dev CI failures](../../.github/workflows/dev-nightly-status.yml) retries failed jobs once and tracks remaining failures in an issue. Its summary links to the latest completed Nightly and CI runs. Check each result there, even when the reporting workflow is green.
 
-## Runtime unit tests (`tests/nika/runtime/`)
-
-Pure Python tests (no Docker): backend resolution, session index, system logger, etc.
-
-```shell
-uv run pytest tests/nika/runtime/ -v
-```
-
-## Evaluator unit tests (`tests/nika/evaluator/`)
-
-```shell
-uv run pytest tests/nika/evaluator/ -v
-```
-
-## Mock agent (test-only)
-
-The **mock agent** (`src/agent/mock/mock_agent.py`) is a deterministic stand-in for LLM-backed agents. It runs a fixed two-phase MCP tool sequence without API keys.
-
-```shell
-nika agent run -a mock -m mock-v1 -n 5 --session_id <id>
-```
-
-Mock runs expect perfect detection/RCA scores (`detection_score == 1.0`, `rca_accuracy == 1.0`) because the agent reads ground truth from the session.
+When Nightly passes on the same commit on `dev`, the reporting workflow retries `ci-ok` if Nightly was the only blocker. Fix and rerun other failed jobs. If the gate is still red after all required checks pass, rerun `ci-ok`.

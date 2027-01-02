@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+
+from nika.utils.errors import NikaLeaderboardError
 
 
-class GitHubCliError(RuntimeError):
+class GitHubCliError(NikaLeaderboardError, RuntimeError):
     """Raised when a ``gh`` or ``git`` invocation fails."""
 
 
@@ -277,6 +279,7 @@ def create_pull_request(
     title: str,
     body: str,
     draft: bool = False,
+    labels: tuple[str, ...] = (),
 ) -> str:
     """Open a PR and return its URL."""
     gh = require_gh()
@@ -297,6 +300,8 @@ def create_pull_request(
     ]
     if draft:
         args.append("--draft")
+    for label in labels:
+        args.extend(["--label", label])
     result = run_command(args)
     url = (result.stdout or "").strip().splitlines()[-1].strip()
     if not url.startswith("http"):

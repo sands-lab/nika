@@ -5,35 +5,87 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import re
 import os
+import re
+import shlex
+import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import docker.errors
 import requests
 
-from nika.config import REPO_ROOT
+from nika.config import cache_dir
+from nika.net_env.net_env_pool import list_all_net_envs
 from nika.net_env.utils.kathara.docker_files.docker_images import (
-    _get_client,
     ensure_nika_docker_images,
     host_machine_arch,
     nika_image,
 )
-from nika.net_env.net_env_pool import list_all_net_envs
+from nika.runtime.shared.containers import docker_client
 
 if TYPE_CHECKING:
     from nika.net_env.base import NetworkEnvBase
     from nika.runtime.base import LabRuntime
 
-K3S_IMAGE = "rancher/k3s:v1.34.1-k3s1@sha256:5e0707cfd1239b358ef73f3254bc3eadc027dd30cd5ec6ca41e29e47652a1b8c"
+# The pinned rancher/k3s image plus tcpdump, iperf3, and python3 for node
+# diagnosis (Dockerfile.k3s).
+K3S_NODE_IMAGE = nika_image("k3s")
 
-# System images used by rancher/k3s:v1.34.1-k3s1.
+# Shell prefix of every k3s node entrypoint. It waits until the startup script
+# has wired lab networking, prepares /var/lib/kubelet as an rshared mountpoint
+# before kubelet opens its Unix sockets, and hands cgroup v2 to the kubelet by
+# moving processes out of the root cgroup and enabling all controllers for its
+# children. Processes started by ``docker exec`` keep landing in the root
+# cgroup and make the enable step fail with EBUSY, so both steps repeat until
+# the write succeeds.
+K3S_ENTRYPOINT_PREFIX = (
+    "while [ ! -f /var/run/net-ready ]; do sleep 1; done; "
+    "/bin/busybox mount --make-rshared / 2>/dev/null || true; "
+    "mkdir -p /var/lib/kubelet; "
+    "if ! /bin/busybox mountpoint -q /var/lib/kubelet; then "
+    "/bin/busybox mount --bind /var/lib/kubelet /var/lib/kubelet 2>/dev/null || true; fi; "
+    "/bin/busybox mount --make-rshared /var/lib/kubelet 2>/dev/null || true; "
+    "mkdir -p /var/lib/kubelet/pod-resources /var/lib/kubelet/device-plugins; "
+    "if [ -s /sys/fs/cgroup/cgroup.controllers ]; then "
+    "mkdir -p /sys/fs/cgroup/init; n=0; "
+    "until { xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs; "
+    "sed -e 's/ / +/g' -e 's/^/+/' /sys/fs/cgroup/cgroup.controllers "
+    "> /sys/fs/cgroup/cgroup.subtree_control; } 2>/dev/null; "
+    "do n=$((n+1)); [ $n -ge 600 ] && break; sleep 0.1; done; fi; "
+)
+
+
+def k3s_server_args(server_flags: str) -> str:
+    """Kathara ``args`` that run ``k3s server`` as PID 1 once the node is ready."""
+    return f'-c "{K3S_ENTRYPOINT_PREFIX}exec /bin/k3s server {server_flags}"'
+
+
+def k3s_agent_args(controller_ip: str) -> str:
+    """Kathara ``args`` that start ``k3s agent`` once the controller serves its CA.
+
+    An agent that joins while the controller API is still initializing can
+    exit during bootstrap, so the agent starts only after ``/cacerts`` answers.
+    """
+    return (
+        f'-c "{K3S_ENTRYPOINT_PREFIX}'
+        f"until curl -ksf -o /dev/null --max-time 5 https://{controller_ip}:6443/cacerts; "
+        "do sleep 1; done; "
+        'exec /bin/k3s agent --disable-default-registry-endpoint"'
+    )
+
+
+# System images for rancher/k3s:v1.34.1-k3s1 and the endpoint prober.
+BLACKBOX_EXPORTER_IMAGE = "prom/blackbox-exporter:v0.23.0@sha256:ca04aa9d90934a2a4d29861d1ebf0e9802e1119ae68690a461e7f6648f6967e2"
+
 K3S_SYSTEM_IMAGES = (
+    BLACKBOX_EXPORTER_IMAGE,
     "rancher/mirrored-pause:3.6@sha256:74c4244427b7312c5b901fe0f67cbc53683d06f4f24c6faee65d4182bf0fa893",
     "rancher/mirrored-coredns-coredns:1.12.3@sha256:1391544c978029fcddc65068f6ad67f396e55585b664ecccd7fefba029b9b706",
     "rancher/mirrored-metrics-server:v0.8.0@sha256:89258156d0e9af60403eafd44da9676fd66f600c7934d468ccc17e42b199aee2",
@@ -45,6 +97,19 @@ K8S_SCENARIOS = frozenset(
 )
 
 SKOPEO_IMAGE = nika_image("skopeo")
+# Registry or CDN outages often last minutes, beyond skopeo's own short
+# retries. Retry the whole fetch on these transient errors with backoff.
+_TRANSIENT_REGISTRY_ERROR = re.compile(
+    r"status code from registry (5\d\d|429)|unexpected HTTP status: (5\d\d|429)"
+    r"|too\s*many\s*requests|connection reset|broken pipe|i/o timeout|Client\.Timeout"
+    r"|TLS handshake timeout|remote error:\s*tls:|tls:\s*(?:internal error|bad record MAC)"
+    r"|http2:.*connection lost|unexpected EOF|context deadline exceeded"
+    r"|temporary failure in name resolution|no such host",
+    re.IGNORECASE,
+)
+_FETCH_BACKOFF_SEC = (30, 60, 120)
+_SKOPEO_MIRROR_CONF_PATH = "/etc/containers/registries.conf.d/99-nika-mirror.conf"
+
 _PROXY_ENV_KEYS = (
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -54,33 +119,59 @@ _PROXY_ENV_KEYS = (
     "no_proxy",
 )
 
-_PRELOAD_SIGNAL_PATH = "/var/run/nika-images-preloaded"
-_MOUNT_CACHE_DIR = "/nika-image-cache"
+_PRELOAD_SIGNAL_PATH = "/var/run/images-preloaded"
+# Names the last node whose imports finished; controller.startup renews its wait on each change.
+_PRELOAD_PROGRESS_PATH = "/var/run/images-preload-progress"
+_MOUNT_CACHE_DIR = "/image-cache"
 _K3S_API_WAIT_SEC = 600.0
 _K3S_API_POLL_SEC = 2.0
 _IMPORT_TIMEOUT_SEC = 600.0
 
 
 def cache_root() -> Path:
-    return REPO_ROOT / ".nika_cache" / "k8s-images"
+    return cache_dir() / "k8s-images"
 
 
-def _k8s_scenario_class(scenario: str) -> type["NetworkEnvBase"] | None:
+def _fs_type(path: Path) -> str:
+    """Filesystem type of the nearest existing ancestor (``stat -f -c %T``)."""
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        out = subprocess.run(
+            ["stat", "-f", "-c", "%T", str(probe)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip().lower()
+
+
+def ensure_docker_bind_path(path: Path) -> None:
+    """Fail early if the root Docker daemon cannot bind-mount *path* (e.g. NFS root-squash)."""
+    fs = _fs_type(path)
+    if fs.startswith("nfs"):
+        raise RuntimeError(
+            f"{path} is on an NFS filesystem ({fs}); the Docker daemon cannot "
+            "bind-mount it under root-squash."
+        )
+
+
+def _k8s_scenario_class(scenario: str) -> type[Any] | None:
     if scenario not in K8S_SCENARIOS:
         return None
-    from nika.net_env.net_env_pool import _load_net_env_class
+    from nika.net_env.net_env_pool import load_net_env_class
 
-    return _load_net_env_class(scenario, backend="kathara")
+    cls = load_net_env_class(scenario, backend="kathara")
+    return cls if hasattr(cls, "K8S_WORKLOAD_IMAGES") else None
 
 
 def workload_images_for_scenario(scenario: str) -> tuple[str, ...]:
     cls = _k8s_scenario_class(scenario)
     return tuple(cls.K8S_WORKLOAD_IMAGES) if cls is not None else ()
-
-
-def host_images_for_scenario(scenario: str) -> tuple[str, ...]:
-    cls = _k8s_scenario_class(scenario)
-    return tuple(cls.K8S_HOST_IMAGES) if cls is not None else ()
 
 
 def cache_tar_path(image: str) -> Path:
@@ -105,15 +196,25 @@ def _progress(message: str) -> None:
         if not console_events_enabled():
             print(f"[k8s-cache] {message}", file=sys.stderr, flush=True)
         log_event("env_preload_progress", message)
-    except Exception:  # noqa: BLE001 - logging must not break preload
-        pass
+    except Exception:  # noqa: BLE001 - failed progress sink must not cancel image import
+        import logging
+
+        logging.getLogger(__name__).debug("Cannot report cache progress", exc_info=True)
 
 
 def _tar_is_complete(path: Path, image: str | None = None) -> bool:
     """Validate the pinned OCI graph for the host platform, including blob hashes."""
     try:
         with tarfile.open(path) as archive:
-            index = json.load(archive.extractfile("index.json"))
+
+            def open_member(member: str | tarfile.TarInfo) -> io.BufferedIOBase:
+                stream = archive.extractfile(member)
+                if not isinstance(stream, io.BufferedIOBase):
+                    raise ValueError(f"Not a file in OCI archive: {member}")
+                return stream
+
+            with open_member("index.json") as stream:
+                index = json.load(stream)
             roots = index["manifests"]
             if not roots or (image and roots[0]["digest"] != image.split("@")[1]):
                 return False
@@ -129,15 +230,17 @@ def _tar_is_complete(path: Path, image: str | None = None) -> bool:
                 member = archive.getmember(f"blobs/sha256/{value}")
                 if member.size != descriptor["size"]:
                     raise ValueError("Blob size does not match descriptor")
-                stream = archive.extractfile(member)
-                if hashlib.file_digest(stream, "sha256").hexdigest() != value:
-                    raise ValueError("Blob digest does not match content")
+                stream = open_member(member)
+                with stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != value:
+                        raise ValueError("Blob digest does not match content")
                 visited.add(digest)
                 if (
                     "manifest" in descriptor["mediaType"]
                     or "index" in descriptor["mediaType"]
                 ):
-                    document = json.load(archive.extractfile(member))
+                    with open_member(member) as stream:
+                        document = json.load(stream)
                     children = document.get("manifests", [])
                     children = [
                         child
@@ -156,7 +259,8 @@ def _tar_is_complete(path: Path, image: str | None = None) -> bool:
                     if "config" in document:
                         validate(document["config"])
                         config_path = document["config"]["digest"].replace(":", "/", 1)
-                        config = json.load(archive.extractfile("blobs/" + config_path))
+                        with open_member("blobs/" + config_path) as stream:
+                            config = json.load(stream)
                         if (
                             config.get("os") != "linux"
                             or config.get("architecture") != host_machine_arch()
@@ -236,16 +340,74 @@ def _registry_auth() -> dict:
     }
 
 
+def _docker_registry_mirrors() -> tuple[str, ...]:
+    """Return Docker Hub pull-through mirrors configured on the host daemon."""
+    try:
+        info = docker_client().info()
+    except docker.errors.DockerException:
+        return ()
+    registry_config = info.get("RegistryConfig") if isinstance(info, dict) else None
+    if not isinstance(registry_config, dict):
+        return ()
+    raw = registry_config.get("Mirrors")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        mirror.strip() for mirror in raw if isinstance(mirror, str) and mirror.strip()
+    )
+
+
+def _render_registries_conf(mirrors: Iterable[str]) -> str:
+    """Render a containers-registries.conf(5) snippet for docker.io mirrors."""
+    entries: list[tuple[str, bool]] = []
+    seen: set[tuple[str, bool]] = set()
+    for raw in mirrors:
+        text = raw.strip()
+        if not text:
+            continue
+        parsed = urlsplit(text if "://" in text else f"https://{text}")
+        if not parsed.netloc:
+            continue
+        location = f"{parsed.netloc}{parsed.path.rstrip('/')}"
+        entry = (location, parsed.scheme.lower() == "http")
+        if entry not in seen:
+            seen.add(entry)
+            entries.append(entry)
+    if not entries:
+        return ""
+    lines = [
+        "[[registry]]",
+        'prefix = "docker.io"',
+        'location = "docker.io"',
+    ]
+    for location, insecure in entries:
+        lines.extend(["", "[[registry.mirror]]", f"location = {json.dumps(location)}"])
+        if insecure:
+            lines.append("insecure = true")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _skopeo(*args: str, mount: Path, timeout: float) -> bytes:
     """Run skopeo from ``nika/skopeo`` as the host user, sharing ``mount``.
 
-    Host networking, proxy settings, and inline ``docker login`` credentials
-    match a host-installed skopeo.
+    Host networking, proxy settings, Docker daemon registry mirrors, and
+    inline ``docker login`` credentials match a host-installed skopeo.
     """
     environment = {"TMPDIR": str(mount)}
     environment.update(
         {key: os.environ[key] for key in _PROXY_ENV_KEYS if key in os.environ}
     )
+    volumes = {str(mount): {"bind": str(mount), "mode": "rw"}}
+    mirror_conf = _render_registries_conf(_docker_registry_mirrors())
+    if mirror_conf:
+        registries_file = mount / "registries.conf"
+        registries_file.write_text(mirror_conf, encoding="utf-8")
+        registries_file.chmod(0o644)
+        volumes[str(registries_file)] = {
+            "bind": _SKOPEO_MIRROR_CONF_PATH,
+            "mode": "ro",
+        }
     auths = _registry_auth()
     if auths:
         auth_file = mount / "auth.json"
@@ -253,13 +415,13 @@ def _skopeo(*args: str, mount: Path, timeout: float) -> bytes:
         auth_file.write_text(json.dumps({"auths": auths}))
         environment["REGISTRY_AUTH_FILE"] = str(auth_file)
     try:
-        container = _get_client().containers.create(
+        container = docker_client().containers.create(
             SKOPEO_IMAGE,
             ["skopeo", *args],
             user=f"{os.getuid()}:{os.getgid()}",
             network_mode="host",
             environment=environment,
-            volumes={str(mount): {"bind": str(mount), "mode": "rw"}},
+            volumes=volumes,
         )
     except docker.errors.DockerException as exc:
         raise RuntimeError(f"could not create the skopeo container: {exc}") from exc
@@ -302,6 +464,21 @@ def ensure_cached(image: str) -> Path:
         + "@"
         + digest
     )
+    delays = iter(_FETCH_BACKOFF_SEC)
+    while True:
+        try:
+            _fetch_into_cache(image, source, tar_path)
+            return tar_path
+        except RuntimeError as exc:
+            delay = next(delays, None)
+            if delay is None or not _TRANSIENT_REGISTRY_ERROR.search(str(exc)):
+                raise
+            _progress(f"transient registry error for {image}; retrying in {delay}s")
+            time.sleep(delay)
+
+
+def _fetch_into_cache(image: str, source: str, tar_path: Path) -> None:
+    """Copy one image from its registry into ``tar_path`` (one attempt)."""
     with tempfile.TemporaryDirectory(dir=cache_root()) as tmp:
         directory = Path(tmp) / "image"
         staged = Path(tmp) / "image.tar"
@@ -314,7 +491,7 @@ def ensure_cached(image: str) -> Path:
                 host_machine_arch(),
                 "--preserve-digests",
                 "--retry-times",
-                "2",
+                "5",
                 f"docker://{source}",
                 f"dir:{directory}",
                 mount=Path(tmp),
@@ -340,21 +517,13 @@ def ensure_cached(image: str) -> Path:
             raise RuntimeError(f"Incomplete or corrupt image archive for {image}")
         staged.chmod(0o644)
         staged.replace(tar_path)
-    return tar_path
 
 
 def ensure_workload_cache(scenario: str) -> list[Path]:
     """Ensure host tar caches exist for a scenario's workload images."""
     images = workload_images_for_scenario(scenario)
     already = sum(1 for image in images if cache_tar_exists(image))
-    cached: list[Path] = []
-    for image in images:
-        tar_path = ensure_cached(image)
-        cached.append(tar_path)
-    # Retire only the known tag-only archives after their replacements validate.
-    for image in images:
-        legacy_name = re.sub(r"[^A-Za-z0-9._-]+", "__", image.split("@")[0])
-        (cache_root() / f"{legacy_name}.tar").unlink(missing_ok=True)
+    cached = [ensure_cached(image) for image in images]
     built = len(cached) - already
     if images:
         _progress(
@@ -366,15 +535,14 @@ def ensure_workload_cache(scenario: str) -> list[Path]:
 
 def cache_scenario(scenario: str) -> None:
     """Pre-pull host lab images and workload image tars for ``scenario``."""
-    host_images = host_images_for_scenario(scenario)
-    if host_images:
-        ensure_nika_docker_images(host_images)
-    workload = workload_images_for_scenario(scenario)
-    if workload:
-        ensure_workload_cache(scenario)
     cls = _k8s_scenario_class(scenario)
-    if cls is not None:
-        cls.prepare_k8s_image_cache()
+    if cls is None:
+        return
+    if cls.DEFAULT_HOST_IMAGES:
+        ensure_nika_docker_images(cls.DEFAULT_HOST_IMAGES)
+    if cls.K8S_WORKLOAD_IMAGES:
+        ensure_workload_cache(scenario)
+    cls.prepare_k8s_image_cache()
 
 
 def cached_tar_paths(scenario: str) -> list[Path]:
@@ -437,6 +605,7 @@ def mount_workload_cache(machine, scenario: str) -> None:
     """Stage the image cache and block node registry fallback, including system pods."""
     if scenario not in K8S_SCENARIOS:
         return
+    ensure_docker_bind_path(cache_root())
     cache_root().mkdir(parents=True, exist_ok=True)
     machine.add_meta("volume", f"{cache_root()}|{_MOUNT_CACHE_DIR}|ro")
     # A refused local endpoint prevents mutable system-image tags from being
@@ -454,19 +623,19 @@ def import_tar_to_node(runtime: LabRuntime, node: str, tar_path: Path) -> None:
     # raise on non-zero exit, so require an explicit marker.
     output = runtime.exec(
         node,
-        f"if [ ! -f {remote_path} ]; then echo NIKA_IMPORT_MISSING; exit 1; fi; "
+        f"if [ ! -f {remote_path} ]; then echo IMPORT_MISSING; exit 1; fi; "
         f"ctr --address /run/k3s/containerd/containerd.sock -n k8s.io "
-        f"images import --local --platform linux/{host_machine_arch()} {remote_path} >/tmp/nika-import.log 2>&1; "
-        f"echo NIKA_IMPORT_EXIT:$?; "
-        f"tail -c 400 /tmp/nika-import.log 2>/dev/null || true",
+        f"images import --local --platform linux/{host_machine_arch()} {remote_path} >/tmp/image-import.log 2>&1; "
+        f"echo IMPORT_EXIT:$?; "
+        f"tail -c 400 /tmp/image-import.log 2>/dev/null || true",
         timeout=_IMPORT_TIMEOUT_SEC,
     )
-    if "NIKA_IMPORT_MISSING" in output:
+    if "IMPORT_MISSING" in output:
         raise RuntimeError(
             f"Cached image tar missing on {node}: {remote_path} "
             f"(is {_MOUNT_CACHE_DIR} mounted?)"
         )
-    if "NIKA_IMPORT_EXIT:0" not in output:
+    if "IMPORT_EXIT:0" not in output:
         raise RuntimeError(
             f"Failed to import {tar_path.name} on {node}: {output.strip()[-500:]}"
         )
@@ -480,11 +649,11 @@ def preload_workload_images(net_env: NetworkEnvBase) -> None:
     """
     from nika.net_env.verify import raise_for_k8s_startup_failure
 
-    scenario = getattr(net_env, "LAB_NAME", None) or net_env.name
+    scenario = net_env.LAB_NAME or net_env.name
     if scenario not in K8S_SCENARIOS:
         return
 
-    runtime = net_env._build_runtime()
+    runtime = net_env.get_runtime()
     controller = "controller"
     cache_scenario(scenario)
     tar_paths = cached_tar_paths(scenario)
@@ -554,13 +723,18 @@ def preload_workload_images(net_env: NetworkEnvBase) -> None:
                         f"{tar_path.name}: {exc}",
                         **details,
                     )
-                except Exception:  # noqa: BLE001 - preserve the import failure
-                    pass
+                except Exception as log_error:  # noqa: BLE001 - preserve original import error while noting log failure
+                    exc.add_note(f"Could not record import failure: {log_error}")
                 raise RuntimeError(
                     f"Workload image preload failed on {node} while importing "
                     f"{tar_path.name}: {exc}"
                 ) from exc
         _progress(f"images ready on {node} for {scenario}")
+        runtime.exec(
+            controller,
+            f"mkdir -p /var/run && echo {shlex.quote(node)} > {_PRELOAD_PROGRESS_PATH}",
+            timeout=15.0,
+        )
 
     runtime.exec(
         controller,

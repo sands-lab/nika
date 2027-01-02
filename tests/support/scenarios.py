@@ -1,6 +1,6 @@
 """Register test-only network scenarios for integration tests."""
 
-from nika.net_env.net_env_pool import NetEnvSpec, _NET_ENV_SPECS
+from nika.net_env.net_env_pool import _NET_ENV_SPECS, NetEnvSpec
 
 
 def register_test_scenarios() -> None:

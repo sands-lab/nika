@@ -2,7 +2,8 @@
 
 RCA scores the pair ``(resource.id, fault_type)`` as a set (precision, recall,
 F1). Localization and fault-type identification are independent set metrics.
-``*_accuracy`` keys are aliases of recall for backward compatibility.
+A predicted interface inside a ground-truth node or link localizes it.
+``*_accuracy`` keys report recall.
 
 Invalid agent payloads score as ``0.0`` under ``scored``. GT/scorer failures
 are signaled by raising so callers can stamp ``grading_error`` with nulls.
@@ -10,39 +11,64 @@ are signaled by raising so callers can stamp ``grading_error`` with nulls.
 
 from __future__ import annotations
 
+from collections import Counter
+
 from pydantic import ValidationError
 
-from nika.evaluator.submissions import DetectionSubmission, RootCauseSubmission
-from nika.problems.rca import RootCause
 from nika.evaluator.score_status import zero_scores
+from nika.evaluator.submissions import DetectionSubmission, RootCauseSubmission
+from nika.failures.rca import RootCause
+from nika.failures.rca.models import FaultResource, ResourceKind
+from nika.utils.errors import NikaError
+
+# The ``scoring.id`` of release manifests this scorer implements.
+SCORING_ID = "rule-based"
 
 
-class GradingError(Exception):
+class GradingError(NikaError):
     """Ground truth or scorer failed; trial should be ``grading_error``."""
+
+    http_status = 500
+
+
+def parse_is_anomaly(value: object) -> bool | None:
+    if value in ("True", "true", "1", 1, True, "yes", "Yes"):
+        return True
+    if value in ("False", "false", "0", 0, False, "no", "No"):
+        return False
+    return None
+
+
+def _require_gt_is_anomaly(gt: dict) -> bool:
+    gt_is_anomaly = gt.get("is_anomaly")
+    if not isinstance(gt_is_anomaly, bool):
+        raise GradingError("ground truth is_anomaly must be a boolean")
+    return gt_is_anomaly
 
 
 def score_detection(submission: dict, gt: dict) -> float:
     """Score binary anomaly detection. Unparseable ``is_anomaly`` → 0.0."""
     try:
-        is_anomaly = submission.get("is_anomaly")
-        if is_anomaly in ("True", "true", "1", 1, True, "yes", "Yes"):
-            is_anomaly = True
-        elif is_anomaly in ("False", "false", "0", 0, False, "no", "No"):
-            is_anomaly = False
-        else:
+        gt_is_anomaly = _require_gt_is_anomaly(gt)
+        is_anomaly = parse_is_anomaly(submission.get("is_anomaly"))
+        if is_anomaly is None:
             return 0.0
         parsed = DetectionSubmission(is_anomaly=is_anomaly)
-        return 1.0 if gt["is_anomaly"] == parsed.is_anomaly else 0.0
-    except Exception as exc:  # noqa: BLE001 - surface as grading failure
+        return 1.0 if gt_is_anomaly == parsed.is_anomaly else 0.0
+    except GradingError:
+        raise
+    except Exception as exc:
         raise GradingError(f"detection scoring failed: {exc}") from exc
 
 
-def _prf(pred: set, truth: set) -> tuple[float, float, float, float]:
-    if not pred and not truth:
-        return 1.0, 1.0, 1.0, 1.0
-    tp = len(truth & pred)
-    fp = len(pred - truth)
-    fn = len(truth - pred)
+def _prf(
+    n_pred: int, n_truth: int, tp: int, *, empty_credit: bool
+) -> tuple[float, float, float, float]:
+    if not n_pred and not n_truth:
+        score = 1.0 if empty_credit else 0.0
+        return score, score, score, score
+    fp = n_pred - tp
+    fn = n_truth - tp
     precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
     f1 = (
@@ -59,7 +85,46 @@ def _prf(pred: set, truth: set) -> tuple[float, float, float, float]:
     )
 
 
-def _root_causes_from(payload: dict, *, field: str) -> list[RootCause] | None:
+def resource_within(pred: FaultResource, truth: FaultResource) -> bool:
+    """Whether *pred* names *truth* or a more specific part of it.
+
+    An interface on a ground-truth node, or an endpoint interface of a
+    ground-truth link, localizes that node or link.
+    """
+    if pred.id == truth.id:
+        return True
+    if pred.kind != ResourceKind.INTERFACE:
+        return False
+    if truth.kind == ResourceKind.NODE:
+        return pred.node == truth.node
+    if truth.kind == ResourceKind.LINK:
+        return f"{pred.node}:{pred.name}" in str(truth.name).split("--")
+    return False
+
+
+def _matched(preds: list, truths: list, matches) -> int:
+    """Size of a maximum one-to-one matching between *preds* and *truths*.
+
+    Each ground-truth item is matched at most once, so extra predictions that
+    fall inside the same resource stay false positives.
+    """
+    owner: dict[int, int] = {}
+
+    def assign(p: int, seen: set[int]) -> bool:
+        for t, truth in enumerate(truths):
+            if t in seen or not matches(preds[p], truth):
+                continue
+            seen.add(t)
+            if t not in owner or assign(owner[t], seen):
+                owner[t] = p
+                return True
+        return False
+
+    return sum(assign(p, set()) for p in range(len(preds)))
+
+
+def parse_root_causes(payload: dict) -> list[RootCause] | None:
+    """``payload['root_causes']`` as ``RootCause`` items, or ``None`` if missing/invalid."""
     raw = payload.get("root_causes")
     if raw is None:
         return None
@@ -70,15 +135,52 @@ def _root_causes_from(payload: dict, *, field: str) -> list[RootCause] | None:
     return list(parsed.root_causes)
 
 
-def score_rca_v2(submission: dict, gt: dict) -> dict[str, float]:
+def _truth_groups(causes: list[RootCause], entries: list) -> list[list[RootCause]]:
+    """Collect equivalent ground-truth endpoints for each occurrence.
+
+    A ground-truth entry can carry a string ``group_id``, scoped to its fault
+    type. Flat entries for an ``any`` fault use emission order: each occurrence
+    groups consecutive endpoints in pairs.
+    Use group IDs for reordered entries or occurrences with shared endpoints.
+    """
+    from nika.failures.registry import get_failure_class
+
+    groups: dict[tuple[str, str, str | int], list[RootCause]] = {}
+    flat_counts: Counter[str] = Counter()
+    for cause, entry in zip(causes, entries, strict=True):
+        fault_type = cause.fault_type
+        cls = get_failure_class(fault_type)
+        if cls is None or cls.root_cause_resource_match != "any":
+            key = (fault_type, "resource", cause.pair_key()[0])
+        else:
+            group_id = entry.get("group_id") if isinstance(entry, dict) else None
+            if group_id is None:
+                key = (fault_type, "flat", flat_counts[fault_type] // 2)
+                flat_counts[fault_type] += 1
+            elif isinstance(group_id, str) and group_id.strip():
+                key = (fault_type, "explicit", group_id)
+            else:
+                raise GradingError("ground truth group_id must be a non-empty string")
+        groups.setdefault(key, []).append(cause)
+    return list(groups.values())
+
+
+def score_rca(submission: dict, gt: dict) -> dict[str, float]:
     """Joint (resource, fault_type) metrics plus localization and type submetrics.
+
+    A predicted resource matches a ground-truth resource when it is the same
+    resource or a more specific part of it (:func:`resource_within`), one to
+    one. Fault types match exactly. Empty predicted and ground-truth sets
+    (a healthy case) score ``1.0`` only when the submission also says
+    ``is_anomaly: false``.
 
     Invalid agent ``root_causes`` → all ``0.0`` (still ``scored``).
     Unparseable GT → ``GradingError``.
     """
     zeros = {k: 0.0 for k in zero_scores()}
-    pred_list = _root_causes_from(submission, field="submission")
-    gt_list = _root_causes_from(gt, field="gt")
+    _require_gt_is_anomaly(gt)
+    pred_list = parse_root_causes(submission)
+    gt_list = parse_root_causes(gt)
     if gt_list is None:
         raise GradingError("ground truth root_causes missing or invalid")
     if pred_list is None:
@@ -96,16 +198,44 @@ def score_rca_v2(submission: dict, gt: dict) -> dict[str, float]:
             "fault_type_f1": zeros["fault_type_f1"],
         }
 
-    pred_pairs = {item.pair_key() for item in pred_list}
-    gt_pairs = {item.pair_key() for item in gt_list}
-    pred_res = {pair[0] for pair in pred_pairs}
-    gt_res = {pair[0] for pair in gt_pairs}
-    pred_types = {item.fault_type for item in pred_list}
-    gt_types = {item.fault_type for item in gt_list}
+    healthy_verdict = parse_is_anomaly(submission.get("is_anomaly")) is False
+    pred_pairs = list({item.pair_key(): item for item in pred_list}.values())
+    gt_groups = _truth_groups(gt_list, gt["root_causes"])
+    pred_res = list({item.pair_key()[0]: item.resource for item in pred_pairs}.values())
+    gt_res = list(
+        {
+            frozenset(item.pair_key()[0] for item in group): [
+                item.resource for item in group
+            ]
+            for group in gt_groups
+        }.values()
+    )
 
-    acc, prec, rec, f1 = _prf(pred_pairs, gt_pairs)
-    loc_acc, loc_prec, loc_rec, loc_f1 = _prf(pred_res, gt_res)
-    _t_acc, t_prec, t_rec, t_f1 = _prf(pred_types, gt_types)
+    pair_tp = _matched(
+        pred_pairs,
+        gt_groups,
+        lambda p, t: (
+            p.fault_type == t[0].fault_type
+            and any(resource_within(p.resource, item.resource) for item in t)
+        ),
+    )
+    res_tp = _matched(
+        pred_res, gt_res, lambda p, t: any(resource_within(p, target) for target in t)
+    )
+    acc, prec, rec, f1 = _prf(
+        len(pred_pairs), len(gt_groups), pair_tp, empty_credit=healthy_verdict
+    )
+    loc_acc, loc_prec, loc_rec, loc_f1 = _prf(
+        len(pred_res), len(gt_res), res_tp, empty_credit=healthy_verdict
+    )
+    pred_types = Counter(item.fault_type for item in pred_pairs)
+    gt_types = Counter(group[0].fault_type for group in gt_groups)
+    _, t_prec, t_rec, t_f1 = _prf(
+        len(pred_pairs),
+        len(gt_groups),
+        sum((pred_types & gt_types).values()),
+        empty_credit=healthy_verdict,
+    )
     return {
         "rca_accuracy": acc,
         "rca_precision": prec,

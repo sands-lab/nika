@@ -1,10 +1,10 @@
-"""AutoGen phase runner with NIKA messages.jsonl logging."""
+"""AutoGen phase runner with messages.jsonl logging."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 from autogen_agentchat.agents import AssistantAgent
 from autogen_agentchat.base import TaskResult
@@ -18,51 +18,26 @@ from autogen_ext.models.anthropic import AnthropicChatCompletionClient
 from autogen_ext.models.openai import OpenAIChatCompletionClient
 from autogen_ext.tools.mcp import create_mcp_server_session, mcp_server_tools
 
+from agent.base import max_steps_report
 from agent.byo.autogen.config import to_mcp_params
-
+from agent.llm.endpoints import openai_api_key, openai_base_url, require_provider
+from agent.runtime.contract import (
+    ENV_ANTHROPIC_API_KEY,
+    ENV_ANTHROPIC_BASE_URL,
+    UNAUTHENTICATED_API_KEY,
+    normalize_usage,
+)
+from agent.runtime.task import current_task
 from agent.utils.loggers import (
     MessageLogger,
     PendingToolCallTracker,
     tool_event_payload,
 )
-from agent.utils.usage import normalize_usage
-from nika.mcp.registry import MCP_SERVER_PREFIXES
-from agent.utils.provider_env import (
-    require_provider,
-    DEEPSEEK_OPENAI_BASE_URL,
-    ENV_ANTHROPIC_API_KEY,
-    ENV_ANTHROPIC_BASE_URL,
-    ENV_DEEPSEEK_API_KEY,
-    ENV_OPENAI_API_KEY,
-    ENV_OPENAI_BASE_URL,
-    resolve_custom_api_key,
-    resolve_custom_base_url,
-)
 from agent.utils.reasoning_capture import reasoning_fields_for_log
 from agent.utils.reasoning_effort import map_anthropic_effort
-from agent.utils.two_phase import max_steps_report
-
-
-_KATHARA_PREFIXES = MCP_SERVER_PREFIXES
-
-_DEEPSEEK_MODEL_INFO = {
-    "vision": False,
-    "function_calling": True,
-    "json_output": False,
-    "family": ModelFamily.UNKNOWN,
-    "structured_output": False,
-}
-
-_OPENAI_COMPAT_MODEL_INFO = {
-    "vision": False,
-    "function_calling": True,
-    "json_output": False,
-    "family": ModelFamily.UNKNOWN,
-    "structured_output": False,
-}
 
 # Explicit info so Anthropic-compatible / non-catalog models keep tool calling.
-_ANTHROPIC_COMPAT_MODEL_INFO = {
+_COMPAT_MODEL_INFO = {
     "vision": False,
     "function_calling": True,
     "json_output": False,
@@ -74,7 +49,7 @@ _ANTHROPIC_COMPAT_MODEL_INFO = {
 def _short_tool_name(name: str) -> str:
     if name.startswith("task_mcp_server_"):
         return name.removeprefix("task_mcp_server_")
-    for prefix in _KATHARA_PREFIXES:
+    for prefix in (f"{name}_" for name in current_task().mcp_servers):
         if name.startswith(prefix):
             return name.removeprefix(prefix)
     return name
@@ -124,17 +99,11 @@ def create_model_client(
     if prov == "anthropic":
         api_key = os.environ.get(ENV_ANTHROPIC_API_KEY, "").strip()
         if not api_key:
-            raise ValueError(
-                "ANTHROPIC_API_KEY required for Anthropic models: set it in .env "
-                "and set agent.provider to anthropic in config/nika.yaml. "
-                "For DeepSeek Anthropic-compat (Claude agents), use "
-                "agent.provider: deepseek. For other Anthropic-compatible "
-                "gateways, set ANTHROPIC_BASE_URL in .env."
-            )
+            raise ValueError("ANTHROPIC_API_KEY is not set for the anthropic provider.")
         kwargs: dict = {
             "model": model,
             "api_key": api_key,
-            "model_info": _ANTHROPIC_COMPAT_MODEL_INFO,
+            "model_info": _COMPAT_MODEL_INFO.copy(),
         }
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
@@ -144,67 +113,28 @@ def create_model_client(
         client = AnthropicChatCompletionClient(**kwargs)
         return _inject_anthropic_output_config(client, reasoning_effort)
 
-    if prov == "deepseek":
-        api_key = os.environ.get(ENV_DEEPSEEK_API_KEY) or os.environ.get(
-            ENV_OPENAI_API_KEY
-        )
-        if not api_key:
-            raise ValueError(
-                "DEEPSEEK_API_KEY required for DeepSeek models: set it in .env "
-                "and set agent.provider to deepseek in config/nika.yaml."
-            )
-        kwargs = {
-            "model": model,
-            "base_url": os.environ.get(ENV_OPENAI_BASE_URL) or DEEPSEEK_OPENAI_BASE_URL,
-            "api_key": api_key,
-            "model_info": _DEEPSEEK_MODEL_INFO,
-        }
-        if max_tokens is not None:
-            kwargs["max_tokens"] = max_tokens
-        return OpenAIChatCompletionClient(**kwargs)
-
+    base = openai_base_url(prov)
+    key = openai_api_key(prov)
+    if prov == "deepseek" and not key:
+        raise ValueError("No API key is set for the deepseek provider.")
     if prov == "custom":
-        base_url = resolve_custom_base_url() or os.environ.get(ENV_OPENAI_BASE_URL, "")
-        if not base_url:
-            try:
-                from nika.run_config.loader import get_run_config
+        if not base:
+            raise ValueError("The custom provider needs a base URL (OPENAI_BASE_URL).")
+        key = key or UNAUTHENTICATED_API_KEY
 
-                base_url = (get_run_config().agent.base_url or "").strip()
-            except Exception:  # noqa: BLE001
-                base_url = ""
-        if not base_url:
-            raise ValueError(
-                "agent.base_url required for custom provider in config/nika.yaml."
-            )
-        api_key = (
-            resolve_custom_api_key() or os.environ.get(ENV_OPENAI_API_KEY) or "no-key"
-        )
-        kwargs = {
-            "model": model,
-            "base_url": base_url,
-            "api_key": api_key,
-            "model_info": _OPENAI_COMPAT_MODEL_INFO,
-        }
-        if reasoning_effort is not None:
-            kwargs["reasoning_effort"] = reasoning_effort
-        if max_tokens is not None:
-            kwargs["max_tokens"] = max_tokens
-        return OpenAIChatCompletionClient(**kwargs)
-
-    # openai: rely on OPENAI_API_KEY / OPENAI_BASE_URL from env
     kwargs = {"model": model}
-    base = os.environ.get(ENV_OPENAI_BASE_URL, "").strip()
-    key = os.environ.get(ENV_OPENAI_API_KEY, "").strip()
     if base:
-        kwargs["base_url"] = base
-        kwargs["model_info"] = _OPENAI_COMPAT_MODEL_INFO
+        kwargs.update(base_url=base, model_info=_COMPAT_MODEL_INFO.copy())
     if key:
         kwargs["api_key"] = key
-    if reasoning_effort is not None:
+    if reasoning_effort is not None and prov != "deepseek":
         kwargs["reasoning_effort"] = reasoning_effort
     if max_tokens is not None:
-        # OpenAI reasoning models reject the legacy ``max_tokens``.
-        kwargs["max_completion_tokens"] = max_tokens
+        # OpenAI reasoning models reject the legacy max_tokens.
+        limit = (
+            "max_tokens" if prov in ("deepseek", "custom") else "max_completion_tokens"
+        )
+        kwargs[limit] = max_tokens
     return OpenAIChatCompletionClient(**kwargs)
 
 

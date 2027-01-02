@@ -3,8 +3,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from agent.utils import endpoint_probe
-from agent.utils.endpoint_probe import probe_endpoint
+from nika.agents import endpoint_probe
+from nika.agents.endpoint_probe import probe_endpoint
 from nika.tui.app import Form
 
 pytestmark = pytest.mark.unit
@@ -50,6 +50,24 @@ def test_probe_classifies_endpoint(monkeypatch, model, status_code, expected) ->
     assert result.ok == (expected != "auth_failed")
 
 
+def test_probe_openai_uses_gateway_base_url(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "http://lb.example/v1/models"
+        assert request.headers["Authorization"] == "Bearer sk-test"
+        return httpx.Response(200, json={"data": [{"id": "Qwen3.6-35B-A3B-FP8"}]})
+
+    _serve(monkeypatch, handler)
+    result = probe_endpoint(
+        "openai",
+        "Qwen3.6-35B-A3B-FP8",
+        sources={
+            "OPENAI_API_KEY": "sk-test",
+            "OPENAI_BASE_URL": "http://lb.example/v1",
+        },
+    )
+    assert result.status == "ok"
+
+
 def test_probe_reports_missing_credentials_and_unreachable(monkeypatch) -> None:
     assert probe_endpoint("openai", "gpt-5", sources={}).status == "no_credentials"
     assert probe_endpoint("custom", "m", sources={}).status == "no_credentials"
@@ -58,15 +76,18 @@ def test_probe_reports_missing_credentials_and_unreachable(monkeypatch) -> None:
         raise httpx.ConnectError("refused", request=request)
 
     _serve(monkeypatch, handler)
+    monkeypatch.setenv("NIKA_CUSTOM_BASE_URL", "http://stale.invalid/v1")
+    assert probe_endpoint("custom", "m").status == "no_credentials"
     result = probe_endpoint("custom", "m", base_url="http://down.local/v1", sources={})
     assert result.status == "unreachable"
     assert not result.ok
 
 
 def test_form_renders_cli_argv() -> None:
-    from nika.cli.main import app
-    from typer.main import get_command
     import click
+    from typer.main import get_command
+
+    from nika.cli.main import app
 
     root = get_command(app)
     ctx = click.Context(root, info_name="nika")
@@ -75,7 +96,7 @@ def test_form_renders_cli_argv() -> None:
         ["agent", "run"],
         agent_run,
         {
-            "problem": "dc_clos_s_link_down",
+            "failure": "dc_clos_s_link_down",
             "sets": ["host_name=leaf1", "intf_name=eth1"],
             "sandbox_keep_container": True,
             "sandbox_offline_sdk_wheels": False,

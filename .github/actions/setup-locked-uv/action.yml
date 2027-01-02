@@ -1,0 +1,54 @@
+name: Prepare locked Python dependencies
+description: Install uv and check the checkout lock or resolve dependencies at the commit date.
+
+inputs:
+  uv-version:
+    description: Version of uv to install.
+    required: true
+  setup-python:
+    description: Install the interpreter from .python-version before resolving dependencies.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+      with:
+        version: ${{ inputs.uv-version }}
+        enable-cache: true
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      if: inputs.setup-python == 'true'
+      with:
+        python-version-file: .python-version
+    - name: Prepare dependency lock
+      shell: bash
+      run: |
+        if [[ -f uv.lock ]]; then
+          uv lock --check
+        elif git rev-parse --verify HEAD >/dev/null 2>&1; then
+          # Match the engine's resolution cutoff; for shallow synthetic merge commits inspect raw parents.
+          parents=$(git cat-file -p HEAD 2>/dev/null | awk '/^parent / {print $2}; /^$/ {exit}')
+          set -- $parents
+          if (( $# > 1 )); then
+            for p in "$@"; do
+              if ! git cat-file -e "${p}^{commit}" 2>/dev/null; then
+                git fetch -q --no-tags --depth=1 origin "$p" 2>/dev/null || true
+              fi
+            done
+          fi
+          best_epoch=-1
+          cutoff=""
+          for rev in HEAD "$@"; do
+            if ts=$(git show -s --format='%ct %cI' "$rev" 2>/dev/null); then
+              epoch=${ts%% *}
+              iso=${ts#* }
+              if [[ "$epoch" =~ ^[0-9]+$ ]] && (( epoch > best_epoch )); then
+                best_epoch=$epoch
+                cutoff=$iso
+              fi
+            fi
+          done
+          uv lock --exclude-newer "$cutoff"
+        else
+          uv lock
+        fi

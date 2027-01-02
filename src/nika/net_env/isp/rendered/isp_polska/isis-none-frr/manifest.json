@@ -1,0 +1,18 @@
+{
+  "digest": "523725a31d951812bc0085ee1f03341360c94a9dbc25e043784dab892aa2100e",
+  "netlab": "26.10",
+  "routers": [
+    "bialystok",
+    "bydgoszcz",
+    "gdansk",
+    "katowice",
+    "kolobrzeg",
+    "krakow",
+    "lodz",
+    "poznan",
+    "rzeszow",
+    "szczecin",
+    "warsaw",
+    "wroclaw"
+  ]
+}

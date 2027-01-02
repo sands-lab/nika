@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nika.runtime.base import LabRuntime, RuntimeCapabilityError
 from nika.runtime.factory import (
@@ -18,6 +18,12 @@ from nika.runtime.spec import (
     NodeRole,
     NodeSpec,
 )
+
+if TYPE_CHECKING:
+    from nika.runtime.containerlab.parse import parse_clab_topology
+    from nika.runtime.containerlab.render import render_topology
+    from nika.runtime.containerlab.runtime import ContainerlabRuntime
+    from nika.runtime.kathara.runtime import KatharaRuntime
 
 __all__ = [
     "ContainerlabRuntime",
@@ -40,7 +46,7 @@ __all__ = [
 
 def __getattr__(name: str) -> Any:
     if name == "KatharaRuntime":
-        from nika.runtime.kathara import KatharaRuntime
+        from nika.runtime.kathara.runtime import KatharaRuntime
 
         return KatharaRuntime
     if name == "ContainerlabRuntime":

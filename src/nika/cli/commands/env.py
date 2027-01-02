@@ -4,8 +4,13 @@ import typer
 
 from nika.cli.utils import env_id_from_lab, fmt_table, human_age
 from nika.config import ENV_RESULT_DIR
+from nika.telemetry import TELEMETRY_KINDS
 
 env_app = typer.Typer(help="Network lab scenarios (Kathara and Containerlab).")
+_TELEMETRY_HELP = (
+    f"Telemetry to attach, repeatable (supported: {', '.join(TELEMETRY_KINDS)}). "
+    "Devices without support stay unconfigured."
+)
 
 
 @env_app.command("list")
@@ -14,12 +19,67 @@ def env_list() -> None:
     from nika.net_env.net_env_pool import list_all_net_envs
 
     headers = ["SCENARIO", "BACKENDS"]
-    rows = []
-    for name in sorted(list_all_net_envs()):
-        cls = list_all_net_envs()[name]
-        backends = ", ".join(cls.SUPPORTED_BACKENDS)
-        rows.append([name, backends])
+    rows = [
+        [name, ", ".join(spec.supported_backends)]
+        for name, spec in sorted(list_all_net_envs().items())
+    ]
     typer.echo(fmt_table(headers, rows))
+
+
+@env_app.command("render")
+def env_render(
+    scenario: list[str] = typer.Option(
+        ...,
+        "--scenario",
+        help="Scenario whose router configurations netlab generates; repeatable.",
+    ),
+    check: bool = typer.Option(
+        False,
+        "--check",
+        help="Only check that the stored configurations match the current design.",
+    ),
+) -> None:
+    """Generate and store the netlab router configurations a scenario deploys."""
+    from importlib import import_module
+
+    from nika.net_env.net_env_pool import get_net_env_instance, list_all_net_envs
+    from nika.net_env.synthesis.rendered import (
+        StaleRenderedConfigs,
+        render,
+        renderable,
+        rendered_variants,
+        stored_configs,
+        stores_configs,
+        variant,
+    )
+
+    stale = []
+    for name in scenario:
+        if not stores_configs(name):
+            raise typer.BadParameter(
+                f"{name} does not deploy stored configurations", param_hint="--scenario"
+            )
+        spec = list_all_net_envs()[name]
+        env_cls = getattr(import_module(spec.module), spec.class_name)
+        for options in rendered_variants(env_cls, name):
+            env = get_net_env_instance(name, rendered=False, **options)
+            if not renderable(env):
+                typer.echo(
+                    f"{name} {options}: netlab cannot generate it; NIKA renders it"
+                )
+                continue
+            if check:
+                try:
+                    stored_configs(env)
+                except StaleRenderedConfigs as exc:
+                    stale.append(str(exc))
+                    continue
+                typer.echo(f"{name} {variant(env)}: current")
+            else:
+                typer.echo(f"{name} {variant(env)}: {render(env)}")
+    if stale:
+        typer.echo("\n".join(stale), err=True)
+        raise typer.Exit(1)
 
 
 @env_app.command("run")
@@ -69,8 +129,8 @@ def env_run(
         False,
         "--rpki/--no-rpki",
         help=(
-            "Deprecated for base ISP scenarios; use named RPKI scenarios "
-            "isp_abilene_ebgp_rpki / isp_geant_ebgp_rpki."
+            "For RPKI, select a named RPKI ISP scenario from `nika env list` "
+            "instead of passing --rpki."
         ),
     ),
     backend: str | None = typer.Option(
@@ -78,15 +138,18 @@ def env_run(
         "--backend",
         help=(
             "Lab backend: kathara or containerlab "
-            "(required when a scenario supports both; ISP defaults to kathara)."
+            "(multi-backend scenarios such as dc_clos and ISP default to kathara)."
         ),
     ),
     device_profile: str | None = typer.Option(
         None,
         "--device-profile",
         help=(
-            "ISP device profile: frr or iosxr (kathara), nokia_srlinux (containerlab). "
-            "Defaults from --backend. ISP+iosxr is rejected at lab construct; use iosxr_simple_bgp."
+            "Router platform. ISP and dc_clos: frr, iosxr or routeros (kathara), "
+            "nokia_srlinux or sonic (containerlab); defaults from --backend. "
+            "campus_lan and enterprise_branch: frr (default), iosxr or "
+            "routeros (size s for routeros, and size s for iosxr on dc_clos). "
+            "min3clos: nokia_srlinux (default) or sonic."
         ),
     ),
     no_redeploy: bool = typer.Option(
@@ -98,8 +161,23 @@ def env_run(
         None,
         "--static-validation/--no-static-validation",
         help=(
-            "Run the optional Batfish verifier before deployment (ISP Kathara FRR only). "
-            "Defaults to nika.static_validation.enabled."
+            "Run the optional Batfish verifier before deployment (Kathara FRR ISP "
+            "and Containerlab SONiC ISP/min3clos). Defaults to "
+            "nika.static_validation.enabled."
+        ),
+    ),
+    telemetry: list[str] | None = typer.Option(
+        None,
+        "--telemetry",
+        help=_TELEMETRY_HELP,
+    ),
+    traffic: str | None = typer.Option(
+        None,
+        "--traffic",
+        help=(
+            "Background traffic on top of the business workload: PATTERN[,KEY=VALUE...], "
+            "e.g. gravity,load_mbps=4,flow_sizes=hadoop. Patterns: uniform, gravity, "
+            "demand, permutation, hotspot, incast."
         ),
     ),
     instance_tag: str | None = typer.Option(
@@ -115,22 +193,38 @@ def env_run(
     ),
 ) -> None:
     """Deploy one scenario and start a new session."""
-    from nika.workflows.env.start import start_net_env
+    from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.execution.env_start import StartEnvOptions, start_net_env
+    from nika.metrics.stack import ensure_monitoring_hooks_registered
+    from nika.net_env.deploy_options import DeployOptions
+    from nika.traffic.profiles import parse_traffic_option
 
-    session_id = start_net_env(
-        name,
-        size,
+    ensure_sandbox_hooks_registered()
+    ensure_monitoring_hooks_registered()
+
+    start_options = StartEnvOptions(
+        scenario=name,
+        topo_size=size,
         redeploy=not no_redeploy,
         instance_tag=instance_tag,
         result_dir=result_dir,
-        igp=igp,
-        metric_strategy=metric_strategy,
-        constant_metric=constant_metric,
-        bgp_mode=bgp_mode,
-        rpki=rpki or None,
-        backend=backend,
-        device_profile=device_profile,
+        deploy=DeployOptions(
+            igp=igp,
+            metric_strategy=metric_strategy,
+            constant_metric=constant_metric,
+            bgp_mode=bgp_mode,
+            rpki=rpki or None,
+            backend=backend,
+            device_profile=device_profile,
+        ),
         static_validation=static_validation,
+        telemetry=tuple(telemetry) if telemetry else (),
+        traffic=parse_traffic_option(traffic),
+    )
+    session_id = start_net_env(
+        start_options.scenario,
+        start_options.topo_size,
+        **start_options.to_start_kwargs(),
     )
     typer.echo(f"session_id={session_id}")
 

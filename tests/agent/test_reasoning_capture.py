@@ -10,8 +10,8 @@ import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
+from agent.llm.callbacks import AgentCallbackLogger
 from agent.protocols import DIAGNOSIS
-from agent.utils.loggers import AgentCallbackLogger
 from agent.utils.reasoning_capture import (
     attach_openai_reasoning,
     extract_reasoning_text,

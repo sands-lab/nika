@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-import pytest
 import json
 from unittest.mock import MagicMock
+
+import pytest
+
+from nika.failures.base import Failure
 from nika.runtime.base import LabRuntime, RuntimeCapabilityError
-from nika.problems.base import ProblemBase
 
 pytestmark = pytest.mark.unit
 
@@ -45,6 +47,8 @@ class _StubRuntime(LabRuntime):
         # Checked nft commands append an exit-status marker.
         if "__rc=" in cmd:
             return "\n__rc=0\n"
+        if "echo DHCPD_READY" in cmd:
+            return "DHCPD_READY\n"
         return ""
 
     def get_container(self, node: str):
@@ -66,8 +70,8 @@ class _LimitedRuntime(_StubRuntime):
         return frozenset({"exec"})
 
 
-class _CapabilityProblem(ProblemBase):
-    root_cause_name = "capability_problem"
+class _CapabilityFailure(Failure):
+    root_cause_name = "capability_failure"
     required_capabilities = ("tc",)
 
 
@@ -97,19 +101,32 @@ class LabOpsTest:
         with pytest.raises(RuntimeCapabilityError, match="does not support.*tc"):
             runtime.tc_show_intf("pc1", "eth0")
 
-    def test_problem_runtime_capability_check_uses_runtime_declaration(self):
-        problem = _CapabilityProblem()
-        problem.runtime = _LimitedRuntime()
-        problem.net_env = object()
+    def test_failure_runtime_capability_check_uses_runtime_declaration(self):
+        failure = _CapabilityFailure()
+        failure.runtime = _LimitedRuntime()
+        failure.net_env = object()
         with pytest.raises(
-            RuntimeCapabilityError, match="capability_problem|_CapabilityProblem.*tc"
+            RuntimeCapabilityError, match="capability_failure|_CapabilityFailure.*tc"
         ):
-            problem.check_runtime_compatible(operation="inject_fault")
+            failure.check_runtime_compatible(operation="inject_fault")
 
     def test_get_interface_operstate(self):
         runtime = _StubRuntime({("pc1", "cat /sys/class/net/eth0/operstate"): "down\n"})
 
         assert runtime.get_interface_operstate("pc1", "eth0") == "down"
+
+    def test_address_lookup_excludes_telemetry_before_interface_preference(self):
+        links = [
+            {"ifname": name, "addr_info": [{"family": "inet", "local": ip}]}
+            for name, ip in [
+                ("eth0", "172.28.0.2"),
+                ("eth1", "172.28.0.3"),
+                ("eth2", "192.0.2.7"),
+            ]
+        ]
+        runtime = _StubRuntime({("pc1", "ip -j addr"): json.dumps(links)})
+        assert runtime.get_host_ip("pc1") == "192.0.2.7"
+        assert runtime.get_data_plane_host_ip("pc1") == "192.0.2.7"
 
     def test_get_host_ip_prefers_interface(self):
         addr_json = json.dumps(
@@ -132,14 +149,30 @@ class LabOpsTest:
 
         assert runtime.get_default_gateway("pc1") == "10.0.0.1"
 
+    def test_json_parsers_report_exec_timeout(self):
+        timeout = "[TIMEOUT] Command 'ip -j route' on 'pc1' exceeded 10s."
+        runtime = _StubRuntime(
+            {
+                ("pc1", "ip -j route"): timeout,
+                ("pc1", "ip -j addr"): timeout,
+            }
+        )
+
+        with pytest.raises(RuntimeError, match="Timed out running `ip -j route`"):
+            runtime.get_default_gateway("pc1")
+        with pytest.raises(RuntimeError, match="Timed out running `ip -j addr`"):
+            runtime.get_host_ip("pc1")
+        with pytest.raises(RuntimeError, match="Timed out running `ip -j addr`"):
+            runtime.get_host_interfaces("pc1")
+
     def test_add_nft_drop_rule_builds_commands(self):
         runtime = _StubRuntime()
         runtime.add_nft_drop_rule("router1", "tcp dport 179 drop")
         cmds = [cmd for _, cmd in runtime.calls]
 
-        assert any(("nft add table inet filter" in cmd for cmd in cmds))
+        assert any("nft add table inet filter" in cmd for cmd in cmds)
 
-        assert any(("tcp dport 179 drop" in cmd for cmd in cmds))
+        assert any("tcp dport 179 drop" in cmd for cmd in cmds)
 
     def test_add_nft_drop_rule_raises_on_nft_failure(self):
         class _FailingNft(_StubRuntime):
@@ -174,13 +207,19 @@ class LabOpsTest:
         assert runtime.list_dhcp_client_nodes() == ["pc1", "client1"]
 
     def test_dhcp_set_option_routers(self):
+        from nika.service.lab.semantic_mixin import DHCPD_READY
+
         runtime = _StubRuntime()
         runtime.dhcp_set_option_routers("dhcp1", "192.168.1.0", "192.168.1.254")
         cmds = [cmd for _, cmd in runtime.calls]
 
-        assert any(("option routers 192.168.1.254" in cmd for cmd in cmds))
+        assert any("option routers 192.168.1.254" in cmd for cmd in cmds)
 
-        assert any(("systemctl restart isc-dhcp-server" in cmd for cmd in cmds))
+        assert any("systemctl restart isc-dhcp-server" in cmd for cmd in cmds)
+
+        unready = _StubRuntime({("dhcp1", DHCPD_READY): ""})
+        with pytest.raises(RuntimeError, match="not serving after a restart"):
+            unready.dhcp_set_option_routers("dhcp1", "192.168.1.0", "192.168.1.254")
 
     def test_tc_set_netem_command(self):
         runtime = _StubRuntime()
@@ -258,12 +297,78 @@ class LabOpsTest:
         assert len(sleeps) == frr_api._BGP_ASN_ATTEMPTS - 1
         assert all(s == frr_api._BGP_ASN_RETRY_DELAY_SEC for s in sleeps)
 
-    def test_process_running(self):
-        runtime = _StubRuntime(
-            {("pc1", "pgrep -a named 2>/dev/null || echo NONE"): "123 named\n"}
+    @pytest.mark.parametrize("bridge_address", ["172.17.0.4", "10.210.0.4"])
+    def test_data_plane_ip_ignores_node_created_and_bridge_interfaces(
+        self, monkeypatch, bridge_address
+    ):
+        from ipaddress import ip_network
+
+        monkeypatch.setattr(
+            "nika.service.lab.addresses._docker_bridge_networks",
+            lambda: (ip_network(f"{bridge_address}/24", strict=False),),
+        )
+        links = [
+            {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
+            {
+                "ifname": "flannel.1",
+                "addr_info": [{"family": "inet", "local": "10.42.1.0"}],
+            },
+            {
+                "ifname": "eth0",
+                "addr_info": [
+                    {"family": "inet", "local": "201.1.3.2", "prefixlen": 24}
+                ],
+            },
+            # Kathara ``bridged`` nodes attach eth1 to Docker's default bridge.
+            {
+                "ifname": "eth1",
+                "addr_info": [{"family": "inet", "local": bridge_address}],
+            },
+        ]
+        runtime = _StubRuntime({("pc1", "ip -j addr"): json.dumps(links)})
+
+        assert runtime.get_data_plane_host_ip("pc1") == "201.1.3.2"
+        assert runtime.get_data_plane_host_ip("pc1", with_prefix=True) == (
+            "201.1.3.2/24"
         )
 
-        assert runtime.process_running("pc1", "named")
+    def test_frr_get_rpki_status_prefix_uses_supported_commands(self):
+        from nika.service.lab.frr_api import FRRAPIMixin
+
+        commands: list[str] = []
+
+        class _FRR(FRRAPIMixin):
+            def exec_cmd(self, node: str, cmd: str, **_kwargs) -> str:
+                commands.append(cmd)
+                return "\n__rc=0\n"
+
+        runtime = _FRR()
+        runtime.frr_get_rpki_status("router1", prefix="2001:db8::1/32")
+        assert any("show rpki prefix 2001:db8::/32" in cmd for cmd in commands)
+        assert any("show bgp ipv6 unicast 2001:db8::/32" in cmd for cmd in commands)
+
+        commands.clear()
+        runtime.frr_get_rpki_status("router1", prefix="203.0.113.7")
+        assert any("show rpki prefix 203.0.113.7/32" in cmd for cmd in commands)
+        assert any("show bgp ipv4 unicast 203.0.113.7'" in cmd for cmd in commands)
+
+        with pytest.raises(ValueError):
+            runtime.frr_get_rpki_status("router1", prefix="10.0.0.0/8'; reboot; '")
+
+    @pytest.mark.parametrize(
+        "output,running",
+        [
+            ("123 named\n", True),
+            ("82 [named] <defunct>\n", False),
+            ("82 [named] <defunct>\n123 named\n", True),
+        ],
+    )
+    def test_process_running(self, output, running):
+        runtime = _StubRuntime(
+            {("pc1", "pgrep -a named 2>/dev/null || echo NONE"): output}
+        )
+
+        assert runtime.process_running("pc1", "named") is running
 
     def test_process_running_rejects_timeout_diagnostic(self):
         runtime = _StubRuntime(
@@ -276,6 +381,8 @@ class LabOpsTest:
         )
 
         assert not runtime.process_running("pc1", "stress-ng")
+        # An unreadable process list does not prove that the process is gone.
+        assert not runtime.process_not_running("pc1", "stress-ng")
 
     def test_process_not_running(self):
         runtime = _StubRuntime(
@@ -303,24 +410,27 @@ class LabOpsTest:
         assert runtime.tc_qdisc_contains("pc1", "eth0", "corrupt")
 
     def test_start_background_od_traffic(self):
-        addr_json = json.dumps(
-            [
-                {
-                    "ifname": "eth0",
-                    "addr_info": [
-                        {"family": "inet", "local": "10.0.0.2", "prefixlen": 24}
-                    ],
-                }
-            ]
-        )
-        runtime = _StubRuntime({("pc2", "ip -j addr"): addr_json})
+        runtime = _StubRuntime()
         labels = runtime.start_background_od_traffic(
-            {"pc1": {"pc2": 20}}, interval=10, unit="M"
+            {"pc1": {"pc1": 5, "pc2": 20, "pc3": 10}, "pc3": {"pc2": 30}},
+            interval=10,
+            unit="M",
+            host_ips={"pc2": "10.0.0.2", "pc3": "10.0.0.3"},
         )
 
-        assert labels == ["pc1_to_pc2"]
-        cmds = [cmd for _, cmd in runtime.calls]
-
-        assert any(("iperf3 -s" in cmd for cmd in cmds))
-
-        assert any(("iperf3 -c 10.0.0.2" in cmd for cmd in cmds))
+        # Diagonal demands are skipped, and each destination gets one port
+        # per source.
+        assert labels == ["pc1_to_pc2", "pc1_to_pc3", "pc3_to_pc2"]
+        by_node: dict[str, list[str]] = {}
+        for node, cmd in runtime.calls:
+            by_node.setdefault(node, []).append(cmd)
+        # One exec per host and phase, not one per flow.
+        assert len(by_node["pc1"]) == 1
+        assert len(by_node["pc2"]) == 1
+        assert len(by_node["pc3"]) == 2
+        # One-shot servers exit after their transfer instead of piling up.
+        assert "iperf3 -s -1 -p $p" in by_node["pc2"][0]
+        assert "for p in 5201 5202;" in by_node["pc2"][0]
+        assert "iperf3 -c 10.0.0.2 -p 5201 -b 20M -t 10" in by_node["pc1"][0]
+        assert "iperf3 -c 10.0.0.3 -p 5201 -b 10M -t 10" in by_node["pc1"][0]
+        assert "iperf3 -c 10.0.0.2 -p 5202 -b 30M -t 10" in by_node["pc3"][1]

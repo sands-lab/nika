@@ -1,0 +1,17 @@
+{
+  "digest": "cfa2f5deda97c93bd058e7c74cbeaf0dac62c3369a70a1eb58826b9dda72ea78",
+  "netlab": "26.10",
+  "routers": [
+    "n1",
+    "n10",
+    "n11",
+    "n2",
+    "n3",
+    "n4",
+    "n5",
+    "n6",
+    "n7",
+    "n8",
+    "n9"
+  ]
+}

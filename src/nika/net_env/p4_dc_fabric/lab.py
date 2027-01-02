@@ -4,29 +4,54 @@ from __future__ import annotations
 
 import textwrap
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
-from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
+from Kathara.model.Machine import Machine
 
-from nika.net_env.base import NetworkEnvBase, ProbePath
-from nika.runtime.base import LabRuntime
+from nika.net_env.base import LinkTargets, NetworkEnvBase, ProbePath
+from nika.net_env.clos.requirements import communication_contract
+from nika.net_env.clos.targets import ClosTargets
 from nika.net_env.p4_dc_fabric.topology_model import (
     BASE_IMAGE,
     FABRIC_CONTROLLER_IMAGE,
     FABRIC_MGR_OOB_IP,
     NGINX_IMAGE,
-    SWITCH_IMAGE,
     VIRTUAL_ROUTER_MAC,
     ClosFabricModel,
     TopoSize,
     build_clos_fabric_model,
     gateway_ip,
 )
+from nika.net_env.utils.kathara.p4_fabric import (
+    MANAGER,
+    MANAGER_DIR,
+    SWITCH_IMAGE,
+    switch_startup,
+)
+from nika.net_env.utils.rack_workload import (
+    FANOUT_PORT,
+    bulk_downloads,
+    client_processes,
+    fanout_processes,
+    web_content_commands,
+)
 from nika.runtime.spec import NodeRole
+from nika.traffic.workload import FAN_IN_BURSTS, BusinessWorkload, WorkloadExercise
 
-_PKG = Path(__file__).resolve().parent
 _MANAGER = Path(__file__).resolve().parents[1] / "utils" / "kathara" / "p4rt_manager.py"
+_CLIENT = Path(__file__).resolve().parents[1] / "utils" / "kathara" / "p4rt_client.py"
+# BMv2 paths carry about 5 Mbit/s of TCP, so a 2 MB object takes a few seconds.
+LARGE_OBJECT_MB = 2
+# Search front end and its shards. Each shard answers a query with a block of
+# datagrams sent back to back; BMv2 forwards such a short block far faster than
+# its sustained rate. The blocks from four shards converge on the front end's
+# leaf port at once and a normal port buffer absorbs them; a 16 KB queue
+# draining at 20 Mbit/s (5.7 ms) cannot.
+QUERY_LEAF = 2
+QUERY_SHARDS = 4
+SHARD_ANSWER_DATAGRAMS = 24
+SHARD_DATAGRAM_BYTES = 1400
 
 
 class SwitchMeta:
@@ -50,35 +75,11 @@ class HostMeta:
         self.ip_address: str | None = None
 
 
-def _switch_startup(
-    ports: list, device_id: int, oob_eth: int, oob_ip: str
-) -> list[str]:
-    cmds = [
-        "sysctl -w net.ipv6.conf.all.disable_ipv6=1 || true",
-        "sysctl -w net.ipv4.conf.all.arp_ignore=8",
-        "sysctl -w net.ipv4.conf.default.arp_ignore=8",
-    ]
-    port_args: list[str] = []
-    for port in ports:
-        eth = port.name
-        cmds.append(f"ip link set {eth} address {port.mac}")
-        cmds.append(f"ip link set {eth} up")
-        port_args.append(f"-i {port.bmv2_port}@{eth}")
-    cmds.append(f"ip addr add {oob_ip}/16 dev eth{oob_eth}")
-    cmds.append(f"ip link set eth{oob_eth} up")
-    iface = " ".join(port_args)
-    cmds.append(
-        f"simple_switch_grpc {iface} --device-id {device_id} "
-        f"--no-p4 -- --grpc-server-addr 0.0.0.0:9559 >> sw.log 2>&1 &"
-    )
-    cmds.append(
-        "for i in $(seq 1 30); do pgrep -f '[s]imple_switch_grpc' && break; sleep 1; done"
-    )
-    return cmds
-
-
-class P4DcFabric(NetworkEnvBase):
-    LAB_NAME = "p4_dc_fabric"
+class P4DcFabric(ClosTargets[ClosFabricModel], NetworkEnvBase):
+    build_model = staticmethod(build_clos_fabric_model)
+    L2_CAPABILITIES = frozenset()
+    LAB_NAME: ClassVar[str] = "p4_dc_fabric"
+    LINK_TARGETS = LinkTargets(capacity_rate="10kbit", detach_at_host=True)
     TOPO_LEVEL = "medium"
     VERIFY_MAX_WAIT_SEC = 420
 
@@ -86,10 +87,12 @@ class P4DcFabric(NetworkEnvBase):
         super().__init__(**kwargs)
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.topo_size: TopoSize = topo_size
-        self.model: ClosFabricModel = build_clos_fabric_model(topo_size)
+        self.model: ClosFabricModel = self.build_model(topo_size)
         self.web_urls = list(self.model.web_urls)
+        self.validation_contract = communication_contract(
+            self.model, scenario=self.LAB_NAME, topo_size=topo_size
+        )
         self._host_ips = {e.name: e.ip for e in self.model.endpoints}
 
         self.desc = textwrap.dedent(f"""\
@@ -98,7 +101,14 @@ class P4DcFabric(NetworkEnvBase):
             {self.model.endpoints_per_leaf} endpoints per leaf.
             Per-leaf rack prefix 10.0.<leaf>.0/24 with virtual gateway MAC {VIRTUAL_ROUTER_MAC}.
             BMv2 simple_switch_grpc; OOB control network 172.31.0.0/16;
-            IPv4 LPM + ActionSelector ECMP programmed from one topology model.""")
+            IPv4 LPM + ActionSelector ECMP programmed from one topology model.
+            Each leaf hosts one nginx web server (web_<leaf>, 10.0.<leaf>.11) and
+            client hosts. Clients load pages and small objects from the web
+            servers all the time and download large.bin ({LARGE_OBJECT_MB} MB)
+            from one of them every few minutes. web_{QUERY_LEAF} also runs a
+            search front end: about once a second it sends a query to
+            the index shards on {", ".join(w.name for w in self._shards())}
+            (UDP {FANOUT_PORT}), which all answer at once.""")
 
         spine_metas: list[SwitchMeta] = []
         leaf_metas: list[SwitchMeta] = []
@@ -146,7 +156,8 @@ class P4DcFabric(NetworkEnvBase):
                 self.declare_machine(
                     ep.name,
                     role=NodeRole.HOST,
-                    capabilities=("linux",),
+                    # Rack hosts are data center servers the operator monitors.
+                    capabilities=("linux", "node_metrics"),
                     reachability_target=True,
                 )
             host_metas.append(
@@ -186,7 +197,7 @@ class P4DcFabric(NetworkEnvBase):
                 if ep.role == "web":
                     host_meta.cmd_list.extend(
                         [
-                            "mkdir -p /var/www/html",
+                            *web_content_commands(LARGE_OBJECT_MB),
                             f"echo 'p4_dc_fabric web_{leaf_id}' > /var/www/html/index.html",
                             "nginx || service nginx start || true",
                         ]
@@ -210,20 +221,21 @@ class P4DcFabric(NetworkEnvBase):
             info = self.model.switch_info[meta.name]
             ports = self.model.ports[meta.name]
             oob_eth = len(ports)
-            cmds = _switch_startup(ports, info.device_id, oob_eth, info.oob_ip)
-            machine = meta.machine
-            machine.create_file_from_path(str(_PKG / "fabric.p4"), "fabric.p4")
-            self.lab.create_file_from_list(cmds, f"{machine.name}.startup")
+            cmds = switch_startup(ports, info.device_id, oob_eth, info.oob_ip)
+            self.lab.create_file_from_list(cmds, f"{meta.machine.name}.startup")
 
         fabric_mgr.create_file_from_path(str(_MANAGER), "p4rt_manager.py")
+        fabric_mgr.create_file_from_path(str(_CLIENT), "p4rt_client.py")
         self.lab.create_file_from_list(
             [
                 f"ip addr add {FABRIC_MGR_OOB_IP}/16 dev eth0",
                 "ip link set eth0 up",
-                "mkdir -p /tmp/p4_fabric /opt/nika",
-                "cp p4rt_manager.py /opt/nika/p4rt_manager.py 2>/dev/null || "
-                "cp /p4rt_manager.py /opt/nika/p4rt_manager.py || true",
-                "chmod +x /opt/nika/p4rt_manager.py || true",
+                f"mkdir -p /tmp/p4_fabric {MANAGER_DIR}",
+                f"cp p4rt_manager.py {MANAGER} 2>/dev/null || "
+                f"cp /p4rt_manager.py {MANAGER} || true",
+                f"cp p4rt_client.py {MANAGER_DIR}/p4rt_client.py 2>/dev/null || "
+                f"cp /p4rt_client.py {MANAGER_DIR}/p4rt_client.py || true",
+                f"chmod +x {MANAGER} || true",
             ],
             "fabric_mgr.startup",
         )
@@ -239,7 +251,44 @@ class P4DcFabric(NetworkEnvBase):
         super().deploy()
         from nika.net_env.p4_dc_fabric.fabric_manager import reconcile_fabric
 
-        reconcile_fabric(self._build_runtime(), self.model)
+        reconcile_fabric(self.get_runtime(), self.model)
+
+    def _frontend(self):
+        return next(w for w in self.model.web_endpoints() if w.leaf_id == QUERY_LEAF)
+
+    def _shards(self):
+        return [w for w in self.model.web_endpoints() if w.leaf_id != QUERY_LEAF][
+            :QUERY_SHARDS
+        ]
+
+    def business_workload(self) -> BusinessWorkload:
+        clients = [e.name for e in self.model.client_endpoints()]
+        webs = [e.ip for e in self.model.web_endpoints()]
+        frontend = self._frontend()
+        return BusinessWorkload(
+            processes=(
+                *client_processes(
+                    clients, webs, page_pause="5-20", large_pause="180-420"
+                ),
+                *fanout_processes(
+                    frontend.name,
+                    {w.name: w.ip for w in self._shards()},
+                    count=SHARD_ANSWER_DATAGRAMS,
+                    size=SHARD_DATAGRAM_BYTES,
+                    period="0.5-1.5",
+                ),
+            ),
+            exercises=(
+                WorkloadExercise(FAN_IN_BURSTS, (frontend.name,)),
+                *bulk_downloads(clients),
+            ),
+        )
+
+    def p4_client_ingresses(self):
+        return [
+            {"host_name": f"leaf_{client.leaf_id}", "observer_device": client.name}
+            for client in self.model.client_endpoints()
+        ]
 
     def target_roles(self) -> dict[str, list[str]]:
         roles = super().target_roles()
@@ -257,17 +306,9 @@ class P4DcFabric(NetworkEnvBase):
     def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs) -> ProbePath:
         # Unknown sizes fall back to the small fabric's path.
         model = build_clos_fabric_model(
-            topo_size if topo_size in {"s", "m", "l"} else "s"
+            topo_size if topo_size in ("s", "m", "l") else "s"
         )
-        clients = model.client_endpoints()
-        src = clients[0]
-        dst = next(w for w in model.web_endpoints() if w.leaf_id != src.leaf_id)
-        # A peer on a third leaf: its path to dst crosses the spines and dst's
-        # leaf but not src's leaf, so it controls for faults on src's leaf.
-        peer = next(
-            (c for c in clients if c.leaf_id not in {src.leaf_id, dst.leaf_id}),
-            next((c for c in clients if c.name != src.name), None),
-        )
+        src, dst, peer = model.probe_endpoints(deploy_kwargs.get("probe_source"))
         return ProbePath(
             src_host=src.name,
             dst_ip=dst.ip,
@@ -276,27 +317,39 @@ class P4DcFabric(NetworkEnvBase):
             peer_host=peer.name if peer else None,
         )
 
+    def forwarding_frontend(self):
+        from nika.net_env.p4_dc_fabric.fabric_manager.apply import PIPELINE_SOURCE
+        from nika.net_env.p4_dc_fabric.fabric_manager.intent import (
+            build_forwarding_intent,
+        )
+        from nika.validation.netkat.frontend import p4_frontend
+
+        return p4_frontend(self.model, build_forwarding_intent, PIPELINE_SOURCE)
+
     def startup_verify_lab(self) -> dict:
         from nika.net_env.p4_dc_fabric.verify import verify_p4_dc_fabric_lab_startup
 
         return verify_p4_dc_fabric_lab_startup(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             model=self.model,
         )
+
+    def p4_fabric_capability(self):
+        from nika.net_env.p4_dc_fabric.capabilities import P4FabricAdapter
+
+        return P4FabricAdapter(self)
+
+    def web_tier_capability(self):
+        from nika.net_env.clos.targets import ClosWebTierAdapter
+
+        return ClosWebTierAdapter(self.model, receiver_stress_cpus="16")
 
     def verify_lab(self) -> dict:
         from nika.net_env.p4_dc_fabric.verify import verify_p4_dc_fabric_lab
 
         return verify_p4_dc_fabric_lab(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             model=self.model,
         )
-
-    def reconcile_dataplane_after_port_reconnect(
-        self, runtime: LabRuntime, nodes: list[str]
-    ) -> None:
-        from nika.net_env.p4_dc_fabric.fabric_manager import reconcile_fabric
-
-        reconcile_fabric(runtime, self.model)

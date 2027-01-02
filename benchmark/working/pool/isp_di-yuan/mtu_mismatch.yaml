@@ -1,0 +1,24 @@
+scenario:
+  name: isp_di-yuan
+failure:
+  fault_type: mtu_mismatch
+  cases:
+  - topo_size: s
+    igp: isis
+    bgp_mode: none
+    rpki: false
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: gravity
+      load_mbps: 1.0
+    inject:
+      host_name: n_6
+      intf_name: eth2
+      mtu: '500'
+    root_causes:
+    - resource:
+        kind: interface
+        node: n_6
+        name: eth2
+      fault_type: mtu_mismatch

@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+
+from nika.config import REPO_ROOT
+from nika.engine_protocol import ScoreValue
+from nika.evaluator.score_status import PRIMARY_METRIC as PRIMARY_METRIC
+from nika.evaluator.score_status import ScoreStatus
+from nika.release.provenance import (
+    Provenance,
+    check_schema_version,
+)
 
 METADATA_FILENAME = "metadata.yaml"
 README_FILENAME = "README.md"
@@ -41,32 +52,7 @@ TRAJECTORY_FORBIDDEN_NAME_FRAGMENTS = (
     "batfish-validation",
 )
 
-PRIMARY_METRIC = "rca_f1"
-
-ScoreStatus = Literal["scored", "no_submission", "infra_error", "grading_error"]
-
-SCORE_METRIC_KEYS = (
-    "detection_score",
-    "localization_accuracy",
-    "localization_precision",
-    "localization_recall",
-    "localization_f1",
-    "rca_accuracy",
-    "rca_precision",
-    "rca_recall",
-    "rca_f1",
-    "fault_type_precision",
-    "fault_type_recall",
-    "fault_type_f1",
-)
-
-TRACE_METRIC_KEYS = (
-    "in_tokens",
-    "out_tokens",
-    "steps",
-    "tool_calls",
-    "tool_errors",
-)
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")
 
 
 class SubmissionInfo(BaseModel):
@@ -83,6 +69,13 @@ class SubmissionInfo(BaseModel):
     email: str | None = None
     github: str | None = None
 
+    @field_validator("email")
+    @classmethod
+    def _email_format(cls, value: str | None) -> str | None:
+        if value is not None and not EMAIL_RE.fullmatch(value):
+            raise ValueError(f"info.email is not a valid email address: {value!r}")
+        return value
+
 
 class SubmissionAgent(BaseModel):
     """Required agent/system metadata for leaderboard submissions."""
@@ -91,6 +84,8 @@ class SubmissionAgent(BaseModel):
 
     model: str = Field(..., min_length=1)
     framework: str = Field(..., min_length=1)
+    # Answers the system produces per task before it picks the submitted one.
+    attempts: int = Field(1, ge=1)
     tools: list[str]
     skills: list[str]
     optimization_methods: list[str]
@@ -137,9 +132,19 @@ class RunIdentity(BaseModel):
     model: str | None = None
     llm_provider: str | None = None
     max_steps: int | None = None
+    # Harnesses that manage their own reasoning budget can omit this field.
+    reasoning_effort: str | None = None
     case_timeout_sec: int
     nika_git_commit: str | None = None
     source_result_dir: str | None = None
+    schema_version: int
+    provenance: Provenance | None = None
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def supported_schema(cls, value: Any) -> int:
+        check_schema_version(value)
+        return value
 
 
 class PackageIdentity(BaseModel):
@@ -159,37 +164,35 @@ class PackageIdentity(BaseModel):
 
 
 class TrialResult(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        allow_inf_nan=False,
+        validate_by_name=True,
+        serialize_by_alias=True,
+    )
 
     trial_id: str
     case_key: str
     trial_index: int = Field(..., ge=1)
     scenario: str
-    problem: str
+    failure: str = Field(alias="problem")
+    node_count: int | None = Field(default=None, ge=0)
+    link_count: int | None = Field(default=None, ge=0)
     outcome: Literal["success", "agent_failed"]
     score_status: ScoreStatus
-    metrics: dict[str, float | int | None] = Field(default_factory=dict)
+    metrics: dict[str, ScoreValue] = Field(default_factory=dict)
     gt_fault_types: list[str] = Field(default_factory=list)
     predicted_fault_types: list[str] | None = None
+    # Run-validity flags (see ``nika.evaluator.validity``); empty for clean trials.
+    validity_flags: list[str] = Field(default_factory=list)
 
-    @field_validator("gt_fault_types")
+    @field_validator("gt_fault_types", "predicted_fault_types")
     @classmethod
-    def _non_empty_gt_types(cls, value: list[str]) -> list[str]:
-        for item in value:
-            if not isinstance(item, str) or not item.strip():
-                raise ValueError("gt_fault_types entries must be non-empty strings")
-        return value
-
-    @field_validator("predicted_fault_types")
-    @classmethod
-    def _non_empty_pred_types(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        for item in value:
-            if not isinstance(item, str) or not item.strip():
-                raise ValueError(
-                    "predicted_fault_types entries must be non-empty strings"
-                )
+    def _non_empty_fault_types(
+        cls, value: list[str] | None, info: ValidationInfo
+    ) -> list[str] | None:
+        if value is not None and any(not item.strip() for item in value):
+            raise ValueError(f"{info.field_name} entries must be non-empty strings")
         return value
 
 
@@ -215,7 +218,7 @@ class RcaConfusion(BaseModel):
 
 
 class AggregatedMetrics(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     primary_metric: str = PRIMARY_METRIC
     mean_rca_f1: float
@@ -230,8 +233,22 @@ class AggregatedMetrics(BaseModel):
     conditional_mean_rca_f1: float | None = None
     conditional_mean_localization_f1: float | None = None
     conditional_mean_detection_score: float | None = None
+    main_score: float | None = None
+    healthy_false_positive_rate: float | None = None
+    vendor_deltas: dict[str, Any] = Field(default_factory=dict)
+    case_consistency: float = Field(ge=0.0, le=1.0)
     fault_mean_rca_f1: float = 0.0
     fault_mean_localization_f1: float = 0.0
     healthy_mean_detection_score: float = 0.0
     token_totals: dict[str, int] = Field(default_factory=dict)
     steps_totals: dict[str, int] = Field(default_factory=dict)
+    # Trials per run-validity flag; flags that never fired are omitted.
+    validity_counts: dict[str, int] = Field(default_factory=dict)
+
+
+def resolve_repo_path(path: str | Path) -> Path:
+    """Resolve *path* to an absolute path, taking relative paths from the repository root."""
+    root = Path(path)
+    if not root.is_absolute():
+        root = REPO_ROOT / root
+    return root.resolve()

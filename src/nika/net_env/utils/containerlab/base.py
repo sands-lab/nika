@@ -6,11 +6,17 @@ import inspect
 from pathlib import Path
 from typing import ClassVar
 
-from nika.config import RUNTIME_DIR
+from nika.config import clab_workdir
 from nika.net_env.base import NetworkEnvBase
+from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
 from nika.runtime.containerlab.parse import parse_clab_topology
 from nika.runtime.containerlab.render import render_topology
 from nika.runtime.spec import LabSpec
+
+# Linux end hosts: the NIKA base image carries the network tools and the
+# Python runtime of the scenario's business traffic programs.
+LINUX_IMAGE = nika_image("base")
+LINUX_CMD = "sleep infinity"
 
 
 class ContainerlabNetworkEnv(NetworkEnvBase):
@@ -32,12 +38,13 @@ class ContainerlabNetworkEnv(NetworkEnvBase):
     def topology_template(self) -> Path:
         return self.lab_dir / f"{self.LAB_NAME}.clab.yml.tmpl"
 
-    def _prepare_runtime_files(self) -> None:
+    def prepare_runtime_files(self) -> None:
+        if self.topology_file is not None:
+            return
         lab_name = self.name
         if not lab_name:
             raise ValueError("Lab name is required before deploy.")
-        self.runtime_workdir = RUNTIME_DIR / "containerlab" / lab_name
-        self.runtime_workdir.mkdir(parents=True, exist_ok=True)
+        self.runtime_workdir = clab_workdir(lab_name)
 
         self.topology_file = self.runtime_workdir / f"{self.LAB_NAME}.clab.yml"
         render_topology(

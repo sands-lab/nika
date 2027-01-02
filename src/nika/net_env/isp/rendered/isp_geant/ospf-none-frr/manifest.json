@@ -1,0 +1,28 @@
+{
+  "digest": "9648139bc38f7b6f05813f42867b59481ac60cb6057f0ef78d6ffb2a648898dc",
+  "netlab": "26.10",
+  "routers": [
+    "at1_at",
+    "be1_be",
+    "ch1_ch",
+    "cz1_cz",
+    "de1_de",
+    "es1_es",
+    "fr1_fr",
+    "gr1_gr",
+    "hr1_hr",
+    "hu1_hu",
+    "ie1_ie",
+    "il1_il",
+    "it1_it",
+    "lu1_lu",
+    "nl1_nl",
+    "ny1_ny",
+    "pl1_pl",
+    "pt1_pt",
+    "se1_se",
+    "si1_si",
+    "sk1_sk",
+    "uk1_uk"
+  ]
+}

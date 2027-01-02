@@ -8,13 +8,12 @@ from typing import Any
 
 import yaml
 
+from nika.utils.errors import NikaLeaderboardError
 from nika.workflows.leaderboard.schema import (
     METADATA_FILENAME,
     README_FILENAME,
     SubmissionMetadata,
 )
-
-DEFAULT_SUBMISSION_DIRNAME = "submission"
 
 META_TEMPLATE: dict[str, Any] = {
     "info": {
@@ -24,12 +23,14 @@ META_TEMPLATE: dict[str, Any] = {
         "site": None,
         "report": None,
         "logo": None,
-        "email": None,
+        "email": "",
         "github": None,
     },
     "agent": {
         "model": "",
         "framework": "",
+        # Answers produced per task before choosing the submitted one.
+        "attempts": 1,
         "tools": [],
         "skills": [],
         # Harness optimizations (e.g. GEPA, skills, Multi-agent) — not model fine-tunes.
@@ -66,7 +67,7 @@ Brief description of your troubleshooting agent / system.
 """
 
 
-class MetaInputError(ValueError):
+class MetaInputError(NikaLeaderboardError, ValueError):
     """Invalid submission metadata / template input."""
 
 
@@ -131,6 +132,7 @@ def parse_metadata_payload(data: dict[str, Any]) -> SubmissionMetadata:
     agent_data = {
         "model": str(agent_raw.get("model") or "").strip(),
         "framework": str(agent_raw.get("framework") or "").strip(),
+        "attempts": agent_raw.get("attempts") or 1,
         "tools": _parse_list_field(agent_raw.get("tools"), field="tools"),
         "skills": _parse_list_field(agent_raw.get("skills"), field="skills"),
         "optimization_methods": _parse_list_field(
@@ -147,6 +149,24 @@ def parse_metadata_payload(data: dict[str, Any]) -> SubmissionMetadata:
         )
     except Exception as exc:
         raise MetaInputError(f"invalid metadata: {exc}") from exc
+
+
+def parse_public_metadata(data: dict[str, Any]) -> SubmissionMetadata:
+    """Validate a packaged ``metadata.yaml``; packages never carry the email."""
+    metadata = parse_metadata_payload(data)
+    if metadata.info.email:
+        raise MetaInputError(
+            "info.email must not appear in a public package; pack again with "
+            "`nika leaderboard submit`"
+        )
+    return metadata
+
+
+def public_metadata(metadata: SubmissionMetadata) -> SubmissionMetadata:
+    """Copy of ``metadata`` without the contact email, for public packages."""
+    return metadata.model_copy(
+        update={"info": metadata.info.model_copy(update={"email": None})}
+    )
 
 
 def load_metadata_file(path: str | Path) -> SubmissionMetadata:
@@ -198,6 +218,8 @@ def submission_slug(metadata: SubmissionMetadata) -> str:
         "cli.claude": "Claude Code",
         "claudecode": "Claude Code",
         "cli.codex": "Codex",
+        "cli.opencode": "OpenCode",
+        "cli.dsh": "DeepSeek Harness",
         "byo.langgraph": "ReAct",
         "langgraph": "ReAct",
     }.get(framework.lower(), framework)

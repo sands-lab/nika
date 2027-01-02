@@ -1,0 +1,692 @@
+"""Evaluate original validation contracts on IOS XR and RouterOS runtimes."""
+
+from __future__ import annotations
+
+import re
+import shlex
+from collections.abc import Callable, Mapping
+from ipaddress import IPv4Address, IPv4Network
+from time import perf_counter
+
+from nika.net_env.contract import (
+    AdjacencyExpectation,
+    BgpRouteExpectation,
+    RouteNextHopsExpectation,
+    ValidationContract,
+    ValidationIntent,
+    ValidationReport,
+    ValidationResult,
+)
+from nika.platforms.iosxr.common import (
+    BgpPeerSummary as _BgpPeer,
+)
+from nika.platforms.iosxr.common import (
+    iosxr_bgp_prefix_paths,
+    parse_iosxr_bgp_summary,
+)
+from nika.platforms.routeros.common import CLI_COMMAND
+from nika.platforms.routeros.parse import (
+    routeros_aspath as _routeros_aspath,
+)
+from nika.platforms.routeros.parse import (
+    routeros_detail_rows as _ros_rows,
+)
+from nika.platforms.routeros.parse import (
+    routeros_properties as _ros_properties,
+)
+from nika.probes.collection import (
+    CommandResult,
+    VerifyCollection,
+    VerifyCommand,
+    collect_verify_commands,
+)
+from nika.service.pingmesh.parser import parse_ping_output
+
+IOSXR_BGP_COMMAND = "/pkg/bin/xr_cli 'show bgp summary'"
+ROUTEROS_BGP_COMMAND = CLI_COMMAND.format(
+    command="/routing/bgp/session/print terse where established=yes"
+)
+ROUTEROS_ISIS_COMMAND = CLI_COMMAND.format(command="/routing/isis/neighbor/print terse")
+
+
+def _parse_routeros_bgp_sessions(output: str) -> dict[str, _BgpPeer]:
+    """Parse terse RouterOS session rows, retaining remote/local AS identity."""
+    if re.search(
+        r"syntax error|unknown command|invalid command|invalid input|bad command|failure:",
+        output,
+        re.I,
+    ):
+        raise ValueError("RouterOS returned a CLI error for BGP session output")
+    peers: dict[str, _BgpPeer] = {}
+    # RouterOS terse output keeps one session on a line. Properties are emitted
+    # in remote then local groups; each group's .as belongs to that group.
+    for line in output.splitlines():
+        address_match = re.search(r"(?:^|\s)remote\.address=([^\s]+)", line)
+        if not address_match:
+            continue
+        remote_fields = line.split("local.", 1)[0]
+        remote_as_match = re.search(r"(?:remote\.as=|\.as=)(\d+)", remote_fields)
+        local_group = re.search(r"local\.", line)
+        local_as_match = None
+        if local_group:
+            local_fields = line[local_group.start() :]
+            local_as_match = re.search(r"(?:local\.as=|\.as=)(\d+)", local_fields)
+        local_properties = {
+            key.removeprefix("local."): value
+            for key, value in _ros_properties(line.split("local.", 1)[-1]).items()
+        }
+        remote_asn = int(remote_as_match.group(1)) if remote_as_match else None
+        local_asn = int(local_as_match.group(1)) if local_as_match else None
+        role = local_properties.get("role")
+        # RouterOS omits its default eBGP role in terse output. An external
+        # session cannot be a route-reflector client (RFC 4456's iBGP scope).
+        rr_client = (
+            role == "ibgp-rr"
+            if role is not None
+            else False
+            if local_asn is not None
+            and remote_asn is not None
+            and local_asn != remote_asn
+            else None
+        )
+        # This command filters to established sessions. RouterOS versions may
+        # include or omit the E flag in terse output.
+        peers[address_match.group(1)] = _BgpPeer(
+            remote_asn,
+            True,
+            local_asn,
+            local_properties.get("address"),
+            rr_client,
+        )
+    if (
+        output.strip()
+        and not peers
+        and not re.search(r"(?:^|\n)\s*(?:Flags:|Columns:|#\s+)", output, re.I)
+    ):
+        raise ValueError("RouterOS returned unrecognized BGP session output")
+    return peers
+
+
+def _native_command(platform: str, command: str) -> str:
+    if platform == "iosxr":
+        return shlex.join(["/pkg/bin/xr_cli", command])
+    return CLI_COMMAND.format(command=command)
+
+
+def _check_output(output: str) -> None:
+    if not output.strip() or re.search(
+        r"\[TIMEOUT\]|syntax error|unknown command|invalid command|invalid input|bad command|failure:|expected end of command",
+        output,
+        re.I,
+    ):
+        raise ValueError("Native CLI returned missing or invalid output")
+
+
+def _iosxr_neighbor(output: str) -> tuple[str, _BgpPeer]:
+    _check_output(output)
+    identity = re.search(
+        r"BGP neighbor is\s+([0-9.]+),?\s+remote AS\s+(\d+),\s+local AS\s+(\d+)",
+        output,
+        re.I,
+    )
+    state = re.search(r"BGP state\s*=\s*(\w+)", output, re.I)
+    source = re.search(r"Local host:\s*([\d.]+)", output, re.I)
+    if not identity or not state or not source:
+        raise ValueError("Incomplete IOS XR BGP neighbor identity")
+    if state[1].lower() not in {
+        "idle",
+        "active",
+        "connect",
+        "opensent",
+        "openconfirm",
+        "established",
+    }:
+        raise ValueError("Unknown IOS XR BGP neighbor state")
+    return identity[1], _BgpPeer(
+        int(identity[2]),
+        state[1].lower() == "established",
+        int(identity[3]),
+        source[1],
+        bool(re.search(r"(?<!not a )Route[ -]Reflector Client", output, re.I)),
+    )
+
+
+def _route_next_hops(output: str, platform: str, prefix: str) -> set[str]:
+    _check_output(output)
+    if platform == "routeros":
+        return {
+            str(IPv4Address(hop.split("%", 1)[0]))
+            for row in _ros_rows(output, "dst-address")
+            if row["dst-address"] == prefix
+            for hop in row.get("immediate-gw", "").split(",")
+            if re.match(r"^\d+\.\d+\.\d+\.\d+%", hop)
+        }
+    if "Network not in table" in output:
+        return set()
+    if not re.search(rf"Routing entry for\s+{re.escape(prefix)}(?:\s|$)", output):
+        raise ValueError("IOS XR omitted the requested exact route")
+    if "Routing Descriptor Blocks" not in output:
+        raise ValueError("IOS XR omitted route forwarding descriptors")
+    return {
+        str(IPv4Address(value))
+        for value in re.findall(r"(?m)^\s*([\d.]+), from ", output)
+    }
+
+
+def _selected_as_paths(
+    output: str, platform: str, prefix: str
+) -> list[tuple[int, ...]]:
+    _check_output(output)
+    if platform == "routeros":
+        # The validation command already filters to selected routes.
+        values = []
+        for row in _ros_rows(output, "dst-address"):
+            if row["dst-address"] != prefix:
+                continue
+            values.append(_routeros_aspath(row))
+    else:
+        values = [
+            path["aspath"]
+            for path in iosxr_bgp_prefix_paths(output, prefix)
+            if path["best"]
+        ]
+        if not values and not re.search(
+            r"(?:0 available|no best path|not (?:in table|found))", output, re.I
+        ):
+            raise ValueError("IOS XR BGP route omitted its selected path")
+    paths = []
+    for value in values:
+        if value and not re.fullmatch(r"\d+(?: +\d+)*", value):
+            raise ValueError("AS selection checks require sequence AS paths")
+        paths.append(tuple(int(asn) for asn in value.split()))
+    return paths
+
+
+def _ospf_established(
+    output: str, platform: str, adjacency, plan, *, instances=None, areas=None
+) -> bool:
+    _check_output(output)
+    node = next(n for n in plan.nodes if n.device_name == adjacency.local_node)
+    interface = next(i for i in node.interfaces if i.address == adjacency.local_address)
+    index = int(interface.name.removeprefix("eth"))
+    # The declared area, else the interface's designed area (backbone for ISP plans).
+    value = adjacency.ospf_area or getattr(interface, "ospf_area", None) or "0"
+    area = IPv4Address(int(value) if value.isdigit() else value)
+    if platform == "routeros":
+        # ISP routers reserve container eth0, so ethN is etherN+1; converted
+        # routers name their port.
+        port = getattr(interface, "port", None) or f"ether{index + 1}"
+        if instances is None or areas is None:
+            raise ValueError(
+                "RouterOS OSPF identity requires instance and area observations"
+            )
+        local_instances = {
+            row["name"]
+            for row in _ros_rows(instances, "router-id")
+            if row.get("router-id") == adjacency.local_router_id
+        }
+        local_areas = {
+            row["name"]
+            for row in _ros_rows(areas, "area-id")
+            if row.get("instance") in local_instances
+            and row.get("area-id") == str(area)
+        }
+        rows = _ros_rows(output, "router-id")
+        if any(
+            not {"router-id", "address", "interface", "state"} <= row.keys()
+            for row in rows
+        ):
+            raise ValueError("Incomplete RouterOS OSPF neighbor identity")
+        return any(
+            row.get("router-id") == adjacency.remote_router_id
+            and row.get("address", "").split("%", 1)[0] == adjacency.remote_address
+            and row.get("interface", "").split("%", 1)[0] == port
+            and row.get("state", "").lower() == "full"
+            and row.get("instance") in local_instances
+            and row.get("area") in local_areas
+            for row in rows
+        )
+    if not re.search(r"Neighbors for OSPF|Neighbor\s+\d+\.\d+\.\d+\.\d+", output, re.I):
+        raise ValueError("Unrecognized IOS XR OSPF neighbor output")
+    for block in re.split(r"(?m)(?=^\s*Neighbor\s+\d+\.)", output):
+        identity = re.search(
+            r"Neighbor\s+([\d.]+),\s+interface address\s+([\d.]+)", block, re.I
+        )
+        if not identity:
+            if re.search(r"Neighbor\s+\d+\.", block):
+                raise ValueError("Incomplete IOS XR OSPF neighbor identity")
+            continue
+        if not re.search(r"State is ", block, re.I):
+            raise ValueError("IOS XR OSPF neighbor omitted its state")
+        if (
+            identity[1] == adjacency.remote_router_id
+            and identity[2] == adjacency.remote_address
+            and re.search(
+                rf"(?:interface|via interface)\s+GigabitEthernet0/0/0/{index}(?:\s|,|$)",
+                block,
+                re.I,
+            )
+            and re.search(
+                rf"area\s+(?:{int(area)}|{re.escape(str(area))})(?:\s|,|$)",
+                block,
+                re.I,
+            )
+            and re.search(r"State is FULL", block, re.I)
+        ):
+            return True
+    return False
+
+
+def _routeros_isis_adjacencies(output: str) -> set[tuple[str, str]]:
+    """Return ``(system id, port)`` of Up RouterOS IS-IS neighbors.
+
+    RouterOS reports no level per neighbor; the analyzed configuration runs
+    Level-2 circuits only.
+    """
+    from nika.platforms.routeros.parse import routeros_terse_rows
+
+    rows = routeros_terse_rows(output)
+    if not rows and output.strip():
+        raise ValueError("Unrecognized RouterOS IS-IS neighbor output")
+    if any(not {"interface", "srcid", "state"} <= row.keys() for row in rows):
+        raise ValueError("Incomplete RouterOS IS-IS neighbor identity")
+    return {
+        (row["srcid"], row["interface"].split("%", 1)[0])
+        for row in rows
+        if row["state"] == "up" and row.get("level", "l2") in {"l2", "2"}
+    }
+
+
+def _routeros_isis_system_id(plan, device: str) -> str:
+    from nika.net_env.utils.routeros.render import isis_identity
+
+    node = next(n for n in plan.nodes if n.device_name == device)
+    return isis_identity(node.router_id)[1]
+
+
+def _routeros_port(plan, device: str, interface: str) -> str:
+    from nika.platforms.routeros.common import routeros_interface
+
+    node = next(n for n in plan.nodes if n.device_name == device)
+    planned = next((i for i in node.interfaces if i.name == interface), None)
+    return getattr(planned, "port", None) or routeros_interface(interface)
+
+
+def _native_ping_status(output: str, platform: str) -> bool:
+    _check_output(output)
+    if platform == "iosxr":
+        match = re.search(r"Success rate is\s+\d+\s+percent\s*\((\d+)/(\d+)\)", output)
+        if match and int(match[2]) > 0:
+            return int(match[1]) > 0
+    else:
+        match = re.search(r"sent=(\d+)\s+received=(\d+)\s+packet-loss=", output)
+        if match and int(match[1]) > 0:
+            return int(match[2]) > 0
+    raise ValueError("Unable to determine reachability from native probe output")
+
+
+def _probe_address(entity) -> str:
+    """Probe a prefix through its first host address, as the FRR verifier does."""
+    if entity.kind == "prefix":
+        return str(IPv4Network(entity.address).network_address + 1)
+    return entity.address.split("/", 1)[0]
+
+
+def _supported_request(intent, platform: str, plan=None) -> VerifyCommand | None:
+    if intent.property == "adjacency" and intent.adjacency.protocol == "bgp":
+        adjacency = intent.adjacency
+        if plan is None and adjacency.route_reflector_client is not None:
+            return None
+        if plan is None and adjacency.update_source is not None:
+            return None
+        command = IOSXR_BGP_COMMAND if platform == "iosxr" else ROUTEROS_BGP_COMMAND
+        if plan is not None and platform == "iosxr":
+            command = _native_command(
+                platform, f"show bgp neighbors {adjacency.remote_address}"
+            )
+        return VerifyCommand(adjacency.local_node, command, 30)
+    if plan is not None:
+        if intent.adjacency and intent.adjacency.protocol == "isis":
+            if intent.adjacency.local_interface is None:
+                return None
+            if platform == "routeros":
+                return VerifyCommand(
+                    intent.adjacency.local_node, ROUTEROS_ISIS_COMMAND, 30
+                )
+            from nika.net_env.utils.iosxr.isis import ISIS_ADJACENCY_COMMAND
+
+            return VerifyCommand(
+                intent.adjacency.local_node, ISIS_ADJACENCY_COMMAND, 30
+            )
+        if intent.adjacency and intent.adjacency.protocol == "ospf":
+            return VerifyCommand(
+                intent.adjacency.local_node,
+                _native_command(
+                    platform,
+                    "show ospf neighbor detail"
+                    if platform == "iosxr"
+                    else "/routing/ospf/neighbor/print detail without-paging",
+                ),
+                30,
+            )
+        expected = intent.route_next_hops or intent.bgp_route
+        if expected:
+            if platform == "iosxr":
+                command = (
+                    f"show route ipv4 unicast {expected.prefix} detail"
+                    if intent.route_next_hops
+                    else f"show bgp ipv4 unicast {expected.prefix}"
+                )
+            else:
+                command = f"/routing/route/print detail without-paging where dst-address={expected.prefix} active=yes"
+                node = next(
+                    (n for n in plan.nodes if n.device_name == expected.node), None
+                )
+                tables = dict(getattr(node, "route_tables", ()))
+                vrf = getattr(expected, "vrf", "default")
+                if vrf in tables:
+                    command += f" routing-table={tables[vrf]}"
+                if intent.bgp_route:
+                    command += " bgp=yes"
+            return VerifyCommand(expected.node, _native_command(platform, command), 30)
+    if intent.property in {"reachability", "isolation"} and (
+        intent.traffic.protocol == "icmp"
+        # An IPv4 isolation requirement is violated by any delivered packet,
+        # so an ICMP probe is a sufficient counterexample search.
+        or (intent.property == "isolation" and intent.traffic.protocol == "ipv4")
+    ):
+        if (
+            intent.source.kind not in {"node", "endpoint"}
+            or intent.destination.kind not in {"node", "endpoint", "prefix"}
+            or not intent.source.address
+            or not intent.destination.address
+        ):
+            return None
+        target = _probe_address(intent.destination)
+        if plan is not None and intent.source.name in {
+            node.device_name for node in plan.nodes
+        }:
+            command = (
+                f"ping {target} source {intent.source.address} repeat 3 timeout 2"
+                if platform == "iosxr"
+                else f"/ping address={target} src-address={intent.source.address} count=3 interval=1s"
+            )
+            return VerifyCommand(
+                intent.source.name,
+                _native_command(platform, command),
+                # XR CLI startup and concurrent probes need time in addition
+                # to the three per-packet timeouts, especially during outages.
+                30 if platform == "iosxr" else 15,
+            )
+        return VerifyCommand(
+            intent.source.name,
+            shlex.join(
+                [
+                    "ping",
+                    "-c",
+                    "3",
+                    "-W",
+                    "2",
+                    "-I",
+                    intent.source.address,
+                    target,
+                ]
+            ),
+            15,
+        )
+    return None
+
+
+def evaluate_observations(
+    contract: ValidationContract,
+    verifier: str,
+    requests: Mapping[str, VerifyCommand | str],
+    collected: VerifyCollection,
+    check: Callable[
+        [ValidationIntent, VerifyCommand, CommandResult, dict[str, object]], bool
+    ],
+) -> ValidationReport:
+    """Evaluate one row per intent. A string in the request plan explains an unsupported intent."""
+    rows = []
+    for intent in contract.intents:
+        started = perf_counter()
+        evidence: dict[str, object] = {}
+        try:
+            request = requests[intent.id]
+            if isinstance(request, str):
+                raise NotImplementedError(request)
+            result = collected.results[request.node, request.command]
+            evidence.update(
+                node=request.node,
+                command=request.command,
+                output=result.output,
+                returncode=result.returncode,
+            )
+            passed = check(intent, request, result, evidence)
+            status = "passed" if passed else "failed"
+            reason = (
+                None
+                if passed
+                else "Observed behavior differs from the original requirement"
+            )
+        except NotImplementedError as exc:
+            status, reason = "unsupported", str(exc)
+        except Exception as exc:  # noqa: BLE001 - record per-intent verification error
+            status, reason = "error", str(exc)
+        rows.append(
+            ValidationResult(
+                intent=intent.id,
+                verifier=verifier,
+                status=status,
+                supported=status != "unsupported",
+                evidence=evidence,
+                reason=reason,
+                duration_ms=(perf_counter() - started) * 1000,
+            )
+        )
+    return ValidationReport.from_results(contract, verifier, rows)
+
+
+def check_selected_paths(
+    expected: BgpRouteExpectation,
+    paths: list[tuple[int, ...]],
+    evidence: dict[str, object],
+) -> bool:
+    if not expected.selected:
+        raise ValueError("Native checks read selected BGP paths only")
+    passed = expected.satisfied_by(paths)
+    evidence.update(selected_as_paths=paths, expected=expected.model_dump())
+    return passed
+
+
+def check_next_hops(
+    expected: RouteNextHopsExpectation, actual: set[str], evidence: dict[str, object]
+) -> bool:
+    evidence.update(
+        observed_next_hops=sorted(actual), expected_next_hops=list(expected.next_hops)
+    )
+    return bool(actual) and actual == set(expected.next_hops)
+
+
+def _isis_established(
+    adjacency: AdjacencyExpectation,
+    output: str,
+    platform: str,
+    plan,
+    evidence: dict[str, object],
+) -> bool:
+    interface = adjacency.local_interface
+    if interface is None:
+        raise NotImplementedError("IS-IS requires a local interface")
+    if platform == "routeros":
+        observed = _routeros_isis_adjacencies(output)
+        expected = (
+            _routeros_isis_system_id(plan, adjacency.remote_node),
+            _routeros_port(plan, adjacency.local_node, interface),
+        )
+    else:
+        from nika.net_env.utils.iosxr.isis import parse_iosxr_isis_adjacencies
+        from nika.platforms.iosxr.common import iosxr_interface
+
+        observed = parse_iosxr_isis_adjacencies(output)
+        expected = (adjacency.remote_node, iosxr_interface(interface))
+    evidence.update(
+        expected_adjacency=list(expected),
+        observed_adjacencies=sorted(map(list, observed)),
+    )
+    return expected in observed
+
+
+def _bgp_established(
+    adjacency: AdjacencyExpectation, peer: _BgpPeer | None, plan
+) -> bool:
+    if peer is None:
+        return False
+    passed = (
+        peer.established
+        and peer.remote_asn == adjacency.remote_asn
+        and (peer.local_asn is None or peer.local_asn == adjacency.local_asn)
+    )
+    if adjacency.session_type is not None and peer.local_asn is not None:
+        passed = passed and (peer.local_asn == peer.remote_asn) == (
+            adjacency.session_type == "ibgp"
+        )
+    if plan is None:
+        return passed
+    # Missing identity is a provider error even if the session is down.
+    if peer.local_asn is None or peer.local_address is None:
+        raise ValueError("Native BGP session omitted its local identity")
+    passed = passed and peer.local_address == adjacency.local_address
+    if adjacency.route_reflector_client is not None:
+        if peer.rr_client is None:
+            raise ValueError("Native BGP session omitted its reflector role")
+        passed = passed and peer.rr_client == adjacency.route_reflector_client
+    if adjacency.update_source is not None:
+        node = next(n for n in plan.nodes if n.device_name == adjacency.local_node)
+        source = (
+            node.loopback
+            if adjacency.update_source == "lo"
+            else next(
+                i.address for i in node.interfaces if i.name == adjacency.update_source
+            )
+        )
+        passed = passed and peer.local_address == source
+    return passed
+
+
+def _bgp_peers(output: str, platform: str, plan) -> dict[str, _BgpPeer]:
+    if platform != "iosxr":
+        return _parse_routeros_bgp_sessions(output)
+    if plan is not None:
+        return dict([_iosxr_neighbor(output)])
+    return parse_iosxr_bgp_summary(output)[1]
+
+
+def _verify_contract(
+    runtime, contract: ValidationContract, platform: str, plan=None
+) -> ValidationReport:
+    verifier = f"{platform}-runtime"
+    requests = {
+        intent.id: _supported_request(intent, platform, plan)
+        or "Predicate is unsupported by the native runtime verifier"
+        for intent in contract.intents
+    }
+    observations = [
+        request for request in requests.values() if isinstance(request, VerifyCommand)
+    ]
+    ospf_identity = {}
+    if platform == "routeros" and plan is not None:
+        for intent in contract.intents:
+            if intent.adjacency and intent.adjacency.protocol == "ospf":
+                node = intent.adjacency.local_node
+                for table in ("instance", "area"):
+                    request = VerifyCommand(
+                        node,
+                        _native_command(
+                            platform,
+                            f"/routing/ospf/{table}/print detail without-paging",
+                        ),
+                        30,
+                    )
+                    ospf_identity[node, table] = request
+        observations.extend(ospf_identity.values())
+    collected = collect_verify_commands(runtime, observations)
+    parsed_bgp: dict[tuple[str, str], dict[str, _BgpPeer]] = {}
+    routers = {node.device_name for node in plan.nodes} if plan is not None else set()
+
+    def check(
+        intent: ValidationIntent,
+        request: VerifyCommand,
+        result: CommandResult,
+        evidence: dict[str, object],
+    ) -> bool:
+        if result.error:
+            evidence["provider_error"] = result.error
+            raise RuntimeError(result.error)
+        adjacency = intent.adjacency
+        if (
+            adjacency or intent.route_next_hops or intent.bgp_route
+        ) and result.returncode != 0:
+            raise RuntimeError(f"state query exited {result.returncode}")
+        if hops := intent.route_next_hops:
+            return check_next_hops(
+                hops, _route_next_hops(result.output, platform, hops.prefix), evidence
+            )
+        if route := intent.bgp_route:
+            return check_selected_paths(
+                route,
+                _selected_as_paths(result.output, platform, route.prefix),
+                evidence,
+            )
+        if adjacency is None:
+            if request.node in routers:
+                reachable = _native_ping_status(result.output, platform)
+            else:
+                status = parse_ping_output(result.output).get("status")
+                if status is None or status == "unknown":
+                    reason = "unable to determine reachability from probe output"
+                    evidence["provider_error"] = reason
+                    raise RuntimeError(reason)
+                reachable = status == "ok"
+            return reachable == (intent.property == "reachability")
+        if adjacency.protocol == "isis":
+            return _isis_established(adjacency, result.output, platform, plan, evidence)
+        if adjacency.protocol == "ospf":
+            identity = {}
+            if platform == "routeros":
+                for table, key in (("instance", "instances"), ("area", "areas")):
+                    extra = ospf_identity[adjacency.local_node, table]
+                    observed = collected.results[extra.node, extra.command]
+                    if observed.error or observed.returncode != 0:
+                        raise RuntimeError(
+                            observed.error or f"OSPF {table} query failed"
+                        )
+                    identity[key] = observed.output
+                evidence.update(identity)
+            return _ospf_established(
+                result.output, platform, adjacency, plan, **identity
+            )
+        cache_key = (request.node, request.command)
+        if cache_key not in parsed_bgp:
+            try:
+                parsed_bgp[cache_key] = _bgp_peers(result.output, platform, plan)
+            except ValueError as exc:
+                evidence["provider_error"] = str(exc)
+                raise RuntimeError(str(exc)) from exc
+        return _bgp_established(
+            adjacency, parsed_bgp[cache_key].get(adjacency.remote_address), plan
+        )
+
+    return evaluate_observations(contract, verifier, requests, collected, check)
+
+
+def verify_iosxr_contract(
+    runtime, contract: ValidationContract, plan=None
+) -> ValidationReport:
+    return _verify_contract(runtime, contract, "iosxr", plan)
+
+
+def verify_routeros_contract(
+    runtime, contract: ValidationContract, plan=None
+) -> ValidationReport:
+    return _verify_contract(runtime, contract, "routeros", plan)

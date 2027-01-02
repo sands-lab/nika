@@ -4,50 +4,122 @@ failure:
   fault_type: mtu_mismatch
   cases:
   - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
-      host_name: leaf_router_0_1
-      intf_name: eth2
+      host_name: leaf_3
+      intf_name: eth0
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: leaf_router_0_1
-        name: eth2
+        node: leaf_3
+        name: eth0
       fault_type: mtu_mismatch
+  - topo_size: s
+    device_profile: iosxr
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      intf_name: eth0
+      mtu: '500'
+    root_causes:
     - resource:
         kind: interface
-        node: webserver0_pod0
+        node: leaf_4
+        name: eth0
+      fault_type: mtu_mismatch
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      intf_name: eth0
+      mtu: '500'
+    root_causes:
+    - resource:
+        kind: interface
+        node: leaf_2
+        name: eth0
+      fault_type: mtu_mismatch
+  - topo_size: s
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_4
+      intf_name: eth1
+      mtu: '500'
+    root_causes:
+    - resource:
+        kind: interface
+        node: leaf_4
+        name: eth1
+      fault_type: mtu_mismatch
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2
+      intf_name: eth0
+      mtu: '500'
+    root_causes:
+    - resource:
+        kind: interface
+        node: leaf_2
         name: eth0
       fault_type: mtu_mismatch
   - topo_size: m
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
-      host_name: leaf_router_0_1
-      intf_name: eth4
+      host_name: leaf_1
+      intf_name: eth1
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: leaf_router_0_1
-        name: eth4
+        node: leaf_1
+        name: eth1
       fault_type: mtu_mismatch
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_3
+      intf_name: eth0
+      mtu: '500'
+    root_causes:
     - resource:
         kind: interface
-        node: webserver0_pod0
+        node: leaf_3
         name: eth0
       fault_type: mtu_mismatch
   - topo_size: l
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
-      host_name: leaf_router_0_1
-      intf_name: eth8
+      host_name: leaf_8
+      intf_name: eth1
       mtu: '500'
     root_causes:
     - resource:
         kind: interface
-        node: leaf_router_0_1
-        name: eth8
-      fault_type: mtu_mismatch
-    - resource:
-        kind: interface
-        node: webserver0_pod0
-        name: eth0
+        node: leaf_8
+        name: eth1
       fault_type: mtu_mismatch

@@ -1,8 +1,22 @@
 import asyncio
 import json
+import uuid
 from typing import Literal
 
 from nika.runtime.base import LabRuntime
+from nika.service.lab.od_flows import (
+    EXEC_MARGIN_SEC,
+    OD_WORKDIR,
+    OUTPUT_MARKER,
+    ODFlow,
+    client_cmd,
+    plan_od_flows,
+    resolve_dst_ips,
+    server_collect_cmd,
+    split_marked,
+    start_servers,
+)
+from nika.utils.parallel import bounded_parallel_map
 
 
 def to_json(x):
@@ -10,10 +24,14 @@ def to_json(x):
         x = "".join(x).strip()
     if isinstance(x, str):
         x = x.strip()
-        try:
-            return json.loads(x)
-        except json.JSONDecodeError:
-            return {"raw": x}
+        # Tolerate diagnostics printed around the report (e.g. iperf3 warnings).
+        start = x.find("{")
+        if start >= 0:
+            try:
+                return json.JSONDecoder().raw_decode(x, start)[0]
+            except json.JSONDecodeError:
+                pass
+        return {"raw": x}
     return x
 
 
@@ -23,66 +41,12 @@ class ODFLowGenerator:
     def __init__(self, runtime: LabRuntime):
         self.runtime = runtime
 
-    async def _arun_server(
-        self, dst_host: str, dst_port: int, server_args: str, interval: int
-    ):
-        cmd = f"iperf3 -s -1 -p {dst_port} {server_args} -J"
-        # One-shot server returns after its client's run; it starts first, so
-        # allow a little more than the client budget below.
-        result = await asyncio.to_thread(
-            self.runtime.exec, dst_host, cmd, timeout=interval + 20
-        )
-        return to_json(result)
-
-    def _run_server(self, dst_host: str, dst_port: int, server_args: str):
-        cmd = f"iperf3 -s -1 -p {dst_port} {server_args} -J &"
-        result = self.runtime.exec(dst_host, cmd)
-        return to_json(result)
-
-    async def _arun_client(
-        self,
-        src_host: str,
-        dst_ip: str,
-        dst_port: int,
-        volume: int,
-        unit: str,
-        interval: int,
-        udp: bool,
-        client_args: str,
-        background: bool = False,
-    ):
-        if udp:
-            client_args += " -u"
-        cmd = f"iperf3 -c {dst_ip} -p {dst_port} -b {volume}{unit} -t {interval} {client_args} -l 1472 -J"
-        if background:
-            cmd += " &"
-        # A foreground run lasts ``interval`` seconds; the default exec
-        # timeout (10 s) would cut long OD intervals short.
-        result = await asyncio.to_thread(
-            self.runtime.exec, src_host, cmd, timeout=interval + 15
-        )
-        return to_json(result)
-
-    def _run_client(
-        self,
-        src_host: str,
-        dst_ip: str,
-        dst_port: int,
-        volume: int,
-        unit: str,
-        interval: int,
-        udp: bool,
-        client_args: str,
-    ):
-        if udp:
-            client_args += " -u"
-        cmd = f"iperf3 -c {dst_ip} -p {dst_port} -b {volume}{unit} -t {interval} {client_args} -l 1472 -J &"
-        result = self.runtime.exec(src_host, cmd)
-        return to_json(result)
-
     def _extract_iperf3_summary(
         self, server_result: dict, client_result: dict, unit: str
     ) -> dict:
+        for side, result in (("client", client_result), ("server", server_result)):
+            if isinstance(result, dict) and result.get("error"):
+                return {"error": f"iperf3 {side} error: {result['error']}"}
         try:
             start = server_result["start"]
             server_end = server_result["end"]
@@ -118,6 +82,8 @@ class ODFLowGenerator:
                 target_bits_per_sec = target_bps / 1_000_000
                 avg_recv_bits_per_sec = avg_bps / 1_000_000
                 avg_sent_bits_per_sec = client_avg_bps / 1_000_000
+            else:
+                raise ValueError(f"Unsupported bitrate unit: {unit!r}")
 
             jitter_ms = summary.get("jitter_ms", None)
             lost_percent = summary.get("lost_percent", None)
@@ -139,13 +105,16 @@ class ODFLowGenerator:
                 f"target_{unit}bits_per_sec": round(target_bits_per_sec, 2),
                 f"avg_sent_{unit}bits_per_sec": round(avg_sent_bits_per_sec, 2),
                 f"avg_recv_{unit}bits_per_sec": round(avg_recv_bits_per_sec, 2),
-                "jitter_ms": round(jitter_ms, 6),
-                "lost_percent": round(lost_percent, 2),
-                "packets": int(packets),
+                # Only UDP reports carry jitter, loss, and packet counts.
+                "jitter_ms": None if jitter_ms is None else round(jitter_ms, 6),
+                "lost_percent": (
+                    None if lost_percent is None else round(lost_percent, 2)
+                ),
+                "packets": None if packets is None else int(packets),
                 "server_cpu_usage_percent": round(server_cpu_usage, 2),
                 "client_cpu_usage_percent": round(client_cpu_usage, 2),
             }
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - return error payload for malformed iperf3 output
             return {
                 "error": f"Failed to extract iperf3 summary: {e}.\n"
                 f"server_result: {server_result}\n\n"
@@ -161,85 +130,96 @@ class ODFLowGenerator:
         server_args: str = "",
         client_args: str = "",
         host_ips: dict[str, str] | None = None,
-    ) -> list[str]:
-        client_coroutines = []
-        server_coroutines = []
+    ) -> list[dict]:
+        return await asyncio.to_thread(
+            self._generate_traffic,
+            od_dicts,
+            interval=interval,
+            unit=unit,
+            udp=udp,
+            server_args=server_args,
+            client_args=client_args,
+            host_ips=host_ips,
+        )
 
-        labels = []
+    def _generate_traffic(
+        self,
+        od_dicts: dict[str, dict[str, int]],
+        *,
+        interval: int,
+        unit: Literal["K", "M"],
+        udp: bool,
+        server_args: str,
+        client_args: str,
+        host_ips: dict[str, str] | None,
+    ) -> list[dict]:
+        """Run every flow for ``interval`` seconds and summarize each one.
 
-        start_port_id = 5201
-        started_server_ports = {}
-        server_port_assign = {}
-        ip_overrides = dict(host_ips or {})
+        Each host gets one exec per phase (start servers, run clients, collect
+        server reports), so exec concurrency scales with hosts, not flows.
+        """
+        flows = plan_od_flows(od_dicts)
+        if not flows:
+            return []
+        dst_ips = resolve_dst_ips(flows, host_ips, self.runtime.get_data_plane_host_ip)
+        # Per-run report names: a late process from another run never touches
+        # this run's files.
+        run = uuid.uuid4().hex[:8]
+        by_dst = start_servers(self.runtime.exec, flows, server_args, interval, run=run)
+        by_src: dict[str, list[tuple[int, ODFlow]]] = {}
+        for index, flow in enumerate(flows):
+            by_src.setdefault(flow.src, []).append((index, flow))
 
-        for src_host, dests in od_dicts.items():
-            for dst_host, volume in dests.items():
-                if src_host == dst_host:
-                    continue
-
-                labels.append(f"{src_host}_to_{dst_host}")
-
-                if dst_host in started_server_ports.keys():
-                    started_server_ports[dst_host] = started_server_ports[dst_host] + 1
-                    dst_port = started_server_ports[dst_host]
-                    server_port_assign[dst_host][src_host] = dst_port
-                    server_task = asyncio.create_task(
-                        self._arun_server(
-                            dst_host=dst_host,
-                            dst_port=dst_port,
-                            server_args=server_args,
-                            interval=interval,
-                        )
-                    )
-
-                else:
-                    server_task = asyncio.create_task(
-                        self._arun_server(
-                            dst_host=dst_host,
-                            dst_port=start_port_id,
-                            server_args=server_args,
-                            interval=interval,
-                        )
-                    )
-                    started_server_ports[dst_host] = start_port_id
-                    server_port_assign[dst_host] = {src_host: start_port_id}
-
-                server_coroutines.append(server_task)
-
-        await asyncio.sleep(0.2)
-
-        for src_host, dests in od_dicts.items():
-            for dst_host, volume in dests.items():
-                dst_ip = ip_overrides.get(
-                    dst_host
-                ) or self.runtime.get_data_plane_host_ip(dst_host)
-                if not dst_ip:
-                    raise ValueError(f"Cannot resolve IP for host {dst_host!r}")
-                dst_port = server_port_assign[dst_host][src_host]
-
-                client_coroutines.append(
-                    self._arun_client(
-                        src_host=src_host,
-                        dst_ip=dst_ip,
-                        dst_port=dst_port,
-                        volume=volume,
-                        unit=unit,
-                        interval=interval,
-                        udp=udp,
-                        client_args=client_args,
-                    )
+        def run_clients(src: str) -> dict[str, str]:
+            d = OD_WORKDIR
+            parts = [f"mkdir -p {d};"]
+            for index, flow in by_src[src]:
+                client = client_cmd(
+                    flow,
+                    dst_ips[flow.dst],
+                    unit=unit,
+                    interval=interval,
+                    udp=udp,
+                    client_args=client_args,
                 )
-
-        client_results = await asyncio.gather(*client_coroutines)
-        server_results = await asyncio.gather(*server_coroutines)
-        summary_results = []
-        for server_res, client_res in zip(server_results, client_results):
-            summary = self._extract_iperf3_summary(
-                server_result=server_res, client_result=client_res, unit=unit
+                # stderr stays out of the report (iperf3 warns about -l 1472).
+                parts.append(f"{client} >{d}/{run}_c_{index}.json 2>/dev/null &")
+            parts.append("wait;")
+            for index, _ in by_src[src]:
+                report = f"{d}/{run}_c_{index}.json"
+                parts.append(
+                    f"echo {OUTPUT_MARKER} {index}; cat {report}; echo; rm -f {report};"
+                )
+            output = self.runtime.exec(
+                src, " ".join(parts), timeout=interval + EXEC_MARGIN_SEC
             )
-            summary_results.append(summary)
+            return split_marked(output)
 
-        return summary_results
+        def collect_servers(dst: str) -> dict[str, str]:
+            cmd = server_collect_cmd([flow.port for flow in by_dst[dst]], run)
+            return split_marked(self.runtime.exec(dst, cmd, timeout=EXEC_MARGIN_SEC))
+
+        # Every client exec must run at once: each blocks for the interval.
+        client_reports: dict[str, str] = {}
+        for reports in bounded_parallel_map(
+            run_clients, list(by_src), max_workers=len(by_src)
+        ):
+            client_reports.update(reports)
+        server_reports = dict(
+            zip(
+                by_dst,
+                bounded_parallel_map(collect_servers, list(by_dst)),
+                strict=True,
+            )
+        )
+        return [
+            self._extract_iperf3_summary(
+                server_result=to_json(server_reports[flow.dst].get(str(flow.port), "")),
+                client_result=to_json(client_reports.get(str(index), "")),
+                unit=unit,
+            )
+            for index, flow in enumerate(flows)
+        ]
 
     def start_traffic_background(
         self,

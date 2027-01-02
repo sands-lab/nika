@@ -5,36 +5,56 @@ The lab includes FRR routers for BGP routing and k3s nodes for Kubernetes.
 """
 
 import os
+import re
+from functools import cached_property
 from pathlib import Path
+from typing import ClassVar
+from urllib.parse import urlsplit
 
-from Kathara.manager.Kathara import Kathara
+import yaml
 from Kathara.model.Lab import Lab
 
-from nika.config import RUNTIME_DIR
-from nika.net_env.base import NetworkEnvBase, ProbePath
+from nika.net_env.base import ProbePath
+from nika.net_env.k8s_lab.topology import K8sTopology
+from nika.net_env.utils.k8s_base import K8sLabBase
+from nika.net_env.utils.k8s_traffic_pods import (
+    K3S_ULIMITS,
+    K8S_AGENT_IMAGE,
+)
 from nika.net_env.utils.k8s_workload_cache import (
-    K3S_IMAGE,
+    K3S_NODE_IMAGE,
     K3S_SYSTEM_IMAGES,
+    k3s_agent_args,
+    k3s_server_args,
     mount_workload_cache,
 )
-from nika.runtime.spec import NodeRole
-from nika.utils.net import pick_free_port
 from nika.net_env.utils.kathara.docker_files.docker_images import nika_image
+from nika.runtime.spec import NodeRole
+from nika.traffic.workload import (
+    BusinessWorkload,
+    WorkloadProcess,
+    routine_change_processes,
+)
+from nika.utils.net import pick_free_port
 
 cur_path = os.path.dirname(os.path.abspath(__file__))
 
 _FRR_IMAGE = nika_image("frr")
-_K3S_IMAGE = K3S_IMAGE
 _BASE_IMAGE = nika_image("base")
 
-_KUBECONFIG_REMOTE_PATH = "/etc/rancher/k3s/k3s.yaml"
-
-_K3S_ULIMITS = ["nproc=65535", "nofile=65535"]
+_WORD_IMAGE = "ik2227/word:latest@sha256:a32c1a461340d0880693ae1be5580108a24b8fb5b071902a8cb865b02c31a50d"
 
 
-class K8sFatTreeBGP(NetworkEnvBase):
-    LAB_NAME = "k8s_lab"
-    K8S_HOST_IMAGES = (_FRR_IMAGE, _K3S_IMAGE, _BASE_IMAGE)
+class K8sFatTreeBGP(K8sLabBase):
+    LAB_NAME: ClassVar[str] = "k8s_lab"
+    OWNED_IMAGE_REPO_PREFIXES: ClassVar[tuple[str, ...]] = (
+        "quay.io/metallb/",
+        "ik2227/",
+    )
+    PROBE_PEERS = {
+        "client": "as2r1",
+    }
+    DEFAULT_HOST_IMAGES = (_FRR_IMAGE, K3S_NODE_IMAGE, _BASE_IMAGE)
     K8S_WORKLOAD_IMAGES = (
         *K3S_SYSTEM_IMAGES,
         "quay.io/metallb/controller:v0.14.9@sha256:86261567e5ff03978893bf03ea865275283ad1e3f0f20dd342ed501b651fdf78",
@@ -43,30 +63,58 @@ class K8sFatTreeBGP(NetworkEnvBase):
         "registry.k8s.io/ingress-nginx/controller:v1.12.0@sha256:e6b8de175acda6ca913891f0f727bca4527e797d52688cbe9fec9040d6f6b6fa",
         "registry.k8s.io/ingress-nginx/kube-webhook-certgen:v1.5.0@sha256:aaafd456bda110628b2d4ca6296f38731a3aaf0bf7581efae824a41c770a8fc4",
         "postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54",
-        "ik2227/word:latest@sha256:a32c1a461340d0880693ae1be5580108a24b8fb5b071902a8cb865b02c31a50d",
+        _WORD_IMAGE,
         "ik2227/weather:latest@sha256:b69236a70d439acad840ce5cf71e01bff3be6334095e3887765bba68ec81b35e",
+        K8S_AGENT_IMAGE,
     )
+    # The word app image (Python 3) runs traffic programs on the k3s nodes.
+    TRAFFIC_POD_IMAGE = _WORD_IMAGE
     VERIFY_MAX_WAIT_SEC = 1800
     VERIFY_RETRY_DELAY_SEC = 15
+    # One sample can pass while pods and BGP sessions still converge.
+    VERIFY_STABLE_PASSES: ClassVar[int] = 2
     TOPO_LEVEL = "hard"
 
-    def __init__(self, **kwargs):
+    def __init__(self, topo_size: str = "m", **kwargs):
         super().__init__(**kwargs)
+        self.topo_size = topo_size
+        self.topology = K8sTopology(topo_size)
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.desc = (
             "A two-pod fat-tree topology using EBGP routing (FRR), with Kubernetes (k3s) "
             "services deployed across the cluster. The network uses leaf-spine-core architecture "
-            "with BGP for routing and k3s for container orchestration."
+            "with BGP for routing and k3s for container orchestration. "
+            "dc_exit is a plain Linux router with static routes (no routing daemon) "
+            "between the upstream AS routers and the data center. MetalLB "
+            "LoadBalancer addresses (101.0.0.0/8) are advertised by the k3s workers "
+            "over BGP and are served on their service ports only: each worker keeps "
+            "a static discard route for the pool (101.0.0.0/8) so pool addresses "
+            "answer only on their service ports, and only the node serving the "
+            "ingress pod announces the VIP. The client resolves "
+            "datacenter.com through a static /etc/hosts entry; "
+            "the lab runs no DNS server for lab names (cluster DNS serves pods only). "
+            "The external client uses the word and weather web apps through the "
+            "ingress at datacenter.com at all times, and a monitoring agent on "
+            "every k3s node calls the apps through their Service names. "
+            "The pod-2 leaves (leaf_2_*) host no Kubernetes nodes; they discard-route "
+            "and announce the unused 101.0.0.0/8 and 201.0.0.0/8 aggregates. "
+            # kubectl is only usable on the k3s server. Resource ids use device names or Kubernetes objects.
+            "`kubectl` works only on controller (the k3s server); the worker "
+            "devices ship the binary but have no kubeconfig. Resources are lab "
+            "devices (identified by device name) or Kubernetes objects "
+            "(identified by kind, namespace and name, as listed in the "
+            "resource inventory)."
         )
         self.kubernetes_nodes = []
+        # Devices whose local PersistentVolumes back the business databases.
+        self.kubernetes_storage_nodes = list(self.topology.storage_nodes)
 
         # --- FRR router machines: name -> (link order, extra_metas) ---
         # Link order determines eth index: first link = eth0, second = eth1, etc.
         _frr_machines = {
-            "leaf_1_1": ["A", "B", "C", "U", "AA"],
-            "leaf_1_2": ["D", "E", "V", "Z", "AB"],
+            "leaf_1_1": ["A", "B"],
+            "leaf_1_2": ["D", "E"],
             "spine_1_1": ["A", "D", "G", "H"],
             "spine_1_2": ["B", "E", "I", "J"],
             "spine_2_1": ["K", "N", "Q", "R"],
@@ -81,18 +129,27 @@ class K8sFatTreeBGP(NetworkEnvBase):
         }
 
         # K3s node machines: name -> link order
-        _k3s_machines = {
-            "controller": ["C"],
-            "worker1": ["U"],
-            "worker2": ["AA"],
-            "worker3": ["V"],
-            "worker4": ["Z"],
-            "worker5": ["AB"],
-        }
+        access_links = (
+            dict(
+                zip(
+                    ("controller", *self.topology.workers),
+                    ("C", "U", "AA", "V", "Z", "AB"),
+                    strict=True,
+                )
+            )
+            if self.topo_size == "m"
+            else {}
+        )
+        _k3s_machines = {}
+        for leaf, nodes in self.topology.leaf_nodes.items():
+            for node in nodes:
+                link = access_links.get(node, f"access_{node}")
+                _frr_machines[leaf].append(link)
+                _k3s_machines[node] = [link]
 
-        # as2r1 is bridged for internet connectivity; controller is bridged so
+        # Only the controller is bridged so
         # Docker can publish the API port to the host (host-side kubectl/MCP).
-        _bridged = {"as2r1", "controller"}
+        _bridged = {"controller"}
 
         # Multipath sysctl for core and spine switches
         _sysctl_multipath = "net.ipv4.fib_multipath_hash_policy=1"
@@ -124,6 +181,9 @@ class K8sFatTreeBGP(NetworkEnvBase):
             "leaf_2_2",
         }
 
+        # Routers that run the FRR image but only carry kernel static routes.
+        _static_routers = {"dc_exit"}
+
         all_machines = {}
 
         # Create FRR router machines
@@ -132,7 +192,11 @@ class K8sFatTreeBGP(NetworkEnvBase):
             self.declare_machine(
                 name,
                 role=NodeRole.ROUTER,
-                capabilities=("linux", "frr", "bgp"),
+                capabilities=(
+                    ("linux", "static_routing")
+                    if name in _static_routers
+                    else ("linux", "frr", "bgp")
+                ),
             )
             if name in _bridged:
                 m.add_meta("bridged", True)
@@ -145,36 +209,29 @@ class K8sFatTreeBGP(NetworkEnvBase):
             all_machines[name] = m
 
         # Create k3s node machines.
-        # Keepalive until device startup signals networking is ready, then exec
-        # k3s as PID1 (avoids bridge/default-route race and cgroupv2 issues; #38).
-        _k3s_wait = "while [ ! -f /var/run/nika-net-ready ]; do sleep 1; done; "
+        # k3s runs as PID 1 once lab networking and cgroup v2 are ready (#38).
+        controller_ip = self.topology.addresses["controller"]
         _k3s_server = (
-            "server --disable servicelb --disable traefik --write-kubeconfig-mode 644 "
-            "--disable-default-registry-endpoint --node-ip 201.1.1.2 "
-            "--advertise-address 201.1.1.2 --tls-san 201.1.1.2"
+            "--disable servicelb --disable traefik --write-kubeconfig-mode 644 "
+            f"--disable-default-registry-endpoint --node-ip {controller_ip} "
+            f"--advertise-address {controller_ip} --tls-san {controller_ip}"
         )
         for name, links in _k3s_machines.items():
-            m = self.lab.new_machine(name, **{"image": _K3S_IMAGE})
+            m = self.lab.new_machine(name, **{"image": K3S_NODE_IMAGE})
             mount_workload_cache(m, self.LAB_NAME)
             self.declare_machine(
                 name,
-                role=(
-                    NodeRole.CONTROLLER
-                    if name == "controller"
-                    else NodeRole.INFRASTRUCTURE
-                ),
+                role=(NodeRole.CONTROLLER if name == "controller" else NodeRole.SERVER),
                 capabilities=("linux", "k3s"),
+                reachability_target=True,
             )
             m.add_meta("privileged", True)
-            for ulimit in _K3S_ULIMITS:
+            for ulimit in K3S_ULIMITS:
                 m.add_meta("ulimit", ulimit)
             m.add_meta("shell", "/bin/sh")
             m.add_meta("entrypoint", "/bin/sh")
             if name == "controller":
-                m.add_meta(
-                    "args",
-                    f'-c "{_k3s_wait}exec /bin/k3s {_k3s_server}"',
-                )
+                m.add_meta("args", k3s_server_args(_k3s_server))
                 m.add_meta("env", "K3S_TOKEN=secret")
                 # Expose kubectl (6443) on a host port unique to this lab instance,
                 # so concurrent sessions don't collide on a fixed port mapping.
@@ -182,13 +239,10 @@ class K8sFatTreeBGP(NetworkEnvBase):
                 m.add_meta("port", f"{controller_kubectl_port}:6443/tcp")
                 self.metadata["k8s_controller_port"] = controller_kubectl_port
             else:
-                m.add_meta(
-                    "args",
-                    f'-c "{_k3s_wait}exec /bin/k3s agent --disable-default-registry-endpoint"',
-                )
+                m.add_meta("args", k3s_agent_args(controller_ip))
                 # Match the server's advertised endpoint so agent load-balancer
                 # discovery does not close in-flight bootstrap connections.
-                m.add_meta("env", "K3S_URL=https://201.1.1.2:6443")
+                m.add_meta("env", f"K3S_URL=https://{controller_ip}:6443")
                 m.add_meta("env", "K3S_TOKEN=secret")
             if name in _bridged:
                 m.add_meta("bridged", True)
@@ -209,7 +263,7 @@ class K8sFatTreeBGP(NetworkEnvBase):
 
         all_machines["controller"].create_file_from_path(
             str(Path(__file__).resolve().parent.parent / "utils" / "k8s_bootstrap.sh"),
-            "/nika-bootstrap.sh",
+            "/lab-bootstrap.sh",
         )
 
         # Load per-machine configuration directories and startup scripts
@@ -226,18 +280,118 @@ class K8sFatTreeBGP(NetworkEnvBase):
         if os.path.isdir(shared_dir):
             all_machines["controller"].copy_directory_from_path(shared_dir, "/shared")
 
+        self._render_topology_files(all_machines)
         self.load_machines()
 
-    def _prepare_runtime_files(self) -> None:
-        lab_name = self.name
-        if not lab_name:
-            raise ValueError("Lab name is required before deploy.")
-        self.runtime_workdir = RUNTIME_DIR / "kathara" / lab_name
-        self.runtime_workdir.mkdir(parents=True, exist_ok=True)
+    def _render_topology_files(self, machines) -> None:
+        if self.topo_size == "m":
+            return
+        root = Path(cur_path)
+        addresses = self.topology.addresses
+        hosts = "127.0.0.1 localhost\n::1 localhost\n" + "".join(
+            f"{address} {name}\n" for name, address in addresses.items()
+        )
+        for name, machine in machines.items():
+            if name in addresses:
+                machine.create_file_from_string(hosts, "/etc/hosts")
+                machine.create_file_from_path(
+                    str(root / "controller/etc/resolv.conf"), "/etc/resolv.conf"
+                )
+            if name.startswith("worker"):
+                address = addresses[name]
+                gateway = address.rsplit(".", 1)[0] + ".1"
+                self.require_lab().create_file_from_string(
+                    f"ip address add {address}/24 dev eth0\n"
+                    f"ip route add default via {gateway} dev eth0\n"
+                    "ip route add blackhole 101.0.0.0/8 proto static\n"
+                    + (
+                        "mkdir -p /mnt/data\n"
+                        if name in self.topology.storage_nodes
+                        else ""
+                    )
+                    + "mkdir -p /var/run\ntouch /var/run/net-ready\n",
+                    f"{name}.startup",
+                )
+        for leaf_index, (leaf, nodes) in enumerate(self.topology.leaf_nodes.items(), 1):
+            startup = (root / f"{leaf}.startup").read_text()
+            startup = re.sub(r"ip address add 201\.[^\n]+\n", "", startup)
+            access = "".join(
+                f"ip address add 201.{leaf_index}.{i}.1/24 dev eth{i + 1}\n"
+                for i in range(1, len(nodes) + 1)
+            )
+            self.require_lab().create_file_from_string(
+                startup.replace("# Start FRR", access + "\n# Start FRR"),
+                f"{leaf}.startup",
+            )
+            config = (root / leaf / "etc/frr/bgpd.conf").read_text()
+            config = re.sub(r"  network 201\.[^\n]+\n", "", config)
+            networks = "".join(
+                f"  network 201.{leaf_index}.{i}.0/24\n"
+                for i in range(1, len(nodes) + 1)
+            )
+            machines[leaf].create_file_from_string(
+                config.replace("  maximum-paths", networks + "  maximum-paths"),
+                "/etc/frr/bgpd.conf",
+            )
+        controller = machines["controller"]
+        peers = list(
+            yaml.safe_load_all((root / "controller/k8s/metallb-conf.yaml").read_text())
+        )
+        for peer, nodes in zip(
+            peers[:2], self.topology.leaf_nodes.values(), strict=True
+        ):
+            peer["spec"]["nodeSelectors"][0]["matchExpressions"][0]["values"] = [
+                n for n in nodes if n != "controller"
+            ]
+        controller.create_file_from_string(
+            yaml.safe_dump_all(peers, sort_keys=False), "/k8s/metallb-conf.yaml"
+        )
+        volumes = list(
+            yaml.safe_load_all((root / "controller/k8s/pv.yaml").read_text())
+        )
+        for volume, node in zip(volumes, self.topology.storage_nodes, strict=True):
+            volume["metadata"]["name"] = f"k3s-pv-{node}"
+            volume["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"][0][
+                "matchExpressions"
+            ][0]["values"] = [node]
+        controller.create_file_from_string(
+            yaml.safe_dump_all(volumes, sort_keys=False), "/k8s/pv.yaml"
+        )
+        ingress = list(
+            yaml.safe_load_all((root / "controller/k8s/ingress-nginx.yaml").read_text())
+        )
+        for resource in ingress:
+            if resource["kind"] == "Deployment":
+                affinity = resource["spec"]["template"]["spec"]["affinity"][
+                    "nodeAffinity"
+                ]
+                affinity["requiredDuringSchedulingIgnoredDuringExecution"][
+                    "nodeSelectorTerms"
+                ][0]["matchExpressions"][0]["values"] = list(self.topology.workers)
+        controller.create_file_from_string(
+            yaml.safe_dump_all(ingress, sort_keys=False), "/k8s/ingress-nginx.yaml"
+        )
+        startup = (
+            (root / "controller.startup")
+            .read_text()
+            .replace("201.1.1.2", addresses["controller"])
+            .replace("201.1.1.1", addresses["controller"].rsplit(".", 1)[0] + ".1")
+            .replace("--replicas=2", f"--replicas={self.topology.app_replicas}")
+        )
+        self.require_lab().create_file_from_string(startup, "controller.startup")
 
     def load_machines(self):
         super().load_machines()
         self.kubernetes_nodes = self.machine_inventory.names_for_capability("k3s")
+
+    def path_mtu_egress(self, rng, routers, interfaces):
+        from nika.net_env.targets import choice, first_iface
+
+        # Only the host-facing port carries the client-to-controller probe
+        # without disturbing the BGP unnumbered sessions to the spines.
+        host = "leaf_1_1" if "leaf_1_1" in routers else choice(rng, routers, "leaf_1_1")
+        ports = interfaces.get(host) or []
+        return host, "eth2" if "eth2" in ports else first_iface(ports, "eth2")
 
     def target_roles(self) -> dict[str, list[str]]:
         roles = super().target_roles()
@@ -252,49 +406,119 @@ class K8sFatTreeBGP(NetworkEnvBase):
             "l2_endpoints": sorted(clients, key=lambda h: h != "client"),
         }
 
+    def link_symptom_targets(self, node: str, intf: str) -> dict[str, str] | None:
+        match = re.fullmatch(r"eth(\d+)", intf)
+        machine = self.require_lab().machines.get(node)
+        interface = machine.interfaces.get(int(match[1])) if machine and match else None
+        if interface is None:
+            return None
+        for endpoint in sorted(interface.link.machines):
+            if endpoint in self.topology.addresses:
+                return {
+                    "observer_device": "client",
+                    "probe_dst_ip": self.topology.addresses[endpoint],
+                }
+        return None
+
+    def http_backend_request(self, url: str) -> dict[str, str]:
+        parsed = urlsplit(url)
+        if parsed.path == "/weather" and not parsed.query:
+            url += "?location=London"
+        return {"url": url}
+
+    def bgp_hijack_targets(self):
+        from nika.net_env.routing.bgp.hijack import HijackTarget
+
+        victim, observer_host, *_ = self.topology.leaf_nodes["leaf_1_2"]
+        address = self.topology.addresses[victim]
+        return [
+            HijackTarget(
+                hijacker="leaf_1_1",
+                prefix=f"{address}/32",
+                observer="leaf_1_2",
+                observer_host=observer_host,
+                probe_ip=address,
+            )
+        ]
+
+    @cached_property
+    def kubernetes_ingresses(self) -> dict[str, dict]:
+        """Ingress specs keyed by namespace/name from the controller's startup manifest."""
+        manifest = Path(cur_path) / "shared/ing.yaml"
+        return {
+            f"{obj['metadata']['namespace']}/{obj['metadata']['name']}": obj["spec"]
+            for obj in yaml.safe_load_all(manifest.read_text())
+            if obj and obj["kind"] == "Ingress"
+        }
+
+    def business_workload(self) -> BusinessWorkload:
+        # The external client browses the apps through the ingress VIP; the
+        # in-cluster monitoring agents (``shared/uptime-agent.yaml``) call
+        # them through cluster DNS.
+        return BusinessWorkload(
+            processes=(
+                WorkloadProcess(
+                    node="client",
+                    app="api_client",
+                    command="web-user",
+                    args=(
+                        "http://datacenter.com/word",
+                        "http://datacenter.com/weather?location=London",
+                        "--workers",
+                        "2",
+                        "--every",
+                        "3-9",
+                        "--seed",
+                        "1",
+                    ),  # fmt: skip
+                ),
+                *routine_change_processes(self.frr_routers()),
+            ),
+        )
+
     @classmethod
     def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs) -> ProbePath:
         return ProbePath(
             src_host="client",
-            dst_ip="201.1.1.2",
+            dst_ip=K8sTopology(topo_size).addresses["controller"],
             http_url="http://datacenter.com/word",
             control_plane_host="controller",
             peer_host="as2r1",
         )
 
+    def k8s_cluster_capability(self):
+        return _K8sLabClusterAdapter()
+
     def startup_verify_lab(self) -> dict:
         from nika.net_env.k8s_lab.verify import verify_k8s_lab_startup
 
         return verify_k8s_lab_startup(
-            self._build_runtime(), scenario_name=self.LAB_NAME
+            self.get_runtime(), scenario_name=self.LAB_NAME, topo_size=self.topo_size
         )
 
     def verify_lab(self) -> dict:
         from nika.net_env.k8s_lab.verify import verify_k8s_lab
 
-        return verify_k8s_lab(self._build_runtime(), scenario_name=self.LAB_NAME)
+        return verify_k8s_lab(
+            self.get_runtime(), scenario_name=self.LAB_NAME, topo_size=self.topo_size
+        )
 
     def sync_client_hosts(self) -> None:
-        from nika.net_env.utils.k8s_client_hosts import sync_k8s_client_hosts
+        from nika.net_env.k8s_lab.client_hosts import sync_k8s_client_hosts
 
-        sync_k8s_client_hosts(self._build_runtime())
+        sync_k8s_client_hosts(self.get_runtime())
 
-    def post_deploy(self):
-        self.sync_client_hosts()
-        port = self.metadata.get("k8s_controller_port")
-        if port is None:
-            return
-        from nika.net_env.utils.kathara.kubeconfig_export import (
-            write_host_kubeconfig,
-        )
 
-        if self.runtime_workdir is None:
-            self._prepare_runtime_files()
-        write_host_kubeconfig(
-            instance=self.instance,
-            controller_machine=self.lab.machines["controller"],
-            remote_kubeconfig_path=_KUBECONFIG_REMOTE_PATH,
-            runtime_workdir=self.runtime_workdir,
-            port=int(port),
-            metadata=self.metadata,
-        )
+class _K8sLabClusterAdapter:
+    """KubernetesClusterCapability adapter for k8s_lab."""
+
+    def network_policy_target(self) -> dict[str, str]:
+        return {
+            "namespace": "word-ns",
+            "pod_selector": "app=word",
+            "symptom_url": "http://datacenter.com/word",
+            "control_url": "http://datacenter.com/weather?location=London",
+        }
+
+    def default_arp_target_ip(self) -> str | None:
+        return None

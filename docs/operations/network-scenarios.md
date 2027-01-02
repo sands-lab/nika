@@ -1,490 +1,204 @@
 # Network scenario reference
 
-This reference helps benchmark operators choose and configure a NIKA network scenario. This checkout lists scenario IDs through `nika env list` (including one ID per SNDlib ISP topology plus named ISP specials). Most scenarios use one backend; ISP topology scenarios support both Kathara and Containerlab.
-
-The [`net_env_pool.py`](../../src/nika/net_env/net_env_pool.py) registry defines the authoritative scenario IDs, backends, tags, and size controls. Backend implementations live under [`net_env/`](../../src/nika/net_env/). Confirm the installed checkout with:
+To choose an environment, find the network you want to diagnose in the [environment catalog](#environment-catalog) and check its backend and size options. To list the environment IDs in your checkout:
 
 ```shell
 uv run nika env list
 ```
 
+For example, start a small data-center Clos after [installing NIKA](installation.md). The command prints a session ID. Use it to inspect the session and to close just that environment.
+
+```shell
+uv run nika env run dc_clos -s s
+uv run nika session inspect --session_id SESSION_ID
+uv run nika session close --session_id SESSION_ID
+```
+
+<a id="scenario-catalog"></a>
+
+## Environment catalog
+
+Each environment ID links to its guide, which describes the topology, traffic, and verification.
+
+| Environment ID | Backend | Size | Router platforms (`--device-profile`) | Network |
+| --- | --- | --- | --- | --- |
+| [`dc_clos`](scenarios/clos-datacenter.md#dc_clos) | Kathará or Containerlab | `s`, `m`, `l` | Kathará: `frr`, or `iosxr` or `routeros` at `s`; Containerlab: `nokia_srlinux` or `sonic` | eBGP Clos with DNS and HTTP leaf services |
+| [`min3clos`](scenarios/clos-datacenter.md#min3clos) | Containerlab | Fixed | `nokia_srlinux` or `sonic` | Five-node eBGP Clos |
+| [`campus_lan`](scenarios/campus-enterprise.md#campus-lan-scenario) | Kathará | `s`, `m`, `l` | `frr` or `iosxr`; `routeros` at `s` only | Hierarchical campus LAN with DHCP, DNS, and a load-balanced server farm |
+| [`enterprise_branch`](scenarios/campus-enterprise.md#enterprise-branch-vpn-scenario) | Kathará | `s`, `m`, `l` | `frr` or `iosxr`; `routeros` at `s` only | Hub-and-spoke enterprise WAN: provider underlay, WireGuard and eBGP overlay, per-role VRFs |
+| [`sdn_l3_clos`](scenarios/programmable-sdn-p4.md#sdn_l3_clos) | Kathará | `s`, `m`, `l` | | ONOS and Open vSwitch L3 Clos with SELECT ECMP |
+| [`p4_dc_fabric`](scenarios/programmable-sdn-p4.md#p4_dc_fabric) | Kathará | `s`, `m`, `l` | | BMv2 L3 Clos under P4Runtime with ActionSelector ECMP |
+| [`p4_dc_gateway`](scenarios/programmable-sdn-p4.md#p4_dc_gateway) | Kathará | `s`, `m`, `l` | | Gateway-spine-leaf BMv2 fabric with [INT-MD](../../GLOSSARY.md#int-md), ECN, and a stateful load balancer |
+| [`isp_<topology>`](scenarios/isp-wan-vendor.md#sndlib-isp-scenarios) (SNDlib) | Kathará or Containerlab | Fixed | `frr`, `iosxr`, `routeros`, `nokia_srlinux`, or `sonic` | One SNDlib backbone per ID with IS-IS or OSPF and optional BGP |
+| [`isp_<topology>`](scenarios/isp-wan-vendor.md#topology-zoo-isp-scenarios) (Topology Zoo) | Kathará | Fixed | `frr`, `iosxr`, or `routeros` | One Topology Zoo backbone per ID; not used in generated benchmarks |
+| [`isp_*_ebgp_rpki`, `isp_*_ebgp_rtbh`](scenarios/isp-wan-vendor.md#named-isp-specials) | Kathará | Fixed | `frr` | Named eBGP backbones with offline RPKI or RTBH blackholing |
+| [`iosxr_simple_bgp`](scenarios/isp-wan-vendor.md#ios-xr-simple-bgp-scenario) | Kathará | Fixed | IOS XR only | Two Cisco XRd routers with eBGP and two PCs |
+| [`routeros_simple_bgp`](scenarios/isp-wan-vendor.md#routeros-simple-bgp-scenario) | Kathará | Fixed | RouterOS only | Two MikroTik RouterOS routers with eBGP and two PCs |
+| [`k8s_lab`](scenarios/kubernetes-ai.md#k8s_lab) | Kathará | `s`, `m`, `l` (default `m`) | | FRR fat-tree around a k3s cluster of 4, 6, or 9 nodes |
+| [`llmd_lab`](scenarios/kubernetes-ai.md#llmd_lab) | Kathará | `s`, `m`, `l` (default `m`) | | L2 k3s cluster of 4, 6, or 9 nodes with simulated llm-d inference |
+
+Pass `-s s`, `-s m`, or `-s l` to an environment that has sizes; only `k8s_lab` and `llmd_lab` default to `m`. Fixed environments reject a size. Each ISP topology is its own environment ID, such as `isp_abilene`, and its `s`, `m`, or `l` size is metadata for benchmark sampling only.
+
+### Environment guides
+
+- <a id="data-center-clos-scenario"></a>[Data-center Clos environments](scenarios/clos-datacenter.md): `dc_clos`, `min3clos`, and their shared Clos design
+- <a id="campus-lan-scenario"></a>[Campus and enterprise environments](scenarios/campus-enterprise.md): `campus_lan` and `enterprise_branch`
+- [Programmable SDN and P4 environments](scenarios/programmable-sdn-p4.md): `sdn_l3_clos`, `p4_dc_fabric`, and <a id="p4_dc_gateway"></a>[`p4_dc_gateway`](scenarios/programmable-sdn-p4.md#p4_dc_gateway)
+- [ISP backbone and vendor router environments](scenarios/isp-wan-vendor.md): ISP backbones, the vendor eBGP pairs, and the IOS XR, RouterOS, SR Linux, and SONiC platforms
+  - <a id="sndlib-isp-scenarios"></a>[SNDlib ISP scenarios](scenarios/isp-wan-vendor.md#sndlib-isp-scenarios)
+  - <a id="ios-xr-simple-bgp-scenario"></a>[IOS XR simple BGP scenario](scenarios/isp-wan-vendor.md#ios-xr-simple-bgp-scenario) and <a id="native-ios-xr-routers"></a>[native IOS XR routers](scenarios/isp-wan-vendor.md#native-ios-xr-routers)
+  - <a id="routeros-simple-bgp-scenario"></a>[RouterOS simple BGP scenario](scenarios/isp-wan-vendor.md#routeros-simple-bgp-scenario), <a id="install-the-routeros-image"></a>[install the RouterOS image](scenarios/isp-wan-vendor.md#install-the-routeros-image), and <a id="run-other-environments-on-routeros-routers"></a>[run other environments on RouterOS routers](scenarios/isp-wan-vendor.md#run-other-environments-on-routeros-routers)
+  - <a id="sonic-routers-on-containerlab"></a>[SONiC routers on Containerlab](scenarios/isp-wan-vendor.md#sonic-routers-on-containerlab)
+- [Kubernetes and AI inference environments](scenarios/kubernetes-ai.md): `k8s_lab` and `llmd_lab`
+
+---
+
+The rest of this page covers what every environment shares: backend requirements, concurrency, traffic, and telemetry.
+
 ## Backend requirements
 
 | Backend | Needs |
 | --- | --- |
-| Kathará | Docker, Kathará Python package (`uv sync`) |
-| Containerlab | Docker, `clab`, `gnmic` |
+| Kathará | Docker, `iptables`, Kathará 3.9 or later in the 3.x series and its [network plugins](installation.md#default-install) |
+| Containerlab | Docker, `clab`; `gnmic` for SR Linux routers and for telemetry; passwordless `sudo` for host `ip` and `tc` |
 
-Install with [`./scripts/install.sh`](../../scripts/install.sh). Installer options: [Installation](installation.md). Overview: root [README](../../README.md#-installation).
+Containerlab deploys Nokia SR Linux unless you pass `--device-profile sonic`. Set up [passwordless sudo for Containerlab](installation.md#allow-passwordless-sudo-for-containerlab) so NIKA can connect links and inject faults on the host.
 
-Every Containerlab scenario runs Nokia SR Linux, which NIKA configures over gNMI, so `gnmic` is required for all of them. `min3clos` is Containerlab-only. `isp_<topology>` scenarios use Containerlab when you pass `--backend containerlab`.
+Both backends connect each data interface to a port on the Docker host and apply [link impairments](failures.md#link--interface) to those host ports, so the injection rules stay outside the nodes that agents inspect. NIKA disables transmit checksum offload on data interfaces so that receivers detect corrupted packets.
 
-Containerlab scenarios pull the Nokia SR Linux and multi-arch `wbitt/network-multitool` images. Kubernetes scenarios download k3s and workload images during deployment. `iosxr_simple_bgp` needs a Cisco XRd Control Plane image that you load manually (or via `./scripts/install.sh --with-vendor-images --xrd-tarball …`). See [IOS-XR simple BGP](#ios-xr-simple-bgp-scenario). `routeros_simple_bgp` needs a MikroTik RouterOS `vrnetlab` image (build with `./scripts/install.sh --with-vendor-images`; clone lands under `.nika_cache/vendor/vrnetlab`); see [RouterOS simple BGP](#routeros-simple-bgp-scenario).
+[IOS XR](scenarios/isp-wan-vendor.md#install-the-xrd-image) and [RouterOS](scenarios/isp-wan-vendor.md#install-the-routeros-image) routers need an image you supply, and [SONiC](scenarios/isp-wan-vendor.md#sonic-routers-on-containerlab) needs a host that runs amd64 containers.
 
 ### Concurrency and `--batch-size`
 
-Benchmark runs use two concurrency limits (see [`benchmark` settings](configuration.md#benchmark-settings)), both sliding windows that default to `1`:
+Use [benchmark settings](configuration.md#benchmark-settings) to size the two trial queues. Increase `--batch-size` for light environments. Raise `--heavy-batch-size` only when the host can run several heavy environments at once.
 
-- `--batch-size` caps light trials: ``s``/``m`` Kathara cases.
-- `--heavy-batch-size` caps heavy trials: Containerlab, `k8s_lab` / `llmd_lab` / `iosxr_simple_bgp`, and any topo_size ``l`` case.
+Check these host limits before you increase concurrency:
 
-Heavy and light trials never run at the same time. With the default `--heavy-batch-size 1`, each heavy session runs alone on the host. Raise it only when the host has capacity for several heavy labs at once, for example `--batch-size 8 --heavy-batch-size 4`.
+- `k8s_lab` and `llmd_lab` run privileged k3s nodes. Concurrent environments exhaust host inotify capacity and the k3s server exits. `iosxr_simple_bgp` needs the same raised limits. See [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
+- Every environment adds entries to the host's shared neighbor table. Large or concurrent environments overflow the kernel default and drop packets at random. See [Host neighbor table overflows](troubleshooting.md#host-neighbor-table-overflows-large-or-concurrent-labs).
+- Containerlab environments configure SR Linux over gRPC. Under concurrent load, SR Linux rejects keepalives (`ENHANCE_YOUR_CALM`, `too_many_pings`) and `clab deploy` fails; NIKA retries the deployment once. Within one deployment, `nika.lab.containerlab_max_workers` (default `2`) limits how many nodes Containerlab creates at once. Lower it if deployment runs out of memory; see [Containerlab deploy OOM](troubleshooting.md#containerlab-deploy-oom-on-memory-tight-hosts).
 
-Why heavy labs need a separate cap:
+## Business traffic
 
-- `k8s_lab` and `llmd_lab` each run six privileged k3s nodes. Concurrent labs exhaust host inotify capacity and the k3s server exits. `iosxr_simple_bgp` needs the same raised limits. See [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
-- Containerlab scenarios apply their post-deploy SR Linux configuration over gRPC. Under concurrent load the SR Linux management server rejects the keepalives with `ENHANCE_YOUR_CALM` and `too_many_pings`, and `clab deploy` fails. NIKA destroys the partial lab and retries the deploy once. Within one lab, NIKA also passes `clab deploy --max-workers` from `nika.lab.containerlab_max_workers` (default `2`). Lower it if deploy OOMs; see [Containerlab deploy OOM](troubleshooting.md#containerlab-deploy-oom-on-memory-tight-hosts).
+Many faults only hurt traffic that is flowing: a NAT that drops live sessions, a QoS policy that demotes voice, a receive window that slows downloads. Every built-in environment therefore declares the traffic its users and services generate. NIKA starts this business traffic at every session start, after verification and before any fault is injected, so healthy and faulty tasks carry the same traffic. The programs run on Linux hosts and servers, so the traffic crosses vendor routers the same way it crosses FRR.
 
-## Scenario catalog
+Some incidents start traffic of their own after injection: `tcp_syn_flood_attack` launches SYN generators, and `web_dos_attack` and `load_balancer_overload` start ApacheBench workers. Those generators belong to the injected incident, not the environment; see the [failure reference](failures.md#registered-failures). To declare business traffic in a custom environment, see [Generate traffic](../development/creating-benchmark-tasks.md#generate-traffic).
 
-| Scenario ID | Backend | Scale control | Options | Network |
-| --- | --- | --- | --- | --- |
-| `dc_clos` | Kathara | `-s s\|m\|l` | — | FRR eBGP Clos with DNS/HTTP leaf services |
-| `campus_lan` | Kathara | `-s s\|m\|l` | — | Hierarchical campus LAN with DHCP/DNS/LB farm |
-| `enterprise_branch` | Kathara | `-s s\|m\|l` |  | Hub-and-spoke enterprise WAN: provider underlay + WireGuard + eBGP overlay with per-role VRFs |
-| `sdn_l3_clos` | Kathara | `-s s\|m\|l` |  | ONOS + OVS L3 Clos with SELECT ECMP |
-| `p4_dc_fabric` | Kathara | `-s s\|m\|l` |  | BMv2 `simple_switch_grpc` L3 Clos under P4Runtime; ActionSelector ECMP |
-| `p4_dc_gateway` | Kathara | `-s s\|m\|l` |  | Gateway-spine-leaf BMv2 fabric with ECMP, INT-MX, ECN, queues, and flow tracking |
-| `iosxr_simple_bgp` | Kathara | Fixed |  | Two Cisco XRd routers with eBGP and two PCs |
-| `routeros_simple_bgp` | Kathara | Fixed |  | Two MikroTik RouterOS routers with eBGP and two PCs |
-| `isp_<topology>` | Kathara or Containerlab | Fixed metadata `s`/`m`/`l` | Protocol options | One SNDlib graph per scenario ID, compiled to FRR or SR Linux |
-| `isp_abilene_ebgp_rpki` / `isp_geant_ebgp_rpki` | Kathara | Fixed | — | Named eBGP + offline RPKI overlays |
-| `isp_abilene_ebgp_rtbh` / `isp_dfn-bwin_ebgp_rtbh` | Kathara | Fixed | — | Named eBGP + RTBH blackhole overlays |
-| `min3clos` | Containerlab | Fixed |  | Five-node SR Linux eBGP Clos |
-| `k8s_lab` | Kathara | Fixed |  | FRR fat-tree with a six-node k3s cluster |
-| `llmd_lab` | Kathara | Fixed |  | L2 k3s cluster with simulated llm-d inference |
+### Background traffic profiles
 
-Six scenario IDs accept `s`, `m`, or `l`. Pass a size when you deploy one:
+Business traffic differs between environments because each one models its own users. To compare agents under the same kind of load in every environment, or to stress an environment with a known pattern, add a background traffic profile. It runs for the whole task between the hosts and servers that PingMesh probes. Each sender appears as a backup agent (`backup-agent`) uploading over HTTP to object stores (`object-store`, port 7480); `incast` adds a search service (`search-frontend`, `search-shard`) that answers over UDP. On Kubernetes nodes, the programs run in host-network pods in the `backup` namespace.
+
+Select a profile in a [benchmark configuration](../benchmarks/benchmark-configuration.md) task with `traffic:`, as a pattern name or a mapping, or pass the same settings to `nika env run`:
+
+```yaml
+cases:
+  - scenario: dc_clos
+    topo_size: s
+    failure: link_down
+    traffic:
+      pattern: gravity
+      flow_sizes: hadoop
+      load_mbps: 2
+    inject:
+      host_name: leaf_1
+      intf_name: eth1
+```
 
 ```shell
-uv run nika env run dc_clos -s s
+uv run nika env run dc_clos -s s --traffic gravity,flow_sizes=hadoop,load_mbps=2
 ```
 
-Fixed scenarios reject a size. Each SNDlib ISP topology is its own scenario ID (for example `isp_abilene`); size is metadata for benchmark sampling only.
+A profile combines a traffic matrix, a flow-size distribution, and Poisson flow arrivals:
 
-## Data-center Clos scenario
-
-NIKA builds one Clos fabric from code. Each router runs FRR eBGP. Inter-router links use `/31` networks from `172.16.0.0/16`, and leaf access networks use `10.<pod>.<leaf>.0/24`.
-
-```text
-                    super-spine(s)
-                  /       |       \
-             spine(s) ... spine(s)
-               /  \           /  \
-            leaf  leaf  ...  leaf  leaf
-             |      |          |      |
-             +------ service endpoints
-```
-
-| Size | Super-spines and pods | Spines per pod | Leaves per pod |
-| --- | ---: | ---: | ---: |
-| `s` | 1 | 2 | 2 |
-| `m` | 2 | 4 | 4 |
-| `l` | 4 | 8 | 8 |
-
-Super-spines use AS 65000, spines use AS 651xx, and leaves use AS 652xx.
-
-Each pod has one authoritative BIND server, HTTP servers on the remaining leaves, and an external client on the super-spine (`192.168.<pod>.0/24`). Clients resolve names such as `web0.pod0`. Use this when the failure needs DNS or HTTP observability.
-
-```shell
-uv run nika env run dc_clos -s s
-```
-
-## Campus LAN scenario
-
-NIKA builds one campus LAN fabric: a three-router core triangle, distribution and access tiers, user LANs, and a server farm on core3. FRR advertises routed links and services through OSPF. Routed uplinks use `/31` networks from `172.16.0.0/16`; user LANs use `10.<core>.<distribution>.0/24`.
-
-```text
-user PCs -- access switches -- distribution routers
-                                      \       /
-                                  core triangle
-                                        |
-                              server-access device
-                               /    |     |    \
-                             DNS  HTTP  DHCP  load balancer
-```
-
-| Size | Distribution routers | Access switches | User hosts |
-| --- | ---: | ---: | ---: |
-| `s` | 2 | 2 | 2 |
-| `m` | 4 | 8 | 16 |
-| `l` | 8 | 32 | 128 |
-
-Hosts acquire addresses from `dhcp_server`; distribution routers relay DHCP. Dist/access names stay `router_dist_*` / `server_access_router`. The farm adds an NGINX load balancer at `web99.local` and three backend webs on `20.200.0.0/24`. Each `webN.local` server runs NGINX, which serves the campus software repository over HTTP and HTTPS and proxies other paths to the mock page service. Lab PCs refresh their software catalog by downloading the gzip-encoded `https://web0.local/packages/catalog.txt` (64 MiB decoded), trusting the repository through the campus CA. Each PC also has a local archive job configured with one worker in `/etc/archive-job.json`. It verifies OSPF adjacency, cross-branch reachability, DNS, and HTTP.
-
-```shell
-uv run nika env run campus_lan -s s
-```
-
-## Enterprise Branch VPN scenario
-
-### `enterprise_branch`
-
-NIKA builds a multi-site enterprise WAN from one production template: HQ and a secondary DC hub, branch sites, and dual provider underlays. Every size keeps the same dual providers, dual hubs, WAN redundancy, and WireGuard+eBGP overlay. Size scales branch count and hosts per LAN. The `m` and `l` sizes add an IOT VRF, which increases the number of business domains alongside the replicated VLANs.
-
-Each site has business LANs bound into Linux VRFs on the Site Edge (`vrf_corp`, `vrf_server`, `vrf_guest`, and on `m`/`l` `vrf_iot`), so the Docker host needs the `vrf` kernel module (see [Host kernel lacks the vrf module](troubleshooting.md#host-kernel-lacks-the-vrf-module-enterprise_branch)). Sites do not mesh over physical links. Edges attach to both providers for IP underlay reachability between tunnel endpoints only. WAN PE links, WireGuard tunnels, and eBGP sessions stay in the default VRF.
-
-Site Edge routers terminate WireGuard site-to-site tunnels and run eBGP over those tunnels to exchange authorized business prefixes (CORP, SERVER). FRR imports those overlay prefixes into the matching business VRFs. SERVER is a shared-services domain: CORP and SERVER exchange prefixes through explicit route leaking only. GUEST and IOT stay local (default route via the provider with NAT) and are not advertised in overlay BGP. Cross-site traffic follows `LAN VRF → Site Edge → VPN tunnel → Provider underlay → Remote Edge → Remote LAN VRF`. Branch-to-branch traffic hairpins a hub. HQ and DC2 also peer directly over dual-provider WireGuard+eBGP.
-
-```text
-  HQ CORP/SERVER/GUEST[/IOT] -- hq_edge ==WG+eBGP== brN_edge -- Branch CORP/GUEST[/IOT]
-  DC2 CORP/SERVER/GUEST[/IOT] -- dc2_edge ==WG+eBGP== brN_edge
-                               |                    |
-                            isp1_core            isp2_core
-  hq_edge ==WG+eBGP== dc2_edge   (hub interconnect, dual provider)
-```
-
-| Size | Hubs | Branches | Providers | VRFs (hub / branch) | Hosts per LAN | Overlay per branch |
-| --- | ---: | ---: | ---: | --- | ---: | --- |
-| `s` | HQ + DC2 | 2 | 2 | corp,server,guest / corp,guest | 1 | primary HQ (isp1) + backup HQ (isp2) + backup DC2 (isp1) |
-| `m` | HQ + DC2 | 4 | 2 | + iot on all sites | 2 | same |
-| `l` | HQ + DC2 | 8 | 2 | + iot on all sites | 4 | same |
-
-Every Site Edge is dual-homed to both providers. SERVER stays one host per hub (HTTP anchor). Enterprise LANs use `10.<site_id>.<role>.0/24` (role octet `10` CORP, `20` SERVER, `30` IOT, `40` GUEST). Provider PE links use `100.64.0.0/16`. Tunnel addressing uses `172.30.0.0/16`. HQ ASN is `65000`; branches use `65001+`; DC2 uses `65010`.
-
-Healthy Site Edges preserve DSCP on CORP overlay traffic and shape each WireGuard overlay egress with a dual-class HTB queue: EF (DSCP 46) gets a reserved high-priority class with a deep FIFO; CS0/BE is hard-capped with a deep byte-FIFO so competing bulk builds ~500ms standing delay. Per-size overlay egress capacity is `s` 8 mbit (EF 2), `m` 16 mbit (EF 3), `l` 32 mbit (EF 4). The lab does not start resident CORP QoS traffic; benchmark failures that need competition start ephemeral workloads during inject/verify.
-
-### Underlay WAN propagation delay
-
-Each Site Edge↔provider underlay attachment applies one-way `netem delay 20ms` on both PE ends. A branch→HQ path therefore sees about 40 ms one-way and about 80 ms RTT (plus WireGuard), with no added loss or jitter. Values come from the [Cisco Catalyst SD-WAN Small Branch Design Case Study](https://www.cisco.com/c/en/us/td/docs/solutions/CVD/SDWAN/cisco-sdwan-casestudy-smallbranch.html) (American GasCo):
-
-| Case-study evidence | Value | Lab use |
+| `pattern` | Traffic matrix | Typical use |
 | --- | --- | --- |
-| Table 22 Bulk-Data SLA | 300 ms RTT ceiling | Healthy lab RTT stays well below |
-| Table 23 `SLA_BUSINESS_DATA` | 400 ms RTT, 2% loss, 100 ms jitter | Business-data AAR ceiling; BFD metrics are RTT |
-| Table 22 Transactional-Data SLA | 50 ms RTT | Tighter interactive apps; bulk paths may exceed this |
-| Table 6 Type 1–2 site bandwidth | up to 50 / 150 Mbps | Matches overlay `s`/`m`/`l` = 8 / 16 / 32 mbit |
-| Geography | Atlanta HQ, southeastern US stores | Regional branch–DC path |
+| `uniform` | Every permitted host pair gets the same load ([pFabric](https://dl.acm.org/doi/10.1145/2486001.2486031), [HPCC](https://dl.acm.org/doi/10.1145/3341302.3342085), [Homa](https://dl.acm.org/doi/10.1145/3230543.3230564)) | Data-center fabrics |
+| `gravity` | Each host draws an exponential sending and receiving mass; a pair's load is the product ([Roughan, CCR 2005](https://dl.acm.org/doi/10.1145/1096536.1096551)) | WAN and ISP backbones without measured demands |
+| `demand` | The environment's measured demand matrix; ISP environments map the SNDlib matrix to their edge hosts | SNDlib ISP backbones |
+| `permutation` | Every host sends to exactly one other host ([VL2](https://dl.acm.org/doi/10.1145/1592568.1592576)) | Bisection and path-diversity load |
+| `hotspot` | `hot_fraction` of the load goes to `hotspots` receivers, the rest is uniform | Popular servers in campus and enterprise networks |
+| `incast` | `uniform` TCP flows plus synchronized UDP replies: every `incast_period_sec`, `fan_in` hosts each answer one receiver's query with `incast_kb` ([DCTCP](https://dl.acm.org/doi/10.1145/1851182.1851192)). The defaults add about 1 Mbit/s on top of `load_mbps`. | Shallow-buffer and fan-in congestion |
 
-This delay is scenario fidelity for WAN BDP. It is not part of any failure root cause.
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `flow_sizes` | `websearch` | Flow-size distribution: `websearch` ([DCTCP](https://dl.acm.org/doi/10.1145/1851182.1851192)), `datamining` ([VL2](https://dl.acm.org/doi/10.1145/1592568.1592576)), or `hadoop` ([Roy et al., SIGCOMM 2015](https://dl.acm.org/doi/10.1145/2785956.2787472)) |
+| `load_mbps` | `4` | Offered TCP load summed over all senders, in Mbit/s; `incast` replies come on top. Keep it well below the environment's link rates. |
+| `max_flow_kb` | `2048` | Larger flows are clipped to this size. |
+| `max_flow_kbps` | unset | Rate each flow is paced to. Unset sends each flow as fast as TCP allows. |
+| `seed` | `1` | Seed of the matrix, arrivals, and flow sizes |
+| `hotspots`, `hot_fraction` | `1`, `0.5` | `hotspot` receivers and their fraction of the load |
+| `fan_in`, `incast_kb`, `incast_period_sec` | `8`, `32`, `2` | `incast` responders, the KB each returns, and seconds between queries |
+| `diurnal_period_sec`, `diurnal_amplitude` | unset, `0.5` | When set, the arrival rate follows a sine of this period and relative amplitude |
 
-SERVER-role hosts serve static HTTP objects at `http://<server>/small.bin` (16 KB) and `http://<server>/large.bin` (32 MB) for bulk-transfer probes. Host containers run privileged so TCP receive-buffer sysctls (`net.ipv4.tcp_rmem`, `tcp_moderate_rcvbuf`) are writable for receiver-window faults. Docker typically keeps `net.core.rmem_max` read-only; `tcp_rmem` max remains the effective TCP ceiling when it is below the host `rmem_max`.
+Host pairs that the environment isolates by design, such as guest LANs or separate autonomous systems, carry no profile traffic. A `demand` profile fails at session start when the environment has no demand matrix. When a router platform or the environment limits path capacity, NIKA lowers the load and incast bursts to 15% of that capacity and paces each flow to that rate. The `env_traffic` event logs the values that ran. A profile is part of the task identity, so the same fault with and without a profile counts as two tasks.
 
-Use this scenario for underlay vs overlay diagnosis, VRF business isolation, hub-and-spoke VPN reachability, eBGP path preference with backup sessions at every scale, overlay-egress DSCP/QoS faults, and receiver-side TCP receive-window bottlenecks on branch–HQ paths. Verification covers VRF devices on every edge, every designed tunnel (underlay reachability, WireGuard, BGP both sides), per-VRF RIB contents (CORP sees CORP+SERVER leak; GUEST/IOT do not), hub interconnect, every branch CORP↔HQ CORP plus HTTP to HQ SERVER, every branch pair via the corp VRF overlay path, every provider without enterprise prefixes, GUEST/IOT isolation from CORP, every backup BGP session with primary-path preference, and HTB EF/BE classes on every WireGuard overlay egress.
+### Baseline traffic in generated tasks
 
-The ID `rip_small_internet_vpn` names the original 0.1.0 RIP mini-Internet lab, a separate lab that only release 0.1.0 uses. See [Run release 0.1.0](../compat/release-0.1.0.md).
+Every task that `nika benchmark generate` writes to the working pool runs a background traffic profile, so faulty and healthy tasks carry the same kind of load. Because the profile is the same for every failure, it says nothing about which fault, if any, the agent faces. Each environment declares its baseline: `uniform` at 1 Mbit/s, or `gravity` at 1 Mbit/s for ISP backbones. A failure can replace the baseline for its own tasks, but any difference hints at the failure class, so no current failure does.
 
-Boundary: `campus_lan` is a single-campus L3 network; `dc_clos` is a data-center fabric; `isp_*` scenarios are carrier IGP/BGP itself. This scenario is enterprise multi-site WAN with encrypted overlay and per-role VRFs.
+Benchmark releases keep their tasks as published: a task without `traffic:`, such as every task of release 0.2.0, runs without a profile.
 
-```shell
-uv run nika env run enterprise_branch -s s
-```
+## Telemetry
 
-## SDN scenarios
-
-### `sdn_l3_clos`
-
-Symmetric leaf-spine L3 Clos under centralized ONOS control. Switches are Open vSwitch (`fail-mode=secure`, OpenFlow 1.3). The out-of-band control network is `172.31.0.0/16` with ONOS at `172.31.0.100:6653`. On deploy, `ensure_nika_docker_images` builds `nika/onos` when missing or outdated and pulls `kathara/sdn` when missing. `nika/onos` is a multi-arch image: `kathara/base` plus a host-arch Temurin 11 JRE, with the ONOS Java tree copied from pinned `onosproject/onos:2.7-latest` (amd64-only upstream). That keeps Kathara's architecture check happy on Linux arm64 and amd64 without qemu. Each leaf owns rack prefix `10.0.<leaf>.0/24` with gateway `.1` and a shared virtual router MAC. Endpoints start at `.11` (one `web_*` nginx endpoint plus `client_*` workers per leaf). A host-side fabric manager installs proactive IPv4 forwarding and OpenFlow `SELECT` ECMP groups (stable five-tuple hash). No STP and no `NORMAL` learning fallback.
-
-```text
-                    ONOS
-                     |
-            OOB control network
-                     |
-          spine_1 ... spine_N
-           |\           /|
-           | \         / |
-         leaf_1 ...... leaf_M
-          | |          | |
-       web/client   web/client
-```
-
-| Size | Spines | Leaves | Endpoints per leaf |
-| --- | ---: | ---: | ---: |
-| `s` | 2 | 4 | 2 |
-| `m` | 4 | 8 | 4 |
-| `l` | 8 | 16 | 4 |
-
-Deploy starts containers, waits for ONOS device discovery over live OpenFlow sessions, then installs proactive L3 flows and SELECT ECMP groups through the ONOS REST API so the controller keeps owning forwarding state. Controllers stay attached. Verification checks live OpenFlow sessions, topology consistency, addressing, cross-rack ICMP/HTTP, ECMP group shape, and controller vs OVS dataplane evidence. Diagnosis tools for this lab are documented under [MCP servers](../agents/mcp-servers.md#sdn-kathara_sdn_mcp_server).
+Agents can investigate an environment with the evidence operators read from monitoring systems: flow records (`netflow`: NetFlow, IPFIX, or sFlow), device metrics (`prometheus`), endpoint reachability and latency probes (`pingmesh`), and `syslog`. Telemetry runs on Kathará and Containerlab. Repeat `--telemetry` to add kinds:
 
 ```shell
-uv run nika env run sdn_l3_clos -s s
+uv run nika env run dc_clos -s s --telemetry pingmesh --telemetry syslog
 ```
 
-## P4 scenarios
+In a benchmark task, list the kinds under `telemetry:`, for example `telemetry: [pingmesh]`. A task with telemetry has a different task ID from the same environment and incident without it.
 
-The two Kathara P4 scenarios start BMv2 `simple_switch_grpc` with no local table file and configure forwarding through P4Runtime.
+| Kind | Collector | Agent tool |
+| --- | --- | --- |
+| `netflow` | `nfcapd` (IPFIX, NetFlow) or `sfcapd` (sFlow); records become queryable about 20 seconds after the traffic | [`flow_records`, `flow_top_talkers`](../agents/mcp-servers.md#netflow-kathara_netflow_mcp_server) |
+| `prometheus` | Prometheus | [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server) |
+| `pingmesh` | Prometheus scrapes blackbox exporters on the endpoints | [`prometheus_query`](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server) (`probe_success`, `probe_duration_seconds`) |
+| `syslog` | rsyslogd (UDP 514) | [`syslog_query`](../agents/mcp-servers.md#syslog-kathara_syslog_mcp_server) |
 
-### `p4_dc_fabric`
+For `netflow`, `prometheus`, and `syslog`, NIKA selects the eligible devices (for `prometheus`, see [below](#which-devices-export-prometheus-metrics)), probes each one at runtime, and configures only the exporters it supports. If no device supports a requested kind, the environment still deploys without that data. `telemetry_configured` in the session log lists, for each kind, the versions found and the eligible devices left unconfigured.
 
-Symmetric leaf-spine L3 Clos of BMv2 `simple_switch_grpc` switches under a NIKA P4Runtime fabric manager. The out-of-band control network is `172.31.0.0/16` with `fabric_mgr` at `172.31.0.101`. Switches start with `--no-p4` and listen on `:9559`. Deploy compiles the v1model IPv4 fabric program once on a leaf, then `SetForwardingPipelineConfig` plus table/group writes program every switch. Role is table state: same-rack `/32` to the host port, remote `/24` via ActionSelector ECMP over all spines. Endpoints use `/32` addresses on rack `10.0.<leaf>.0/24`, send all IPv4 via gateway `.1`, and keep a permanent neighbor for the shared virtual router MAC. Build `nika/fabric-controller` on deploy when missing or outdated (the image name must not contain `p4`; NIKA classifies `"p4" in image` as BMv2).
+PingMesh probes between the declared endpoints that have a data-plane IPv4 address and an image with the blackbox exporter and NIKA's TCP responder; k3s nodes run them in pods. `pingmesh_endpoint_supported` is `0` for a declared endpoint that cannot probe. A recorded `0` is a failed probe, while a pair with no `probe_success` samples in the queried window has an unknown state; see the [PingMesh scrape checks](../agents/mcp-servers.md#prometheus-kathara_prometheus_mcp_server).
 
-```text
-                 fabric_mgr
-                      |
-             OOB control network
-                      |
-           spine_1 ... spine_N
-            |\           /|
-            | \         / |
-          leaf_1 ...... leaf_M
-           | |          | |
-        web/client   web/client
-```
+### Telemetry exporters by platform
 
-| Size | Spines | Leaves | Endpoints per leaf |
-| --- | ---: | ---: | ---: |
-| `s` | 2 | 4 | 2 |
-| `m` | 4 | 8 | 4 |
-| `l` | 8 | 16 | 4 |
+Each eligible device exports the kinds its platform supports:
 
-Verification checks `simple_switch_grpc`, OOB reachability, P4Runtime Read vs intent, same-rack and sparse cross-rack ICMP, HTTP to a remote web, and multi-flow ECMP counters on at least two spines. Diagnosis tools for this lab are documented under [MCP servers](../agents/mcp-servers.md#p4--bmv2-kathara_bmv2_mcp_server).
-
-```shell
-uv run nika env run p4_dc_fabric -s s
-```
-
-The ID `p4_counter` names the original 0.1.0 L2 counter lab, a separate lab that only release 0.1.0 uses. See [Run release 0.1.0](../compat/release-0.1.0.md).
-
-### `p4_dc_gateway`
-
-This benchmark scenario connects one external client to each gateway, fully meshes gateways to spines and spines to leaves, and connects two HTTP services to each leaf. Every switch also joins a telemetry LAN, and an isolated OOB network carries P4Runtime traffic.
-
-| Size | Gateways | Spines | Leaves | External clients | HTTP services |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `s` | 2 | 2 | 2 | 2 | 4 |
-| `m` | 4 | 4 | 4 | 4 | 8 |
-| `l` | 8 | 8 | 8 | 8 | 16 |
-
-The shared v1model pipeline provides IPv4 LPM, five-tuple ActionSelector ECMP, packet and byte counters, fixed INT-MX source and sink processing, four-position SYN and non-SYN counting Bloom filters, per-port ECN thresholds, queue occupancy, and private post-counter failure hooks. BMv2 sends packets as fast as its CPU allows, so its egress queue stays empty. Each egress port therefore keeps a virtual queue that drains one packet per 16384 µs (about 61 packets per second) and holds at most 64 packets. The `queue_occupancy` register reports that depth, and ECN marks ECT packets when the depth reaches the port threshold. The virtual queue never drops packets. Each gateway also serves the TCP VIP `20.0.0.1:80` as a SilkRoad-style stateful L4 load balancer: a versioned 64-bucket DIP pool picks a backend for a new connection, and a gateway-local agent (`lb_agent.py`) learns the connection about 5 ms after its SYN by pinning the five-tuple to that DIP in the 256-entry `lb_conn_table` (RST, FIN and idleness remove it). The agent also performs routine pool updates (a VIP version flip); learned connections keep their DIP across them. BMv2 and INT MCP tools for this lab are documented under [MCP servers](../agents/mcp-servers.md#p4--bmv2-kathara_bmv2_mcp_server) and [Telemetry](../agents/mcp-servers.md#telemetry-kathara_telemetry_mcp_server).
-
-```shell
-uv run nika env run p4_dc_gateway -s s
-uv run nika traffic run burst --sources client_1,client_2 --destination service_1_1 --protocol tcp --rate 10M --packet-size 1200 --duration 10 --seed 42
-```
-
-## IOS-XR simple BGP scenario
-
-### `iosxr_simple_bgp`
-
-Two Cisco XRd Control Plane routers peer over eBGP, each with one Linux PC. Cisco licensing blocks redistributing or auto-building the image like `nika/*`, so you load and tag it before deploy.
-
-One-shot from a local Cisco tarball (no public download URL):
-
-```shell
-./scripts/install.sh --with-vendor-images \
-  --xrd-tarball /path/to/xrd-control-plane-container-x86_64-<version>.tgz
-```
-
-Or place the file at `.nika_cache/vendor/xrd-*.tgz` and run `./scripts/install.sh --with-vendor-images`. Manual steps:
-
-1. Download the XRd Control Plane container tarball from Cisco (CCO account with an XRd Control Plane entitlement, for example through Cisco Software Download or Cisco Modeling Labs). The file looks like `xrd-control-plane-container-x86_64-<version>.tgz`.
-
-2. Load and tag it to the image reference in [`common.py`](../../src/nika/net_env/utils/iosxr/common.py) (`IMAGE`, currently `ios-xr/xrd-control-plane:26.2.1`). The CCO download wraps the image with signing files, so extract the inner `*.dockerv1.tgz` first. For a different XRd version, retag as `26.2.1` or change that constant:
-
-```shell
-tar -xzf xrd-control-plane-container-x86_64-<version>.tgz --wildcards '*.dockerv1.tgz'
-docker load -i xrd-control-plane-container-x64.dockerv1.tgz
-docker tag <loaded-repo>:<loaded-tag> ios-xr/xrd-control-plane:26.2.1
-docker images | grep xrd-control-plane
-```
-
-If the tag is missing, `nika env run iosxr_simple_bgp` raises a `RuntimeError` with the same `docker load` / `docker tag` steps instead of deploying a broken lab.
-
-3. Raise host inotify limits for XRd (IOS XR >= 7.9.2). Follow [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
-
-4. Deploy:
-
-```shell
-uv run nika env run iosxr_simple_bgp
-```
-
-Give the host at least 8 vCPUs and 16 GB of RAM. On a 4 vCPU / 8 GB host, one of the two routers crashes during boot (`Bus error` in `/var/log/startup.log` inside the container) and the lab never passes startup verification.
-
-Each router runs privileged with IPv6 enabled (Kathara device metadata in `lab.py`). XRd ZTP can briefly race the container network namespace at first boot; the router startup scripts retry config apply until that clears, so a slow first boot is expected.
-
-## RouterOS simple BGP scenario
-
-### `routeros_simple_bgp`
-
-Two MikroTik RouterOS Cloud Hosted Router (CHR) routers peer over eBGP, each with one Linux PC. RouterOS via `vrnetlab` boots a full QEMU VM inside the container (unlike XRd's native container process), and MikroTik's licensing blocks redistributing or auto-building the image like `nika/*`, so you build and tag it before deploy.
-
-Preferred path (downloads CHR from MikroTik, clones `hellt/vrnetlab` into `.nika_cache/vendor/vrnetlab`, and builds the image). Needs `/dev/kvm`:
-
-```shell
-./scripts/install.sh --with-vendor-images
-```
-
-Override the cache root with `NIKA_VENDOR_CACHE` if needed. If `vrnetlab/mikrotik_routeros:7.21.5` already exists locally, the installer skips the download and build.
-
-Manual fallback (same cache layout as the installer):
-
-1. Download a CHR image from [mikrotik.com/download](https://mikrotik.com/download) (the `.vmdk` variant for x86, or `.vdi` for arm64). Match the image architecture to the Docker host. Direct links for 7.21.5: `https://download.mikrotik.com/routeros/7.21.5/chr-7.21.5.vmdk.zip` (amd64) and `https://download.mikrotik.com/routeros/7.21.5/chr-7.21.5-arm64.vdi.zip` (arm64).
-
-2. Clone `hellt/vrnetlab` into the vendor cache and build from `mikrotik/routeros` (its base image already ships `sshpass`, which NIKA execs alongside `ssh` to reach RouterOS's internal management API — see [`routeros_api.py`](../../src/nika/service/lab/routeros_api.py)). Do not change the image's `ENTRYPOINT`/`--connection-mode`: the scenario passes `--connection-mode macvtap` as a Kathara machine argument at deploy time instead, because Kathara attaches interfaces before the container starts and vrnetlab's default `vrxcon`/`tc` datapaths expect a data interface to appear only after boot.
-
-```shell
-mkdir -p .nika_cache/vendor
-git clone --depth 1 https://github.com/hellt/vrnetlab .nika_cache/vendor/vrnetlab
-# copy the downloaded CHR .vmdk/.vdi into .nika_cache/vendor/vrnetlab/mikrotik/routeros
-cd .nika_cache/vendor/vrnetlab/mikrotik/routeros
-make docker-image
-```
-
-3. Tag the built image to match the image reference in [`lab.py`](../../src/nika/net_env/routeros_simple_bgp/lab.py) (`IMAGE`, currently `vrnetlab/mikrotik_routeros:7.21.5`). For a different RouterOS version, retag as `7.21.5` or change that constant:
-
-```shell
-docker tag <built-tag> vrnetlab/mikrotik_routeros:7.21.5
-docker images | grep routeros
-```
-
-If the tag is missing, `nika env run routeros_simple_bgp` raises a `RuntimeError` that points at `./scripts/install.sh --with-vendor-images` instead of deploying a broken lab.
-
-4. RouterOS/vrnetlab boots a full QEMU VM per router, so the host needs KVM / nested virtualization available (`/dev/kvm` present; nested virtualization enabled at the hypervisor level if the host itself is a VM). Without KVM, boot is dramatically slower or may not complete.
-
-5. Deploy:
-
-```shell
-uv run nika env run routeros_simple_bgp
-```
-
-Boot is slower than the FRR and XRd scenarios because each router boots a nested VM; the scenario's verification window accounts for this, so a slow first boot is expected and not a failure.
-
-## SNDlib ISP scenarios
-
-### `isp_<topology>`
-
-NIKA imports SNDlib XML through a backend-neutral topology model. It converts each SNDlib node into a router, each physical link into a point-to-point `/31`, and each router into an attachment point for a `pc_<router>` traffic stub. Kathara renders the plan as FRR routers. Containerlab renders the same plan as Nokia SR Linux routers. SNDlib supplies topology, link attributes, and demand matrices; NIKA supplies the IGP and optional BGP policy presets.
-
-Each vendored SNDlib graph is a separate scenario ID (`isp_abilene`, `isp_france`, …). Topology identity is the scenario name. Relative size `s` / `m` / `l` is fixed metadata for benchmark sampling (by node-count tier), not a CLI flag.
-
-Abilene is one example. The map shows its 12 routers and 15 links; NIKA also attaches a `pc_<router>` traffic host to each router.
-
-<img src="../../assets/images/abilene-sndlib-topology.svg" alt="Abilene SNDlib backbone with 12 routers and 15 links across the United States" width="800">
-
-Map: [TopoHub's Abilene topology](https://www.topohub.org/?topology=sndlib%2Fabilene), based on [SNDlib](https://sndlib.put.poznan.pl/networks.overview.action). © Piotr Jurkiewicz; [MIT license](../../assets/images/abilene-sndlib-topology.LICENSE). The topology matches the vendored [`abilene/network.xml`](../../src/nika/net_env/isp/sndlib/abilene/network.xml).
-
-```shell
-# Default: Kathara, IS-IS, constant metric 10, no BGP
-uv run nika env run isp_abilene
-
-uv run nika env run isp_abilene --igp ospf \
-  --metric-strategy routing_cost --bgp-mode ibgp_rr
-
-uv run nika env run isp_france --backend containerlab \
-  --device-profile nokia_srlinux --igp isis
-```
-
-| Control | Accepted values | Default | Effect |
+| Platform | `netflow` | `prometheus` | `syslog` |
 | --- | --- | --- | --- |
-| `--backend` | `kathara`, `containerlab` | `kathara` | Selects FRR or SR Linux rendering |
-| `--device-profile` | `frr`, `nokia_srlinux`, `iosxr` | Derived from backend | Router profile; `iosxr` is accepted then rejected for SNDlib ISP (use `iosxr_simple_bgp`) |
-| `--igp` | `isis`, `ospf` | `isis` | Selects the IGP compiler |
-| `--metric-strategy` | `constant`, `routing_cost`, `inv_capacity` | `constant` | Maps SNDlib link data to IGP metrics |
-| `--constant-metric` | Positive integer | `10` | Sets constant and fallback metrics |
-| `--bgp-mode` | `none`, `ibgp_rr`, `ebgp` | `none` | Adds a NIKA-defined BGP preset |
+| Kathará FRR (`nika/frr`) | IPFIX | node_exporter and BGP gauges | `/dev/log` forwarder |
+| Kathará Linux, NGINX, k3s, and ONOS nodes | not exported | node_exporter | `/dev/log` forwarder |
+| SDN Open vSwitch | OVS NetFlow | OpenFlow port counters | `/dev/log` |
+| P4 BMv2 (`nika/p4`) | not exported | node_exporter for kernel interfaces, and pipeline counters labeled with the switch name | `/dev/log` from `fabric_mgr` |
+| Containerlab SR Linux | interface counters only, no flow records | gNMI interfaces and BGP | UDP 514 |
+| Containerlab SONiC | IPFIX | COUNTERS_DB ports and BGP gauges | rsyslog |
+| Containerlab Linux hosts and servers | not exported | node_exporter | not exported |
+| IOS XR (XRd) | not exported | interfaces and BGP | `/dev/log` forwarder |
+| RouterOS | traffic-flow v9 | interfaces and BGP | remote logging |
 
-`ibgp_rr` uses AS 65000, selects up to two route reflectors, and originates up to three TEST-NET business prefixes. `ebgp` partitions the physical graph into up to three connected AS regions. Each AS uses one route reflector, and each physical AS boundary carries an eBGP session. The IGP forms adjacencies inside each AS and treats inter-AS interfaces as passive.
+node_exporter reports interface, netstat, socket, conntrack, and ARP counters of the device's own network namespace, plus the BGP gauges and P4 pipeline counters listed above. It does not report CPU, memory, or disk. Interface and ARP metrics leave out the management interface, while netstat and socket counters include the collector's scrape connections. For the INT traces and metrics of `p4_dc_gateway`, see [In-band network telemetry](scenarios/programmable-sdn-p4.md#in-band-network-telemetry).
 
-### Named ISP specials
+### Management network
 
-Complex overlays are fixed scenario IDs (Kathara/FRR only):
+Exporters reach the collector over a separate management network that routing protocols never advertise, so telemetry does not change the routes or traffic that agents diagnose. The collector has no data-plane interfaces, receives no injected failures, and appears in no packet captures. NIKA starts the collector and the exporters after it verifies the environment.
 
-| Scenario | Topology | Profile |
+On Containerlab, a Linux host exports node metrics only when its topology entry sets an explicit management address, such as a `min3clos` client, or disables the default management network, such as a `dc_clos` rack host, which then gets its own link to the collector. Other Containerlab Linux nodes export no node metrics.
+
+### Which devices export Prometheus metrics
+
+NIKA collects Prometheus metrics only from devices an operator would monitor: its own infrastructure, not the machines of its users or customers. A device with role `host` is eligible only when it also declares the `node_metrics` capability; every other device is eligible. This rule does not affect flow records, PingMesh, or syslog.
+
+| Device | Eligible | Reason |
 | --- | --- | --- |
-| `isp_abilene_ebgp_rpki` | Abilene | OSPF + eBGP + offline RPKI/ROV |
-| `isp_geant_ebgp_rpki` | GEANT | OSPF + eBGP + offline RPKI/ROV |
-| `isp_abilene_ebgp_rtbh` | Abilene | OSPF + eBGP + RTBH blackhole |
-| `isp_dfn-bwin_ebgp_rtbh` | DFN-BWIN | OSPF + eBGP + RTBH blackhole |
+| Routers and switches, including OVS and BMv2 | yes | Operator infrastructure |
+| Controllers: ONOS, the P4Runtime fabric manager, the Kubernetes control plane | yes | Operator control-plane servers |
+| Web servers, load balancers, DNS, DHCP, Kubernetes workers | yes | Servers the operator manages |
+| Rack hosts that declare `node_metrics` in `dc_clos`, `min3clos`, `sdn_l3_clos`, and `p4_dc_fabric` | yes | Servers in the operator's racks |
+| User PCs, ISP customer hosts, external clients | no | Outside the operator's domain |
+| INT collector of `p4_dc_gateway` | yes | Exports only `prometheus` metrics, which include its [INT metrics](../agents/mcp-servers.md#int-metrics) |
+| Telemetry collector | no | Monitoring infrastructure, not a diagnosed device |
 
-```shell
-uv run nika env run isp_abilene_ebgp_rpki
-uv run nika env run isp_abilene_ebgp_rtbh
-uv run nika env run isp_dfn-bwin_ebgp_rtbh
-```
+## Inspect and close an environment
 
-NIKA ranks the 26 vendored SNDlib graphs by node count, breaks ties by topology name, and divides the ordered catalog into fixed tiers of 8, 9, and 9 graphs for sampling metadata. Representative graphs: `isp_abilene` (`s`, 12 nodes), `isp_france` (`m`, 25 nodes), `isp_pioro40` (`l`, 40 nodes).
+Each environment runs as a session until you close it. Use `nika session inspect` to check a running session and `nika session close --session_id SESSION_ID` to remove it, rather than deleting runtime files or Docker objects by hand.
 
-| Topology | Nodes | Links | Demands | Topology | Nodes | Links | Demands |
-| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| `abilene` | 12 | 15 | 132 | `atlanta` | 15 | 22 | 210 |
-| `brain` | 161 | 332 | 14,311 | `cost266` | 37 | 57 | 1,332 |
-| `dfn-bwin` | 10 | 45 | 90 | `dfn-gwin` | 11 | 47 | 110 |
-| `di-yuan` | 11 | 42 | 22 | `france` | 25 | 45 | 300 |
-| `geant` | 22 | 36 | 462 | `germany50` | 50 | 88 | 662 |
-| `giul39` | 39 | 172 | 1,471 | `india35` | 35 | 80 | 595 |
-| `janos-us` | 26 | 84 | 650 | `janos-us-ca` | 39 | 122 | 1,482 |
-| `newyork` | 16 | 49 | 240 | `nobel-eu` | 28 | 41 | 378 |
-| `nobel-germany` | 17 | 26 | 121 | `nobel-us` | 14 | 21 | 91 |
-| `norway` | 27 | 51 | 702 | `pdh` | 11 | 34 | 24 |
-| `pioro40` | 40 | 89 | 780 | `polska` | 12 | 18 | 66 |
-| `sun` | 27 | 102 | 67 | `ta1` | 24 | 55 | 396 |
-| `ta2` | 65 | 108 | 1,869 | `zib54` | 54 | 81 | 1,501 |
-
-Traffic does not start with the lab. Replay the static demand matrix or a cached dynamic series after deployment:
-
-```shell
-uv run nika traffic run sndlib --mode demands --unit K \
-  --max-intervals 1 --background
-```
-
-SNDlib traffic values retain their source units. `--unit` tells iperf how to interpret the values; NIKA does not treat them as Mbps by default. Cite [SNDlib](https://sndlib.put.poznan.pl/home.action) when publishing results that use these topologies.
-
-## Containerlab Clos scenario
-
-### `min3clos`
-
-NIKA ports Containerlab's `min-clos` example into its runtime and verification contracts. One Nokia SR Linux spine connects two SR Linux leaves; one Linux client sits behind each leaf:
-
-```text
-client1 -- leaf1 -- spine -- leaf2 -- client2
-```
-
-The fabric uses eBGP (leaf AS 65001 and 65002, spine AS 65056). Its SR Linux configuration also enables OSPFv2 and IS-IS on fabric interfaces. NIKA waits for gNMI, applies YAML with `gnmic`, configures both clients, and checks BGP plus cross-leaf traffic. Use this fixed scenario for SR Linux and Containerlab tests that do not need the larger SNDlib compiler.
-
-## Kubernetes scenarios
-
-Both fixed Kathara scenarios run one k3s server and five workers on the pinned image `rancher/k3s:v1.34.1-k3s1`. Each k3s device starts with a shell entrypoint that waits for `/var/run/nika-net-ready`, which device startup creates after interfaces and default routes are configured; the entrypoint then `exec`s k3s as PID1 so the control plane does not race Kathara bridge attachment. NIKA exports a session-specific kubeconfig after verification. Kubernetes MCP tools are documented under [MCP servers](../agents/mcp-servers.md#kubernetes-k8s_mcp_server).
-
-If startup reports an exited k3s node, inspect the reported container state and log tail. For inotify exhaustion, follow [Host inotify limits too low](troubleshooting.md#host-inotify-limits-too-low-k3s--xrd).
-
-NIKA prepares every required in-cluster image with `skopeo`, run from the `nika/skopeo` image, before creating the lab, then imports the archives into all six k3s nodes. Image references are fixed by SHA256 digest, including the sample apps and inference simulator. Preparation fetches the original manifest/index and the Linux host platform's complete layers directly from the registry, validates their hashes, and caches them by digest and architecture under `.nika_cache/`. It does not depend on Docker's local image store or `docker save`.
-
-When upgrading from tag-only caches such as `postgres__16.tar`, NIKA removes the old archives for a scenario after validating that scenario's replacement archives. If preparation fails, NIKA keeps the old archives. Other cache files remain available.
-
-A fresh host needs registry access for this preparation and must support the images' platform. A warm, intact cache can prepare workloads without registry access. Missing/corrupt images, unsupported platforms, and unavailable Helm charts fail deployment explicitly. Workloads use `imagePullPolicy: Never`; k3s nodes also disable upstream registry fallback so system pods use the pinned preloaded images. AgentGateway charts and the Helm download are checksum-verified. Locally built `nika/base` and `nika/frr` remain governed by their Dockerfiles and host build prerequisites.
-
-Controller bootstrap has bounded API/component waits. Failed manifest applies, Helm installs, exited k3s containers, and terminal Pod configuration/process errors report the failed stage and abort startup; the session lifecycle removes that deployment's resources. Ordinary Pending/ContainerCreating transitions are allowed until their stage deadline. Watch progress with:
-
-- stderr: `[k8s-cache]` (host preparation + node import) and, for interactive commands, `[env_verify_progress]` / `[env_verify]` (readiness checks)
-- session `nika.jsonl` (`env_preload_progress`, `env_verify_progress`)
-- controller bootstrap: `docker exec <controller> tail -f /var/log/startup.log` (`[nika-startup]` stages)
-
-During iterative work, `nika env run <scenario> --no-redeploy` skips tearing down an existing lab instance when you only need a new session.
-
-### `k8s_lab`
-
-![k8s_lab topology: two core routers connect the k3s worker pod and an exit pod that leads through two external autonomous systems to the client.](../../assets/images/kathara_k3s_lab_topo.png)
-
-NIKA defines a two-pod FRR fat-tree around the cluster. Pod 1 hosts the k3s nodes; pod 2 provides an exit path to external ASes and a client. BGP unnumbered connects the fabric. MetalLB advertises LoadBalancer addresses through BGP, NGINX provides ingress, and sample `word` and `weather` applications use PostgreSQL and persistent volumes.
-
-The k3s workers connect to `https://201.1.1.2:6443`, matching the controller's advertised API address. This avoids closing bootstrap connections when agents discover the server endpoint. The ingress service uses `externalTrafficPolicy: Local`; its controller pod must run on `worker1` through `worker5`, which have configured MetalLB BGP peers. Required node affinity enforces that placement so MetalLB can advertise the ingress VIP.
-
-Use this scenario for faults that combine Kubernetes state with routed underlay behavior. Verification checks the BGP fabric, six Ready nodes, cross-leaf reachability, ingress addressing, and both applications.
-
-### `llmd_lab`
-
-NIKA connects the controller, five workers, and a client to one L2 domain on `200.0.0.0/24`. MetalLB runs in L2 mode. Gateway API resources route requests through an InferencePool and endpoint picker to three prefill pods and two decode pods. `llm-d-inference-sim` models prefill and decode delays without GPUs.
-
-```text
-controller  worker1  worker2  worker3  worker4  worker5  client
-     \         |        |        |        |        |      /
-                 shared L2: 200.0.0.0/24
-                            |
-              Gateway -> InferencePool -> EPP
-                            |
-                   prefill and decode pods
-```
-
-Use this scenario for Kubernetes service, DNS, policy, and inference-routing faults without a routed fabric. Verification checks node readiness, llm-d and gateway pods, the LoadBalancer address, model discovery, and a simulated chat completion.
-
-## Inspect and close a scenario
-
-Each deployment creates a session and stores runtime state under `runtime/`. Use the session commands instead of deleting runtime files or backend objects.
-
-```shell
-uv run nika session inspect
-uv run nika session close -y
-```
-
-See the [failure reference](failures.md) for the faults matched to each scenario and the [CLI reference](cli-reference.md) for all deployment options.
+See the [failure reference](failures.md) for the faults matched to each environment and the [CLI reference](cli-reference.md) for all deployment options.

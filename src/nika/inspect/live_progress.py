@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from nika.config import BENCHMARK_RUNS_DIR
+from nika.config import benchmark_runs_dir
+from nika.inspect.artifacts import read_document
 from nika.inspect.models import BenchmarkProgressDoc
 
 
 def _parse_progress_file(path: Path) -> BenchmarkProgressDoc | None:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    if not isinstance(raw, dict):
+    raw = read_document(path)
+    if raw is None:
         return None
     run_id = raw.get("run_id") or path.stem
     result_dir = raw.get("result_dir")
@@ -49,7 +46,7 @@ def list_benchmark_progress(
     ``under`` keeps docs whose ``result_dir`` equals or contains ``under``,
     or whose ``result_dir`` is an ancestor of ``under`` (viewer inside the job).
     """
-    root = Path(runs_dir) if runs_dir is not None else BENCHMARK_RUNS_DIR
+    root = Path(runs_dir) if runs_dir is not None else benchmark_runs_dir()
     if not root.is_dir():
         return []
 

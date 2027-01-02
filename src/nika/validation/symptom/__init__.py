@@ -1,4 +1,4 @@
-"""Failure symptom evaluation for the benchmark audit and failure E2E tests.
+"""Failure symptom evaluation for release admission and failure E2E tests.
 
 Production inject uses only artifact ``verify_fault``. Symptom checks live here
 as ``evaluate_symptom`` (unified probe API, plus per-failure custom handlers).

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
-
 from unittest.mock import MagicMock, patch
 
-from nika.service.kathara.sdn_api import KatharaSdnAPI
+import pytest
+
 from nika.mcp.registry import select_diagnosis_servers
+from nika.service.kathara.sdn_api import KatharaSdnAPI
 
 pytestmark = pytest.mark.unit
 
@@ -24,7 +24,7 @@ def test_sdn_onos_rest_and_ovs_exec() -> None:
 
     def _exec(host: str, command: str, timeout: float = 15) -> str:
         if "/onos/v1/devices" in command:
-            return '{"devices":[{"id":"of:1"}]}'
+            return '{"devices":[{"id":"of:1"}]}\n200'
         if "ovs-ofctl" in command:
             return "OFPST_FLOW reply"
         return "ok"

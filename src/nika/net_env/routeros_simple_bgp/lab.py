@@ -1,63 +1,29 @@
 """MikroTik RouterOS (vrnetlab) simple BGP lab.
 
 Requires a locally built ``vrnetlab/mikrotik/routeros`` image tagged as
-``IMAGE`` below — MikroTik's licensing means the CHR disk image cannot be
-redistributed or auto-built like the ``nika/*`` images.
-
-RouterOS via vrnetlab boots a full QEMU VM inside the container (unlike XRd,
-which is a native container process). vrnetlab always reserves the first
-container interface (``eth0`` / RouterOS ``ether1``) for its own internal
-management bridge, so each router here starts with an isolated placeholder
-link that consumes Kathara interface index 0 before the real data links are
-attached — see the two ``connect_machine_to_link`` calls below.
+``IMAGE`` — MikroTik's licensing means the CHR disk image cannot be
+redistributed or auto-built like the ``nika/*`` images. Machine setup, including
+the reserved management interface, is shared in ``nika.net_env.utils.routeros``.
 """
 
-import ipaddress
+from typing import ClassVar
 
-from Kathara.manager.Kathara import Kathara
-from Kathara.model.Lab import Lab
-
-from nika.net_env.base import NetworkEnvBase
-from nika.net_env.utils.kathara.docker_files.docker_images import (
-    image_exists,
-    nika_image,
+from nika.net_env.base import ProbePath
+from nika.net_env.simple_bgp import PC2_IP, ROUTERS, SimpleBGP
+from nika.net_env.utils.routeros.common import (
+    CONFIG_FILE_PATH,
+    add_routeros_router,
+    require_routeros_image,
 )
+from nika.net_env.vendor_validation import ROUTEROS_BGP_COMMAND
+from nika.platforms.routeros.common import CLI_COMMAND
 from nika.runtime.spec import NodeRole
 
-IMAGE = "vrnetlab/mikrotik_routeros:7.21.5"
-
-# vrnetlab's own fixed, non-secret internal defaults for RouterOS's mgmt IP,
-# which sits on an internal bridge reachable only via `docker exec` into the
-# container's network namespace — never exposed on the Kathara data plane.
-MGMT_USER = "vrnetlab"
-MGMT_PASSWORD = "VR-netlab9"
-MGMT_ADDR = "172.31.255.30"
-
-# Real data-link count per router (router-to-router + router-to-pc). Must
-# track this exactly: vrnetlab's boot blocks with no timeout until it sees
-# CLAB_INTFS + 1 total container interfaces, so setting this too high hangs
-# the VM forever waiting for interfaces this scenario never attaches.
+# Real data-link count per router (router-to-router + router-to-pc).
 CLAB_INTFS = 2
 
 LINK_IFACE = "ether2"
 PC_IFACE = "ether3"
-
-ROUTERS = {
-    "router1": {
-        "as": 1,
-        "link_ip": ipaddress.ip_interface("193.10.11.1/24"),
-        "peer_ip": ipaddress.ip_address("193.10.11.2"),
-        "peer_as": 2,
-        "pc_ip": ipaddress.ip_interface("195.11.14.1/24"),
-    },
-    "router2": {
-        "as": 2,
-        "link_ip": ipaddress.ip_interface("193.10.11.2/24"),
-        "peer_ip": ipaddress.ip_address("193.10.11.1"),
-        "peer_as": 1,
-        "pc_ip": ipaddress.ip_interface("200.1.1.1/24"),
-    },
-}
 
 
 def _build_startup_config(name: str, router: dict) -> str:
@@ -92,111 +58,69 @@ def _build_startup_config(name: str, router: dict) -> str:
     )
 
 
-class RouterOsSimpleBGP(NetworkEnvBase):
-    LAB_NAME = "routeros_simple_bgp"
+class RouterOsSimpleBGP(SimpleBGP):
+    VENDOR = "RouterOS"
+    ROUTER_MODEL = "MikroTik RouterOS"
+    ROUTING_MODELS = frozenset({"routeros-bgp"})
+    BGP_ROUTERS = ROUTERS
+    BGP_INTERFACE_MAP = {"eth1": LINK_IFACE, "eth2": PC_IFACE}
+    BGP_PEERING_INTERFACE = LINK_IFACE
+    BGP_CONFIG_PATH = CONFIG_FILE_PATH
+    LAB_NAME: ClassVar[str] = "routeros_simple_bgp"
     # Nested QEMU boot is slower than XRd's native-container boot.
     VERIFY_MAX_WAIT_SEC = 600
-    VERIFY_RETRY_DELAY_SEC = 10
-    TOPO_LEVEL = "easy"
+    BGP_COMMAND = ROUTEROS_BGP_COMMAND
+    INTERFACE_COMMAND = CLI_COMMAND.format(
+        command=f"/interface print terse where name={LINK_IFACE} running=yes"
+    )
+    INTERFACE_TIMEOUT = 20
 
-    def __init__(self, **kwargs):
-        super().__init__()
-        self.lab = Lab(self.LAB_NAME)
-        self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
-        self.desc = (
-            "A simple BGP network with two MikroTik RouterOS routers and two pcs."
-        )
+    def _add_router(self, router_name: str, router: dict, routing_parameters) -> None:
+        from nika.net_env.synthesis.vendor_bgp import render_routeros_bgp_exports
 
-        for router_name, router in ROUTERS.items():
-            machine = self.lab.new_machine(router_name, **{"image": IMAGE})
-            self.declare_machine(
-                router_name,
-                role=NodeRole.ROUTER,
-                capabilities=("linux", "routeros", "bgp"),
+        config = _build_startup_config(router_name, router)
+        if routing_parameters is not None:
+            config = render_routeros_bgp_exports(
+                config, router_name, routing_parameters
             )
-            machine.add_meta("privileged", True)
-            machine.add_meta("env", f"CLAB_INTFS={CLAB_INTFS}")
-            # vrnetlab's default "vrxcon" datapath only wires a qemu netdev
-            # for a data interface that appears *after* boot (containerlab's
-            # model). Kathara attaches interfaces before the container
-            # starts, so eth1/eth2 already exist and vrxcon's -device ends up
-            # with no matching -netdev, crashing qemu immediately. "macvtap"
-            # instead wraps the already-present interface in a passthru
-            # macvtap, which is the datapath that matches Kathara's model.
-            machine.add_meta("args", "--connection-mode macvtap")
-            machine.create_file_from_string(
-                _build_startup_config(router_name, router),
-                "/ftpboot/config.auto.rsc",
-            )
-            # Consumes Kathara interface index 0 (RouterOS `ether1`, reserved
-            # by vrnetlab for its own mgmt bridge). Must be connected first.
-            self.lab.connect_machine_to_link(router_name, f"{router_name}_reserved0")
-
-        pc1 = self.lab.new_machine("pc1", **{"image": nika_image("base")})
-        pc2 = self.lab.new_machine("pc2", **{"image": nika_image("base")})
-        self.declare_machine(
-            pc1.name,
-            role=NodeRole.HOST,
-            capabilities=("linux",),
-            reachability_target=True,
+        add_routeros_router(
+            self.require_lab(), router_name, config=config, data_interfaces=CLAB_INTFS
         )
         self.declare_machine(
-            pc2.name,
-            role=NodeRole.HOST,
-            capabilities=("linux",),
-            reachability_target=True,
+            router_name,
+            role=NodeRole.ROUTER,
+            capabilities=("linux", "routeros", "bgp"),
         )
 
-        self.lab.connect_machine_to_link("router1", "A")
-        self.lab.connect_machine_to_link("router2", "A")
+    def target_roles(self) -> dict[str, list[str]]:
+        # Both routers redistribute connected routes, with no network statement.
+        return {**super().target_roles(), "bgp_originators": []}
 
-        self.lab.connect_machine_to_link("router1", "B")
-        self.lab.connect_machine_to_link(pc1.name, "B")
-
-        self.lab.connect_machine_to_link("router2", "C")
-        self.lab.connect_machine_to_link(pc2.name, "C")
-
-        self.lab.create_file_from_string(
-            "ip addr add 195.11.14.2/24 dev eth0\n"
-            "ip route add default via 195.11.14.1 dev eth0\n",
-            "pc1.startup",
-        )
-        self.lab.create_file_from_string(
-            "ip addr add 200.1.1.2/24 dev eth0\n"
-            "ip route add default via 200.1.1.1 dev eth0\n",
-            "pc2.startup",
+    @classmethod
+    def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs) -> ProbePath:
+        # pc1 reaches pc2 across both routers and the eBGP session between them.
+        return ProbePath(
+            src_host="pc1",
+            dst_ip=PC2_IP,
+            dst_host="pc2",
+            control_plane_host="router1",
+            peer_host="pc2",
         )
 
-        self.load_machines()
+    @classmethod
+    def path_rate_limit_kbps(cls, device_profile: str | None) -> int | None:
+        """Both routers always run RouterOS."""
+        return super().path_rate_limit_kbps(device_profile or "routeros")
 
     def deploy(self):
-        if not image_exists(IMAGE):
-            raise RuntimeError(
-                f"MikroTik RouterOS image {IMAGE!r} not found locally. Build "
-                "it with:\n"
-                "  ./scripts/install.sh --with-vendor-images\n"
-                "That downloads CHR, clones hellt/vrnetlab into "
-                ".nika_cache/vendor/vrnetlab, and tags the image. See "
-                "docs/operations/network-scenarios.md#routeros-simple-bgp-scenario "
-                "for the manual fallback under the same cache path."
-            )
+        require_routeros_image()
         super().deploy()
 
-    def startup_verify_lab(self) -> dict:
-        from nika.net_env.routeros_simple_bgp.verify import (
-            verify_routeros_simple_bgp_lab_startup,
-        )
+    # RouterOS filters on running=yes and established=yes before printing.
+    @staticmethod
+    def interface_up(output: str) -> bool:
+        return bool(output.strip())
 
-        return verify_routeros_simple_bgp_lab_startup(
-            self._build_runtime(), scenario_name=self.LAB_NAME
-        )
-
-    def verify_lab(self) -> dict:
-        from nika.net_env.routeros_simple_bgp.verify import (
-            verify_routeros_simple_bgp_lab,
-        )
-
-        return verify_routeros_simple_bgp_lab(
-            self._build_runtime(), scenario_name=self.LAB_NAME
-        )
+    @staticmethod
+    def bgp_established(output: str) -> bool:
+        return bool(output.strip())

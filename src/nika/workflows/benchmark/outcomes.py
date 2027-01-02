@@ -1,41 +1,31 @@
-"""Trial outcome vocabulary and failure classification.
+"""Classify trial failures for scoring, retries, and resume.
 
-Counted outcomes (``success``, ``agent_failed``) are finished slots that
-``--resume`` keeps and that enter leaderboard / eval averages. ``agent_failed``
-scores as 0.0 — the agent ran its budget or returned without a submission.
-
-``endpoint_failed`` is *not* counted: the LLM/API endpoint (or equivalent
-HTTP transport to the model provider) was unreachable, timed out, rate-limited,
-or returned a server error. Resume cleans and retries those slots so a dead
-vLLM/OpenAI URL does not permanently score as model failure.
-
-This is *not* about the network lab under test (Containerlab/Kathara).
-
-``infra_failed`` is also *not* counted: NIKA or the host failed after ground
-truth was written but before the agent demonstrably started (sandbox CLI
-missing, MCP gateway bind/URL failure, session store I/O, worker killed during
-agent setup). The agent never got a turn, so the slot is retried like
-``endpoint_failed``. A failure counts as ``agent_failed`` only when the session
-log shows ``agent_start`` *and* the trajectory holds at least one model/tool
-event (see :func:`agent_demonstrably_started`).
-
-Case wall-clock kills (``--case-timeout``) default to ``agent_failed``, but when
-the session was killed mid-LLM call and most of the budget was spent inside LLM
-calls (including the in-flight request), they classify as ``endpoint_failed``
-so a hung / retrying model endpoint does not permanently score as capability.
-Likewise, an agent CLI that stalls waiting for a model response, exhausts
-its API retries, or is handed an unusable model response (Claude Code ending a
-run on ``stop_reason: tool_use`` with no tool call and no text) is
-``endpoint_failed`` (see :func:`trace_shows_endpoint_failure`).
+Counted outcomes are ``success`` and ``agent_failed``. A failed agent trial
+scores zero. Model endpoint and infrastructure failures leave the trial
+incomplete so retry passes and ``--resume`` can run it again.
 """
 
 from __future__ import annotations
 
-import json
 import re
+from collections import deque
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+
+from agent.runtime.contract import MESSAGES_FILENAME
+from nika.engine_protocol import EngineError, FailureOutcome
+from nika.utils.session_artifacts import SESSION_EVENTS_FILENAME, read_json_record
+from nika.utils.trace_events import (
+    claude_event,
+    claude_has_tool_use,
+    claude_is_synthetic,
+    claude_message,
+    codex_error_message,
+    codex_is_error_item,
+    iter_jsonl_dicts,
+    parse_event_timestamp,
+)
 
 COUNTED_OUTCOMES = frozenset({"success", "agent_failed"})
 ENDPOINT_FAILED = "endpoint_failed"
@@ -44,17 +34,10 @@ INFRA_FAILED = "infra_failed"
 RETRYABLE_OUTCOMES = frozenset({ENDPOINT_FAILED, INFRA_FAILED})
 KNOWN_OUTCOMES = frozenset({*COUNTED_OUTCOMES, *RETRYABLE_OUTCOMES})
 
-FailureOutcome = Literal["agent_failed", "endpoint_failed", "infra_failed"]
-
 # Case-timeout → endpoint_failed when LLM wall time dominates agent wall time
 # *and* the kill lands mid-LLM call.
 _CASE_TIMEOUT_LLM_FRACTION = 0.8
-_MESSAGES_FILENAME = "messages.jsonl"
-_NIKA_FILENAME = "nika.jsonl"
-# ``messages.jsonl`` events that only a running agent produces: LangChain/SDK
-# ``llm_*`` / ``tool_*``, Claude CLI ``assistant`` stream events, Codex CLI
-# ``item.*`` events, and the frozen diagnosis. Setup markers such as
-# ``mcp_config`` / ``prompt`` / ``subprocess_start`` / ``agent_start`` do not count.
+# Candidate model, tool and diagnosis events. CLI errors can share these names.
 _AGENT_ACTIVITY_EVENTS = frozenset(
     {
         "llm_start",
@@ -122,94 +105,97 @@ _ENDPOINT_MESSAGE_RE = re.compile(
 )
 
 # Statuses agent CLIs retry; exhausting those retries is an endpoint failure.
-_RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504, 529})
+# A malformed JSON status can be a list or dict. Membership must not require hashing.
+_RETRYABLE_HTTP_STATUS = (429, 500, 502, 503, 504, 529)
 
-_MISSING_SUBMISSION_RE = re.compile(
-    r"without writing required submission",
+_MISSING_SUBMISSION_PREFIX = "Agent completed without writing required submission:"
+_NO_REPORT_RE = re.compile(
+    r"^ERROR: (?:diagnosis|submission) phase (?:produced no output|"
+    r"produced an empty report|reached max_steps\b[^\n]*without an assistant report)"
+)
+# The model rejected the agent's own context: the agent's harness owns the
+# outcome (Claude SDK ``is_error`` result "Prompt is too long", OpenAI
+# ``context_length_exceeded``, vLLM "maximum context length", and similar).
+_CONTEXT_OVERFLOW_RE = re.compile(
+    r"prompt is too long"
+    r"|context[_ ]length[_ ]exceeded"
+    r"|maximum context length"
+    r"|exceeds? (?:the )?(?:model'?s? )?context (?:window|length)"
+    r"|input is too long",
+    re.IGNORECASE,
+)
+# OpenAI-compatible servers (vLLM) report the requested completion budget next
+# to the context limit. A budget that fills the window by itself is an operator
+# ``max_tokens`` misconfiguration, which no agent context could avoid.
+_COMPLETION_BUDGET_RE = re.compile(
+    r"maximum context length is (?P<limit>\d+) tokens\. However, you requested "
+    r"\d+ tokens \(\d+ in the messages, (?P<budget>\d+) in the completion\)"
+    r"|'?max_(?:completion_)?tokens'?(?: or '?max_completion_tokens'?)? is too "
+    r"large: (?P<budget2>\d+)\. This model's maximum context length is "
+    r"(?P<limit2>\d+) tokens",
     re.IGNORECASE,
 )
 _CASE_TIMEOUT_RE = re.compile(
-    r"case exceeded --case-timeout|agent run exceeded agent\.timeout_sec",
+    r"^(?:\[[^\n]+\] )?case exceeded --case-timeout\b"
+    r"|^Agent (?:run|observation) exceeded agent\.timeout_sec\b",
     re.IGNORECASE,
 )
-_WORKER_EXIT_RE = re.compile(r"trial worker exited with code (-?\d+)")
+_WORKER_EXIT_RE = re.compile(r"^(?:\[[^\n]+\] )?trial worker exited with code (-?\d+)")
+_AGENT_CLI_EXIT_RE = re.compile(
+    r"^ERROR: (?:diagnosis|submission) phase exited with code (-?\d+)\."
+)
+_SANDBOX_RUNNER_EXIT_RE = re.compile(
+    r"^Agent runner \((?:diagnosis|submission)\) exited with code (-?\d+):"
+)
+_SANDBOX_FAILURE_RE = re.compile(
+    r"\b(?:MCP gateway|sandbox command stream failed)\b", re.IGNORECASE
+)
 
 
-def _iter_exception_chain(exc: BaseException, *, _seen: set[int] | None = None):
-    """Yield ``exc``, nested ``BaseExceptionGroup`` members, and cause/context."""
-    seen = _seen if _seen is not None else set()
-    oid = id(exc)
-    if oid in seen:
-        return
-    seen.add(oid)
-    yield exc
-    if isinstance(exc, BaseExceptionGroup):
-        for sub in exc.exceptions:
-            yield from _iter_exception_chain(sub, _seen=seen)
-    for linked in (exc.__cause__, exc.__context__):
-        if linked is not None:
-            yield from _iter_exception_chain(linked, _seen=seen)
-
-
-def _exception_text(exc: BaseException) -> str:
-    parts: list[str] = []
-    for item in _iter_exception_chain(exc):
-        parts.append(type(item).__name__)
-        parts.append(str(item))
-    return "\n".join(parts)
+def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Visit groups, causes and contexts in precedence order, even for cycles."""
+    seen = set()
+    pending = [exc]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(reversed(current.exceptions))
 
 
 def is_endpoint_exception(exc: BaseException) -> bool:
-    """Return True when the failure looks like LLM/API endpoint / HTTP transport."""
-    for item in _iter_exception_chain(exc):
-        if type(item).__name__ in _ENDPOINT_TYPE_NAMES:
-            return True
-        # Built-in connection failures (keep OSError itself out — too broad).
-        if isinstance(item, (ConnectionError, TimeoutError, BrokenPipeError)):
-            return True
-    return bool(_ENDPOINT_MESSAGE_RE.search(_exception_text(exc)))
+    """Identify provider and transport failures, including nested exceptions."""
+    chain = list(_iter_exception_chain(exc))
+    if any(
+        type(item).__name__ in _ENDPOINT_TYPE_NAMES
+        or isinstance(item, (ConnectionError, TimeoutError, BrokenPipeError))
+        for item in chain
+    ):
+        return True
+    text = "\n".join(f"{type(item).__name__}\n{item!s}" for item in chain)
+    return bool(_ENDPOINT_MESSAGE_RE.search(text))
 
 
-def _parse_event_timestamp(value: object) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
-def _iter_jsonl_events(path: Path):
-    if not path.is_file():
-        return
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict):
-            yield event
-
-
-def _claude_requests_tool(event: dict) -> bool:
-    claude = event.get("claude_event")
-    message = claude.get("message") if isinstance(claude, dict) else None
-    content = message.get("content") if isinstance(message, dict) else None
-    return isinstance(content, list) and any(
-        isinstance(block, dict) and block.get("type") == "tool_use" for block in content
+def _iter_jsonl_events(path: Path) -> Iterator[dict]:
+    """Stream physical records. U+0085 and U+2028 inside JSON strings are data."""
+    yield from iter_jsonl_dicts(
+        path,
+        require_event=True,
+        sanitize_surrogates=False,
+        strict_finite=False,
     )
 
 
 def _llm_call_spans(
     root: Path,
-) -> tuple[float, list[datetime], datetime | None]:
+) -> tuple[float, deque[datetime], datetime | None]:
     """Return completed LLM seconds, start times of unfinished calls, first event.
 
     Agents that log ``llm_start`` / ``llm_end`` are timed from those. Claude
@@ -218,19 +204,17 @@ def _llm_call_spans(
     ``assistant`` block that requests a tool, or the final ``result``.
     """
     llm_seconds = 0.0
-    open_starts: list[datetime] = []
+    open_starts: deque[datetime] = deque()
     first_ts: datetime | None = None
     saw_llm_events = saw_claude = False
     claude_seconds = 0.0
     claude_start: datetime | None = None
     claude_last: datetime | None = None
 
-    for event in _iter_jsonl_events(root / _MESSAGES_FILENAME):
-        ts = _parse_event_timestamp(event.get("timestamp"))
+    for event in _iter_jsonl_events(root / MESSAGES_FILENAME):
+        ts = parse_event_timestamp(event.get("timestamp"))
         if ts is None:
             continue
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=UTC)
         if first_ts is None or ts < first_ts:
             first_ts = ts
         name = event.get("event")
@@ -238,7 +222,7 @@ def _llm_call_spans(
             saw_llm_events = True
             open_starts.append(ts)
         elif name == "llm_end" and open_starts:
-            start = open_starts.pop(0)
+            start = open_starts.popleft()
             llm_seconds += max(0.0, (ts - start).total_seconds())
         elif name == "prompt" or (name == "user" and "claude_event" in event):
             if claude_start is not None and claude_last is not None:
@@ -247,7 +231,7 @@ def _llm_call_spans(
         elif name == "assistant" and "claude_event" in event:
             saw_claude = True
             claude_last = ts
-            if claude_start is not None and _claude_requests_tool(event):
+            if claude_start is not None and claude_has_tool_use(event):
                 claude_seconds += max(0.0, (ts - claude_start).total_seconds())
                 claude_start = None
         elif name == "result" and "claude_event" in event and claude_start is not None:
@@ -257,7 +241,9 @@ def _llm_call_spans(
     if saw_llm_events or not saw_claude:
         return llm_seconds, open_starts, first_ts
     # No llm_* markers but Claude Code output: an open call is in flight.
-    return claude_seconds, [claude_start] if claude_start else [], first_ts
+    if claude_start is not None:
+        open_starts.append(claude_start)
+    return claude_seconds, open_starts, first_ts
 
 
 def trace_ends_in_llm_call(session_dir: str | Path) -> bool:
@@ -274,13 +260,47 @@ def is_signal_exit_code(code: int | None) -> bool:
     return code is not None and (code < 0 or 128 < code <= 128 + 64)
 
 
-def _killed_by_signal(exc: BaseException) -> bool:
-    for item in _iter_exception_chain(exc):
-        if isinstance(item, SystemExit) and isinstance(item.code, int):
-            if is_signal_exit_code(item.code):
-                return True
-    match = _WORKER_EXIT_RE.search(_exception_text(exc))
-    return match is not None and is_signal_exit_code(int(match.group(1)))
+def _agent_context_overflow(message: str) -> bool:
+    if not _CONTEXT_OVERFLOW_RE.search(message):
+        return False
+    budget = _COMPLETION_BUDGET_RE.search(message)
+    if budget is None:
+        return True
+    try:
+        limit = int(budget["limit"] or budget["limit2"])
+        return int(budget["budget"] or budget["budget2"]) < limit
+    except ValueError:
+        return False
+
+
+def _exit_code(match: re.Match[str]) -> int | None:
+    try:
+        return int(match[1])
+    except ValueError:
+        # An unparseable code is not evidence of an agent failure.
+        return None
+
+
+def _agent_failure_evidence(message: str) -> bool:
+    if _agent_context_overflow(message):
+        return True
+    runner_exit = _SANDBOX_RUNNER_EXIT_RE.match(message)
+    if runner_exit:
+        code = _exit_code(runner_exit)
+        if not code or is_signal_exit_code(code):
+            return False
+        # The sandbox transport can also return a nonzero status on disconnect.
+        # Confirm that the Python runner reported its own exception.
+        _, marker, message = message.partition("\nAgent runner failed: ")
+        if not marker:
+            return False
+        if not _AGENT_CLI_EXIT_RE.match(message):
+            return True
+    cli_exit = _AGENT_CLI_EXIT_RE.match(message)
+    if cli_exit:
+        code = _exit_code(cli_exit)
+        return bool(code) and not is_signal_exit_code(code)
+    return bool(_NO_REPORT_RE.match(message))
 
 
 def case_timeout_endpoint_dominated(
@@ -289,18 +309,7 @@ def case_timeout_endpoint_dominated(
     until: datetime | None = None,
     llm_fraction_threshold: float = _CASE_TIMEOUT_LLM_FRACTION,
 ) -> bool:
-    """True when a case-timeout looks like a hung / slow model endpoint.
-
-    Requires both:
-
-    1. The trajectory ends inside an LLM call (unpaired ``llm_start`` — killed
-       mid-request, including after ``llm_retry`` markers).
-    2. LLM wall time (completed spans + the in-flight call through ``until``)
-       is at least ``llm_fraction_threshold`` of the agent wall clock.
-
-    Tool-heavy kills after a finished ``llm_end`` stay ``agent_failed`` even if
-    earlier LLM calls burned most of the budget.
-    """
+    """Require a pending model call and enough total time spent waiting on models."""
     root = Path(session_dir)
     end = until or datetime.now(UTC)
     if end.tzinfo is None:
@@ -314,25 +323,14 @@ def case_timeout_endpoint_dominated(
     for start in open_starts:
         llm_seconds += max(0.0, (end - start).total_seconds())
 
-    # Prefer session agent_start when present so pre-LLM setup does not inflate
-    # the LLM fraction.
-    for event in _iter_jsonl_events(root / _NIKA_FILENAME):
-        if event.get("event") != "agent_start":
-            continue
-        agent_start = _parse_event_timestamp(event.get("timestamp"))
-        if agent_start is None:
+    for event in _iter_jsonl_events(root / SESSION_EVENTS_FILENAME):
+        if event["event"] == "agent_start":
+            first_ts = parse_event_timestamp(event.get("timestamp")) or first_ts
             break
-        if agent_start.tzinfo is None:
-            agent_start = agent_start.replace(tzinfo=UTC)
-        first_ts = agent_start
-        break
-
     if first_ts is None:
         return False
-    span = max(0.0, (end - first_ts).total_seconds())
-    if span <= 0.0:
-        return False
-    return (llm_seconds / span) >= float(llm_fraction_threshold)
+    span = (end - first_ts).total_seconds()
+    return span > 0 and llm_seconds / span >= float(llm_fraction_threshold)
 
 
 def trace_shows_endpoint_failure(session_dir: str | Path) -> bool:
@@ -355,7 +353,7 @@ def trace_shows_endpoint_failure(session_dir: str | Path) -> bool:
     open_tools = 0
     claude_gave_up = False
     last_claude_reply_requests_tool: bool | None = None
-    for event in _iter_jsonl_events(Path(session_dir) / _MESSAGES_FILENAME):
+    for event in _iter_jsonl_events(Path(session_dir) / MESSAGES_FILENAME):
         name = event.get("event")
         if name == "thread.started":
             open_tools = 0
@@ -367,17 +365,15 @@ def trace_shows_endpoint_failure(session_dir: str | Path) -> bool:
             if event.get("reconnect_failure") or open_tools == 0:
                 return True
         elif name == "turn.failed":
-            codex = event.get("codex_event")
-            error = codex.get("error") if isinstance(codex, dict) else None
-            message = error.get("message") if isinstance(error, dict) else None
-            if isinstance(message, str) and _ENDPOINT_MESSAGE_RE.search(message):
+            message = codex_error_message(event)
+            if message is not None and _ENDPOINT_MESSAGE_RE.search(message):
                 return True
         elif name == "user":
             # Tool results / continuation turns consume the pending reply.
             last_claude_reply_requests_tool = False
         elif name in ("system", "assistant", "result"):
-            claude = event.get("claude_event")
-            if not isinstance(claude, dict):
+            claude = claude_event(event)
+            if claude is None:
                 continue
             if name == "system" and claude.get("subtype") == "init":
                 # New ``claude -p`` run (next phase): forget the previous one.
@@ -402,11 +398,10 @@ def trace_shows_endpoint_failure(session_dir: str | Path) -> bool:
                 ):
                     claude_gave_up = True
             elif name == "assistant":
-                message = claude.get("message")
                 # Claude Code reports its give-up as a ``<synthetic>`` message.
-                if isinstance(message, dict) and message.get("model") != "<synthetic>":
+                if claude_message(event) is not None and not claude_is_synthetic(event):
                     claude_gave_up = False
-                    last_claude_reply_requests_tool = _claude_requests_tool(event)
+                    last_claude_reply_requests_tool = claude_has_tool_use(event)
     return claude_gave_up
 
 
@@ -433,19 +428,24 @@ def _claude_result_without_tool_call(
 def agent_demonstrably_started(session_dir: str | Path) -> bool:
     """True when the agent got a turn: ``agent_start`` plus agent activity.
 
-    Requires the session ``agent_start`` event in ``nika.jsonl`` and at least
-    one model/tool event in ``messages.jsonl``.
+    Requires ``agent_start`` in ``nika.jsonl`` and at least one event from
+    model, tool, or diagnosis activity in ``messages.jsonl``.
     """
     root = Path(session_dir)
     if not any(
         event.get("event") == "agent_start"
-        for event in _iter_jsonl_events(root / _NIKA_FILENAME)
+        for event in _iter_jsonl_events(root / SESSION_EVENTS_FILENAME)
     ):
         return False
-    return any(
-        event.get("event") in _AGENT_ACTIVITY_EVENTS
-        for event in _iter_jsonl_events(root / _MESSAGES_FILENAME)
-    )
+    for event in _iter_jsonl_events(root / MESSAGES_FILENAME):
+        # Both CLIs can report setup errors before the model gets a turn.
+        if (
+            event.get("event") == "assistant" and claude_is_synthetic(event)
+        ) or codex_is_error_item(event):
+            continue
+        if event["event"] in _AGENT_ACTIVITY_EVENTS:
+            return True
+    return False
 
 
 def classify_trial_failure(
@@ -454,49 +454,57 @@ def classify_trial_failure(
     session_dir: str | Path | None = None,
     until: datetime | None = None,
 ) -> FailureOutcome:
-    """Map a post-inject trial exception to a failure outcome.
+    """Count only failures with evidence that the agent owns the outcome.
 
-    * With ``session_dir`` and no evidence that the agent started →
-      ``endpoint_failed`` for endpoint signals, else ``infra_failed``
-      (both retryable).
-    * The trajectory shows the agent CLI gave up on the model endpoint (Codex
-      stall while waiting for a response or endpoint ``turn.failed``, Claude
-      Code API retries exhausted or a phantom ``tool_use`` result)
-      → ``endpoint_failed``, even when the run then ends without a submission.
-    * Missing submission after the agent returned → ``agent_failed`` (capability).
-    * Case or agent (``agent.timeout_sec``) wall-clock budget exceeded →
-      ``agent_failed``, unless ``session_dir``
-      shows the kill happened mid-LLM and LLM calls consumed most of the budget
-      → ``endpoint_failed``.
-    * Worker killed by a signal (negative exit code, or ``SystemExit`` 128+N
-      from the SIGTERM handler) while the trace ends inside an LLM call →
-      ``endpoint_failed``. A kill during a tool call stays ``agent_failed``.
-    * LLM/API endpoint / HTTP transport signals → ``endpoint_failed`` (retryable).
-    * Everything else → ``agent_failed``.
+    A worker's exit code says how the worker stopped. The agent's harness
+    reports the agent process exit separately. The worker's last logged error
+    can help identify an endpoint failure but cannot establish an agent exit.
 
-    ``until`` is the case-kill instant used when attributing an in-flight LLM
-    call; defaults to now when omitted.
+    ``until`` is the time used to attribute an in-flight model call on timeout.
     """
-    if session_dir is not None and not agent_demonstrably_started(session_dir):
-        return ENDPOINT_FAILED if is_endpoint_exception(exc) else INFRA_FAILED
+    for item in _iter_exception_chain(exc):
+        if isinstance(item, EngineError):
+            return item.outcome
+    from nika.execution.schedule import ScheduleError
+
+    if isinstance(exc, ScheduleError):
+        return INFRA_FAILED
+    if session_dir is not None:
+        status_path = Path(session_dir) / "schedule-status.json"
+        if status_path.is_file():
+            status = read_json_record(status_path)
+            if status is None or status.get("error"):
+                return INFRA_FAILED
+    message = str(exc)
     if session_dir is not None and trace_shows_endpoint_failure(session_dir):
         return ENDPOINT_FAILED
-    text = _exception_text(exc)
-    if _MISSING_SUBMISSION_RE.search(text):
+    if _SANDBOX_FAILURE_RE.search(message):
+        return INFRA_FAILED
+
+    worker_exit = _WORKER_EXIT_RE.match(message)
+    exit_code = _exit_code(worker_exit) if worker_exit else None
+    if isinstance(exc, SystemExit) and isinstance(exc.code, int):
+        exit_code = exc.code
+    if is_signal_exit_code(exit_code):
+        if session_dir is not None and trace_ends_in_llm_call(session_dir):
+            return ENDPOINT_FAILED
+        return INFRA_FAILED
+    if (
+        worker_exit
+        or isinstance(exc, SystemExit)
+        or (session_dir is not None and not agent_demonstrably_started(session_dir))
+    ):
+        return ENDPOINT_FAILED if is_endpoint_exception(exc) else INFRA_FAILED
+    if message.startswith(_MISSING_SUBMISSION_PREFIX):
         return "agent_failed"
-    if _CASE_TIMEOUT_RE.search(text):
+    if _CASE_TIMEOUT_RE.match(message):
         if session_dir is not None and case_timeout_endpoint_dominated(
             session_dir, until=until
         ):
             return ENDPOINT_FAILED
         return "agent_failed"
-    if (
-        session_dir is not None
-        and _killed_by_signal(exc)
-        and trace_ends_in_llm_call(session_dir)
-    ):
-        # An external watchdog killed the worker while a model request hung.
-        return ENDPOINT_FAILED
     if is_endpoint_exception(exc):
         return ENDPOINT_FAILED
-    return "agent_failed"
+    if any(_agent_failure_evidence(str(item)) for item in _iter_exception_chain(exc)):
+        return "agent_failed"
+    return INFRA_FAILED

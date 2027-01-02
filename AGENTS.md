@@ -1,110 +1,84 @@
 # NIKA
 
-NIKA is a platform for generating and running executable benchmarks for network troubleshooting agents. Python dependencies and commands use `uv`.
+NIKA generates and runs executable benchmarks for network troubleshooting agents. A benchmark is a set of tasks. Each task pairs an incident specification (environment, faults and traffic) with a diagnosis objective. NIKA scores detection, localization and root-cause analysis. Use `uv` for every Python dependency and command.
 
-## Development rules
+## Commands
 
-* Read relevant code before modifying behavior and make the smallest change needed.
-* For human-facing documentation, use the [NIKA documentation skill](.agents/skills/nika-docs/SKILL.md): establish purpose before instructions, keep essential contracts visible, and lead with the shortest useful path.
-* Reuse existing NIKA abstractions instead of creating parallel implementations.
-* Preserve benchmark reproducibility, ground truth, telemetry semantics, and backend neutrality.
-* Do not weaken tests to make changes pass.
-* Avoid introducing feature-specific helpers, wrappers, mocks, or abstractions unless they have clear reuse value.
-* When the user repeatedly emphasizes a reusable coding or workflow preference, add it to the matching section of this file. Do not record task-specific or one-off decisions.
+| Purpose | Command |
+| --- | --- |
+| Format and lint | `uv run ruff format && uv run ruff check` |
+| Type check ([full setup](specs/testing.md#core-type-checks)) | `uv run --group p4 --group typecheck python scripts/generate_p4_stubs.py && uv run --group typecheck pyright` |
+| Offline architecture gate | `uv run pytest -q -m contract tests/ci/test_authoring_boundaries.py` |
+| Current catalogs (check before changing a catalog or count) | `uv run nika env list`, `uv run nika failure list`, `uv run nika agent list` |
+| Regenerate benchmark data after a contract change | `uv run nika benchmark generate` |
 
-## Git and pull requests
+## Where to look
 
-1. Before starting new work, run `git fetch origin dev` and create the branch from the freshly fetched `origin/dev`, not a potentially stale local `dev`. Preserve uncommitted work and do not reset or overwrite diverged local branches. If fetching fails, report it rather than silently proceeding from a stale base.
-2. Name the branch `feat/<slug>` or `fix/<slug>`. When tracking a GitHub issue, prefer `feat/<issue>-<slug>` / `fix/<issue>-<slug>` (e.g. `fix/54-onos-rest-group-install`). Do not invent placeholders such as `noissue`.
-3. Develop on that branch. Before starting each task on an existing branch, sync it with its upstream to catch conflicts early: on a `feat/` or `fix/` branch, fetch and merge `origin/dev`; on `dev`, fetch and merge `origin/main`. Merge rather than rebase once the branch is pushed: squash merge flattens the history anyway, and rebasing a shared branch requires a force-push.
-4. Before merging or resolving conflicts, run `git status`. If the worktree is clean, merge in place and use `git merge --abort` to back out; use a scratch worktree only when uncommitted work must be protected.
-5. PR into `dev`, **squash merge only** (no merge commit, no rebase-merge). Delete the branch after.
+| When you | Read |
+| --- | --- |
+| Change what NIKA accepts, exposes, records or scores | [Specification index](specs/README.md) |
+| Plan a change that spans several pull requests | [Design proposals](specs/proposals/README.md) |
+| Need user-facing behavior or a how-to | [Documentation index](docs/README.md) and [glossary](GLOSSARY.md) |
+| Classify a change as edition, revision or patch | [Versioning policy](VERSIONING.md) |
+| Edit failures | [`src/nika/failures/AGENTS.md`](src/nika/failures/AGENTS.md) |
+| Edit environments | [`src/nika/net_env/AGENTS.md`](src/nika/net_env/AGENTS.md) |
+| Edit the `agent` SDK package or a harness | [Agent integration](specs/agent-integration.md) |
+| Touch benchmark data or releases | [`benchmark/AGENTS.md`](benchmark/AGENTS.md) |
+| Add or change tests | [`tests/AGENTS.md`](tests/AGENTS.md) |
 
-`dev` -> `main` (opening/merging that PR, testing off `dev` meanwhile) is human-only — the agent never touches it.
+Skills hold multi-step procedures:
 
-### Writing issues
+| Skill | Use when |
+| --- | --- |
+| [nika-change-contract](.agents/skills/nika-change-contract/SKILL.md) | You change a public interface, evaluation behavior, a registry or a component boundary. |
+| [nika-author-task](.agents/skills/nika-author-task/SKILL.md) | You add an environment, a failure, business traffic or benchmark tasks. |
+| [nika-docs](.agents/skills/nika-docs/SKILL.md) | You write or revise `README.md` or anything under `docs/`. |
+| [nika-leaderboard-submit](.agents/skills/nika-leaderboard-submit/SKILL.md) | You submit a finished release run to the leaderboard. |
+| [nika-submission-audit](.agents/skills/nika-submission-audit/SKILL.md) | You audit a leaderboard submission or the trajectories of a benchmark run. |
 
-When opening an issue, follow the applicable form in [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/), using its section headings and guidance. This also applies to issues created through the CLI or API. Omit empty optional sections.
+## Invariants
 
-### Leaderboard submissions
+Each rule names the check that enforces it. Gate names without a path are tests in `tests/ci/test_authoring_boundaries.py`.
 
-* Use `YYYYMMDD_<framework>_<model>` package directories, with normalized public harness names, for scores and Hugging Face trajectories.
-* Before merging a leaderboard entry, register sourced model release dates and reference prices in the leaderboard catalogs and confirm both required checks (`model-metadata` and `validate`) pass. Existing reviewed model entries may be reused.
+* Do not weaken, skip, or delete tests, fixtures, release digests, or architecture allowlists to make a change pass. If an existing test or contract appears wrong, stop and report the conflict. Gate: `.github/scripts/check_pr_guardrails.py`.
+* Shared code never branches on a scenario or failure name. Keep scenario- or failure-specific logic in its own files and expose it through declared capabilities. Gates: `test_shared_code_does_not_depend_on_concrete_scenarios`, `test_shared_code_does_not_name_concrete_failures`, `test_scenario_capabilities_use_closed_vocabulary`.
+* Packages import only downward, and every new top-level package gets a layer. Gates: `test_one_way_package_layering`, `test_every_component_has_one_layer`, `test_static_import_cycles`.
+* Private names stay inside their package, and only `nika.failures` reads private failure attributes. Gates: `test_private_names_stay_inside_their_package`, `test_no_private_failure_attribute_access_outside_failures`.
+* A source file stays under 1,000 lines. Add a dynamic import to the reviewed list only after review. Gates: `test_source_files_stay_modular`, `test_dynamic_imports_are_reviewed`.
+* Public API changes are deliberate and update the snapshot in the same pull request. Gates: `test_public_api_surface_contract`, `test_public_api_signature_contract`.
+* NIKA writes host files only under `runtime_dir()` or `cache_dir()` from `nika.config`, or under the results directory. It never writes under `~` or a fixed `/tmp` path. Gate: `test_state_paths_are_never_resolved_at_import` checks that these paths resolve at call time. Reviewers check the location.
+* Published releases never change, and generated benchmark data is regenerated, not edited. Gate: release digests in `tests/benchmark/test_release_tasks.py`.
+* NIKA copies `src/agent/` into every agent sandbox. Files there must not name the host or address developers, so add no `AGENTS.md` or `CLAUDE.md` under it. Gate: `tests/agent/test_agent_isolation_contract.py`.
+* `src/agent/skills/.claude/CLAUDE.md` and `src/agent/community/sade/.claude/CLAUDE.md` are prompts for agents under test, not instructions for editing NIKA.
+* Telemetry, metadata and agent-visible interfaces never reveal ground truth. No gate exists, so reviewers check it.
+* Commit subjects and pull request titles follow Conventional Commits. Gates: `scripts/git-hooks/commit-msg` (enable it with `./scripts/install.sh`) and the `Commit messages` CI check.
 
-### Commit message
+## Working rules
 
-Conventional Commits + GitHub auto-close, e.g.:
-`fix(benchmark): resolve serial batching race in run scheduler`
+* Read the relevant code before you change behavior, and make the smallest change that works.
+* Reuse existing NIKA abstractions. Add a helper or wrapper only when it has clear reuse value.
+* Prefer decisions NIKA can make itself over a new configuration option, environment variable, CLI command or entry point.
+* Update the affected contract and its tests in the same pull request as the behavior change. When the change needs design decisions, agree on the design before you write code. The [nika-change-contract skill](.agents/skills/nika-change-contract/SKILL.md) defines these changes.
+* Prove executable network behavior in a real Docker-backed NIKA session. Unit tests alone do not show that an incident, traffic pattern or recovery works.
+* Do not start several heavy environments (Containerlab, Kubernetes, vendor routers or size `l`) at once by hand. The benchmark runner serializes them.
+* In docs and config comments, state what each option does in one or two plain sentences. Do not hard-wrap Markdown paragraphs.
+* End a pull request body with `Fixes #<issue>` or `Refs #<issue>`. Omit both when there is no issue. Open issues with the forms in `.github/ISSUE_TEMPLATE/`.
+* The user may ask for the same reusable practice several times. Then add it to the matching section of this file or of a scoped `AGENTS.md`. Do not record task-specific decisions.
 
-- `type(scope): imperative summary` — type: `feat/fix/docs/refactor/perf/test/chore/ci/build/revert`.
-- Keep the PR title as the Conventional Commit line without a PR number. The squash commit subject should end with `(#<PR number>)`. In the GitHub UI, check the proposed subject and add the suffix if missing. With `gh pr merge --squash --subject`, include the suffix explicitly; the supplied subject is used as written. Verify the merged commit on `dev`.
-- Body: short summary plus `Fixes #<issue>` (or `Closes`/`Resolves`) so merging auto-closes it. Skip the keyword if there is no issue. Multiple issues: one keyword each.
+## Research experiments
 
-`gh pr merge --squash` must pass both `--subject` and `--body`. Subject is the Conventional Commit line followed by `(#<PR number>)`. Body is the summary above, not the PR's commit list. `--subject` alone still uses GitHub's default squash body, which concatenates every PR commit and repeats `Co-authored-by: Cursor` once per commit. Do not amend+force-push `dev` to clean that up.
-
-Never merge into `dev` via manual local `git merge --squash` + push — bypasses review and the required PR number in the squash subject.
-
-## Scenarios and failures
-
-* Prefer failures and scenarios grounded in real network incidents, standards, vendor practice, or established failure modes.
-* Failures should represent root causes rather than symptoms.
-* Keep scenarios minimal while preserving realistic reproduction and diagnosis.
-* Avoid telemetry, metadata, or interfaces that leak ground truth.
-* New failures follow the existing `ProblemBase` model, failure taxonomy, registry, and RCA conventions.
-* Cross-domain reusable failure logic belongs in shared support code rather than concrete registered failures.
-
-## Benchmark contracts
-
-Treat changes to scenario/failure compatibility, taxonomy, root-cause identity, ground truth, registries, or benchmark cases as benchmark contract changes.
-
-Regenerate and review derived benchmark artifacts after such changes. Do not manually modify generated benchmark data unless explicitly required. Treat published benchmark releases as immutable.
-
-## Testing
-
-Prefer **real Docker-backed NIKA E2E tests** over unit tests for executable network behavior.
-
-For changes involving scenarios, failures, traffic, telemetry, runtime, or backends:
-
-* Start a real NIKA session and exercise the normal workflow.
-* Use `nika exec` to run commands inside containers and inspect actual network state.
-* Validate observable behavior such as connectivity, routes, protocol sessions, counters, traffic, telemetry, failure symptoms, and recovery.
-* Prefer real protocol and runtime behavior over mocks or synthetic substitutes.
-
-Run independent E2E tests in parallel when safe to reduce test time. The benchmark runner defaults to `heavy_batch_size: 1` so Containerlab, k8s/llmd/XRd, and topo_size `l` run exclusively (no peer sessions); still avoid stacking multiple heavy labs manually in ad-hoc scripts.
-
-Use unit tests mainly for stable isolated logic such as parsing, schemas, deterministic transformations, compatibility rules, and pure algorithms.
-
-Do not add permanent unit tests merely to mirror implementation details or increase coverage.
-
-During feature development, temporary focused tests and helpers are acceptable. After completing each feature, proactively remove all development-only test functions, fixtures, mocks, scripts, and helper functions introduced for that work. Retain only durable tests and reusable helpers that directly exercise or support NIKA’s primary workflows, user-visible behavior, benchmark contracts, or reusable core logic.
-
-Keep a small durable regression set focused on:
-
-* user-visible behavior;
-* important failure modes;
-* benchmark contracts;
-* reusable core logic.
-
-Any test that creates external resources must clean up only the resources it owns, including on failure. Prefer NIKA lifecycle commands/APIs over manual Docker or emulator cleanup.
-
-## Verification
-
-For executable network changes, completion normally requires a real E2E run rather than only unit tests.
-
-Before finishing:
-
-* verify the intended behavior in a running NIKA environment;
-* inspect containers with `nika exec` when relevant;
-* confirm retained regression tests pass;
-* confirm test-created resources are removed;
-* remove temporary or overly specific test code;
-* review the repository diff for unintended changes;
-* run formatting and lint checks.
-
-A test is not complete if assertions pass but its resources remain or it does not validate the intended runtime behavior.
+* Keep research scripts, ablations, experiment configurations and results on the `experiment` branch in a separate worktree. Never merge `experiment` into `dev` or `main`.
+* Develop framework fixes, reusable runtime features and durable regression tests on a development branch. Merge them into `experiment` when needed.
+* Keep regression fixtures under `tests/fixtures/`. Development tests must pass without the experiment worktree.
 
 ## Operational safety
 
-* Never delete unrelated runtime, Docker, emulator, Kubernetes, or experiment resources.
-* Prefer NIKA lifecycle operations for session cleanup.
-* Preserve scenario data, topology files, startup configs, P4 programs, manifests, and traffic datasets unless the task explicitly changes them.
+* Close only the sessions you started, with `nika session close --session_id <id>`. Run `nika session wipe` only when the user asks, because it closes every session.
+* Never delete unrelated runtime, Docker, emulator, Kubernetes or experiment resources.
+* Preserve environment data, topology files, startup configs, P4 programs, manifests and traffic datasets unless the task changes them.
+
+## Before you finish
+
+* For an executable network change, verify the behavior in a running NIKA session. Then confirm that its resources are gone.
+* Run the retained regression tests for the boundary you changed, and remove temporary or overly specific test code.
+* Review the diff for unintended changes, then run `uv run ruff format` and `uv run ruff check`.

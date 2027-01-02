@@ -4,21 +4,59 @@ failure:
   fault_type: device_forwarding_packet_corruption
   cases:
   - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
-      forwarding_device: hq_edge
-      intf_name: eth4
+      forwarding_device: br1_edge
+      intf_name: eth0
+      observer_device: br1_corp_pc
       probe_dst_ip: 10.0.20.2
       seed: '42'
     root_causes:
     - resource:
         kind: node
-        node: hq_edge
+        node: br1_edge
+      fault_type: device_forwarding_packet_corruption
+  - topo_size: s
+    device_profile: iosxr
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: br2_edge
+      intf_name: eth0
+      observer_device: br2_corp_pc
+      probe_dst_ip: 10.0.20.2
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: br2_edge
+      fault_type: device_forwarding_packet_corruption
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      forwarding_device: br2_edge
+      intf_name: eth0
+      observer_device: br2_corp_pc
+      probe_dst_ip: 10.0.20.2
+      seed: '42'
+    root_causes:
+    - resource:
+        kind: node
+        node: br2_edge
       fault_type: device_forwarding_packet_corruption
   - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       forwarding_device: hq_edge
-      intf_name: eth5
-      probe_dst_ip: 10.0.20.2
+      intf_name: eth1
       seed: '42'
     root_causes:
     - resource:
@@ -26,10 +64,12 @@ failure:
         node: hq_edge
       fault_type: device_forwarding_packet_corruption
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       forwarding_device: hq_edge
-      intf_name: eth5
-      probe_dst_ip: 10.0.20.2
+      intf_name: eth1
       seed: '42'
     root_causes:
     - resource:

@@ -4,11 +4,11 @@ import argparse
 import fcntl
 import json
 import os
-from pathlib import Path
 import random
 import signal
 import subprocess
 import time
+from pathlib import Path
 
 ROOT = Path("/dev/shm/archive-job")
 CONFIG = Path("/etc/archive-job.json")
@@ -60,7 +60,7 @@ def run(duration):
             raise ValueError("workers must be between 1 and 16")
         children = {}
         completed = 0
-        deadline = time.monotonic() + duration
+        deadline = time.monotonic() + duration if duration > 0 else None
 
         def finish(_signum, _frame):
             raise SystemExit
@@ -69,7 +69,7 @@ def run(duration):
         try:
             # Each worker archives the next snapshot of the local corpus. Keep
             # its latest result so the batch cannot fill the filesystem.
-            while time.monotonic() < deadline:
+            while deadline is None or time.monotonic() < deadline:
                 for index in range(workers):
                     child = children.get(index)
                     if child is not None and child.poll() is None:
@@ -102,6 +102,8 @@ if __name__ == "__main__":
     parser.add_argument("--pid", type=int)
     args = parser.parse_args()
     if args.action == "prepare":
+        Path("/var/log/archive-job.log").touch()
+        PIDFILE.touch()
         ROOT.mkdir(parents=True, exist_ok=True)
         (ROOT / "input.dat").write_bytes(random.Random(42).randbytes(2 * 1024 * 1024))
     elif args.action == "run":

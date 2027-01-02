@@ -3,40 +3,44 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 
-from nika.service.containerlab.protocols import SupportsSRL
+from nika.platforms.srlinux.common import (
+    srl_instance,
+    srl_json,
+    srl_linux_intf,
+)
+from nika.runtime.shared.shell import router_cli_argument
+from nika.service.lab.protocols import CommandExecutor
 
-NIKA_BGP_ACL = "nika_bgp_block"
-NIKA_BGP_WITHDRAW = "nika_bgp_withdraw"
-NIKA_BGP_WITHDRAW_PFX = "nika_bgp_withdraw_pfx"
-NIKA_BGP_EXPORT_GROUP = "clos01"
-NIKA_BLACKHOLE_NHG = "nika_blackhole"
+BGP_ACL_DESCRIPTION = "cpm-protect"
+BGP_EXPORT_POLICY = "CLOS01-OUT"
+BGP_EXPORT_PREFIX_SET = "CLOS01-OUT-PFX"
+STATIC_NHG = "static-nhg-1"
 # Transport port fields matched against TCP/179, in drop-entry order.
-_NIKA_BGP_ACL_PORTS = ("destination-port", "source-port")
+_BGP_ACL_PORTS = ("destination-port", "source-port")
 _CPM_IPV4_ENTRY_RE = re.compile(
     r"^set / acl acl-filter cpm type ipv4 entry (\d+) (.+)$", re.MULTILINE
 )
-
-# Containerlab maps SRL YANG interfaces to Linux veth names in the netns.
-_SRL_SUBIF_TO_LINUX: dict[str, str] = {
-    "ethernet-1/1.0": "e1-1",
-    "ethernet-1/2.0": "e1-2",
-}
-
-
-def _srl_linux_intf(subinterface: str) -> str:
-    if subinterface in _SRL_SUBIF_TO_LINUX:
-        return _SRL_SUBIF_TO_LINUX[subinterface]
-    if subinterface.startswith("ethernet-1/"):
-        return subinterface.replace("ethernet-1/", "e1-").split(".")[0]
-    return subinterface.split(".")[0]
+# OSPF is IP protocol 89; the default CPM filter accepts it by number.
+_OSPF_ACL_MATCHES = {"match ipv4 protocol 89", "match ipv4 protocol ospf"}
+_SRL_SHELL = re.compile(r"(?:^|[;|])\s*bash(?=[\s;|]|$)", re.IGNORECASE)
+_SRL_OSPF_INTERFACE_RE = re.compile(
+    r"^(?:set )?/ network-instance default protocols ospf instance (\S+) area (\S+) "
+    r"interface (\S+)\s*(.*)$",
+    re.MULTILINE,
+)
 
 
-class SRLAPIMixin:
+def _is_data(subinterface: str) -> bool:
+    return subinterface.startswith("ethernet-")
+
+
+class SRLAPIMixin(CommandExecutor):
     """Interfaces to interact with Nokia SR Linux routers in Containerlab labs."""
 
-    def uses_srl_router(self: SupportsSRL, device_name: str) -> bool:
+    def uses_srl_router(self, device_name: str) -> bool:
         """Return True when ``device_name`` runs Nokia SR Linux."""
         if getattr(self, "backend", None) != "containerlab":
             return False
@@ -44,17 +48,19 @@ class SRLAPIMixin:
         return "sr_cli" in output
 
     def _srl_run_script(
-        self: SupportsSRL,
+        self,
         device_name: str,
         lines: list[str],
         *,
         timeout: float = 30.0,
     ) -> str:
-        script = "sr_cli <<'EOF'\n" + "\n".join(lines) + "\nEOF"
+        script = (
+            "PYTHONDONTWRITEBYTECODE=1 sr_cli <<'EOF'\n" + "\n".join(lines) + "\nEOF"
+        )
         return self.exec_cmd(device_name, script, timeout=timeout)
 
     def _srl_candidate(
-        self: SupportsSRL,
+        self,
         device_name: str,
         *commands: str,
         timeout: float = 30.0,
@@ -66,17 +72,48 @@ class SRLAPIMixin:
         )
 
     def srl_exec_cli(
-        self: SupportsSRL,
+        self,
         device_name: str,
         command: str,
         *,
         timeout: float = 30.0,
     ) -> str:
         """Run a one-shot ``sr_cli`` command on ``device_name``."""
-        escaped = command.replace("\\", "\\\\").replace('"', '\\"')
-        return self.exec_cmd(device_name, f'sr_cli "{escaped}"', timeout=timeout)
+        if command.lstrip().startswith("-"):
+            raise ValueError("srl_exec_cli does not accept leading option flags.")
+        if _SRL_SHELL.search(command):
+            raise ValueError("srl_exec_cli runs SR Linux CLI commands, not bash.")
+        return self.exec_cmd(
+            device_name,
+            f"PYTHONDONTWRITEBYTECODE=1 sr_cli '{router_cli_argument(command)}'",
+            timeout=timeout,
+        )
 
-    def srl_get_bgp_as(self: SupportsSRL, device_name: str) -> int:
+    def srl_align_saved_configs(self, nodes: list[str], timestamp: float) -> None:
+        """Save each peer's running configuration and refresh the saved-file metadata."""
+        import time
+
+        from nika.platforms.exec_helpers import rewrite_saved_config_files
+        from nika.utils.parallel import bounded_parallel_map
+
+        def save(node):
+            output = ""
+            for attempt in range(3):
+                output = self.srl_exec_cli(node, "save startup", timeout=45.0)
+                if "Saved current running configuration" in output:
+                    return
+                if attempt < 2:
+                    time.sleep(2.0 * (attempt + 1))
+            raise RuntimeError(
+                f"Could not save SR Linux configuration on {node}: {output}"
+            )
+
+        bounded_parallel_map(save, nodes, max_workers=4)
+        rewrite_saved_config_files(
+            self.exec_cmd, nodes, "/etc/opt/srlinux", "config.json", timestamp
+        )
+
+    def srl_get_bgp_as(self, device_name: str) -> int:
         output = self.srl_exec_cli(
             device_name,
             "show network-instance default protocols bgp summary",
@@ -91,15 +128,112 @@ class SRLAPIMixin:
             f"Could not determine BGP ASN on SRL node {device_name!r}: {output!r}"
         )
 
-    def srl_set_bgp_as(self: SupportsSRL, device_name: str, asn: int) -> None:
+    def srl_read(self, device_name: str, path: str, *, state: bool = True) -> dict:
+        """Read a configuration or operational subtree as JSON."""
+        datastore = "state" if state else "running"
+        return srl_json(
+            self.srl_exec_cli(device_name, f"info from {datastore} {path} | as json")
+        )
+
+    def srl_protocol_instance(
+        self, device_name: str, protocol: str, *, state: bool = True
+    ) -> dict:
+        datastore = "state" if state else "running"
+        return srl_instance(
+            self.srl_exec_cli(
+                device_name,
+                f"info from {datastore} network-instance default protocols {protocol} | as json",
+            ),
+            protocol,
+        )
+
+    def srl_configure(self, device_name: str, *commands: str) -> None:
+        """Commit CLI changes, rejecting an unsuccessful candidate transaction."""
+        output = self._srl_candidate(device_name, *commands)
+        if "All changes have been committed" not in output or re.search(
+            r"error:|parsing error|failed to", output, re.I
+        ):
+            raise ValueError(f"SR Linux commit failed on {device_name!r}: {output}")
+
+    def srl_routes(self, device_name: str, protocol: str) -> set[str]:
+        """Read active IPv4 prefixes installed by a protocol in the NOS route table."""
+        data = self.srl_read(
+            device_name, "network-instance default route-table ipv4-unicast"
+        )
+        table = data["network-instance"][0]["route-table"]["ipv4-unicast"]
+        route_type = "ospfv2" if protocol == "ospf" else protocol
+        return {
+            row["ipv4-prefix"]
+            for row in table.get("route", [])
+            if row.get("active")
+            and row.get("route-type", "").split(":")[-1].lower() == route_type
+        }
+
+    def srl_ospf_neighbors(self, device_name: str) -> list[dict]:
+        instance = srl_instance(
+            self.srl_exec_cli(
+                device_name,
+                "info from state network-instance default protocols ospf instance * area * interface * | as json",
+            ),
+            "ospf",
+        )
+        return [
+            {
+                "router_id": n["router-id"],
+                "address": n["address"],
+                "state": n["adjacency-state"].split(":")[-1],
+                "iface": srl_linux_intf(interface["interface-name"]),
+            }
+            for area in instance.get("area", [])
+            for interface in area.get("interface", [])
+            for n in interface.get("neighbor", [])
+        ]
+
+    def srl_isis_neighbors(self, device_name: str) -> list[dict]:
+        instance = srl_instance(
+            self.srl_exec_cli(
+                device_name,
+                "info from state network-instance default protocols isis instance * interface * | as json",
+            ),
+            "isis",
+        )
+        return [
+            {
+                "system": n["neighbor-system-id"].lower(),
+                "state": n["state"],
+                "intf": srl_linux_intf(interface["interface-name"]),
+            }
+            for interface in instance.get("interface", [])
+            for n in interface.get("adjacency", [])
+        ]
+
+    def srl_bgp_neighbors(self, device_name: str) -> dict[str, dict]:
+        data = self.srl_read(device_name, "network-instance default protocols bgp")
+        bgp = data["network-instance"][0]["protocols"]["bgp"]
+        return {
+            n["peer-address"]: {"state": n["session-state"], "notification": None}
+            for n in bgp.get("neighbor", [])
+        }
+
+    def srl_bgp_received_prefixes(self, device_name: str, peer: str) -> set[str]:
+        data = self.srl_read(
+            device_name,
+            "network-instance default bgp-rib afi-safi ipv4-unicast ipv4-unicast rib-in-out rib-in-post",
+        )
+        if not data:
+            return set()
+        rib = data["network-instance"][0]["bgp-rib"]["afi-safi"][0]["ipv4-unicast"][
+            "rib-in-out"
+        ].get("rib-in-post", {})
+        return {r["prefix"] for r in rib.get("route", []) if r["neighbor"] == peer}
+
+    def srl_set_bgp_as(self, device_name: str, asn: int) -> None:
         self._srl_candidate(
             device_name,
             f"/network-instance default protocols bgp autonomous-system {asn}",
         )
 
-    def _srl_cpm_ipv4_entries(
-        self: SupportsSRL, device_name: str
-    ) -> dict[int, list[str]]:
+    def _srl_cpm_ipv4_entries(self, device_name: str) -> dict[int, list[str]]:
         output = self.srl_exec_cli(
             device_name, "info flat from running acl acl-filter cpm type ipv4"
         )
@@ -108,52 +242,137 @@ class SRLAPIMixin:
             entries.setdefault(int(seq), []).append(rest)
         return entries
 
-    def srl_bgp_acl_drop_179_entries(
-        self: SupportsSRL, device_name: str
-    ) -> dict[int, str]:
-        """Choose free CPM filter sequence IDs for the TCP/179 drop entries.
+    def _srl_cpm_drop_sequences(
+        self, device_name: str, matches: set[str], count: int
+    ) -> list[int]:
+        """Choose ``count`` adjacent free CPM IPv4 filter sequence IDs.
 
-        The drops must precede the lowest entry accepting TCP/179 (the first
-        entry when none does); they take the middle of the nearest gap with
-        two free IDs below it. Returns sequence ID -> transport port field.
+        The drops must precede the lowest entry that accepts traffic with one
+        of ``matches`` (the first entry when none does); they take the middle
+        of the nearest gap with ``count`` free IDs below it.
         """
         entries = self._srl_cpm_ipv4_entries(device_name)
         if not entries:
             raise ValueError(f"SRL node {device_name!r} has no CPM IPv4 filter entries")
-        bgp_matches = {
-            f"match transport {port} value 179" for port in _NIKA_BGP_ACL_PORTS
-        }
-        bgp_accepts = [
+        accepts = [
             seq
             for seq, lines in entries.items()
-            if not bgp_matches.isdisjoint(lines)
+            if not matches.isdisjoint(lines)
             and any(line.startswith("action accept") for line in lines)
         ]
-        anchor = min(bgp_accepts or entries)
+        anchor = min(accepts or entries)
         hi = anchor
         for lo in [*sorted((seq for seq in entries if seq < anchor), reverse=True), 0]:
-            if hi - lo > 2:
-                first = min((lo + hi) // 2, hi - 2)
-                return dict(zip((first, first + 1), _NIKA_BGP_ACL_PORTS))
+            if hi - lo > count:
+                first = min((lo + hi) // 2, hi - count)
+                return list(range(first, first + count))
             hi = lo
         raise ValueError(
-            f"No two adjacent free CPM IPv4 filter sequence IDs before entry "
+            f"No {count} adjacent free CPM IPv4 filter sequence IDs before entry "
             f"{anchor} on SRL node {device_name!r}"
         )
 
-    def srl_add_bgp_acl_drop_179(self: SupportsSRL, device_name: str) -> dict[int, str]:
-        """Drop BGP TCP/179 in the CPM filter, then reset established peers.
+    def srl_bgp_acl_drop_179_entries(self, device_name: str) -> dict[int, str]:
+        """Choose free CPM filter sequence IDs for the TCP/179 drop entries.
 
-        BGP runs in the ``srbase-default`` netns, so root-netns iptables rules
-        never see it. Returns the drop entries (sequence ID -> transport port
-        field), placed by ``srl_bgp_acl_drop_179_entries``.
+        Returns sequence ID -> transport port field.
         """
-        drop_entries = self.srl_bgp_acl_drop_179_entries(device_name)
+        bgp_matches = {f"match transport {port} value 179" for port in _BGP_ACL_PORTS}
+        sequences = self._srl_cpm_drop_sequences(
+            device_name, bgp_matches, len(_BGP_ACL_PORTS)
+        )
+        return dict(zip(sequences, _BGP_ACL_PORTS, strict=True))
+
+    def srl_ospf_acl_drop_entry(self, device_name: str) -> int:
+        """Choose a free sequence before the CPM OSPF accept entry."""
+        return self._srl_cpm_drop_sequences(device_name, _OSPF_ACL_MATCHES, 1)[0]
+
+    def srl_add_ospf_acl_drop(self, device_name: str, sequence: int) -> None:
+        """Install the recorded OSPF drop, then clear the data interfaces."""
+        entry = f"/acl acl-filter cpm type ipv4 entry {sequence}"
+        self._srl_candidate(
+            device_name,
+            f"{entry} description {BGP_ACL_DESCRIPTION}",
+            f"{entry} match ipv4 protocol 89",
+            f"{entry} action drop",
+        )
+        # Reset adjacencies so the drop takes effect now instead of at
+        # dead-interval expiry. ``tools`` rejects wildcards, so clear each
+        # OSPF data interface.
+        commands: list[str] = []
+        seen: set[tuple[str, str, str]] = set()
+        for instance, area, iface, _rest in self._srl_ospf_flat(
+            device_name, "running", ""
+        ):
+            if not _is_data(iface):
+                continue
+            key = (instance, area, iface)
+            if key in seen:
+                continue
+            seen.add(key)
+            commands.append(
+                "tools network-instance default protocols ospf "
+                f"instance {instance} area {area} interface {iface} neighbors clear"
+            )
+        if commands:
+            self._srl_run_script(device_name, commands)
+
+    def srl_ospf_acl_drop_present(self, device_name: str, sequences: list[int]) -> bool:
+        """Return True when every entry in ``sequences`` drops OSPF."""
+        entries = self._srl_cpm_ipv4_entries(device_name)
+        return bool(sequences) and all(
+            not _OSPF_ACL_MATCHES.isdisjoint(entries.get(seq, []))
+            and "action drop" in entries.get(seq, [])
+            for seq in sequences
+        )
+
+    def _srl_ospf_flat(self, device_name: str, source: str, leaf: str):
+        output = self.srl_exec_cli(
+            device_name,
+            f"info flat from {source} network-instance default protocols ospf "
+            f"instance * area * interface * {leaf}",
+        )
+        return _SRL_OSPF_INTERFACE_RE.findall(output)
+
+    def srl_ospf_interfaces(self, device_name: str) -> list[str]:
+        """Return the data subinterfaces OSPF is configured on."""
+        rows = self._srl_ospf_flat(device_name, "running", "")
+        return sorted(
+            {iface for _instance, _area, iface, _rest in rows if _is_data(iface)}
+        )
+
+    def srl_ospf_neighbor_interfaces(self, device_name: str) -> list[str]:
+        """Return the subinterface of each Full OSPF adjacency, one per neighbor."""
+        rows = self._srl_ospf_flat(device_name, "state", "neighbor * adjacency-state")
+        return sorted(
+            iface
+            for _instance, _area, iface, rest in rows
+            if rest.split()[-1:] == ["full"] and _is_data(iface)
+        )
+
+    def srl_remove_ospf_interface(self, device_name: str, interface: str) -> None:
+        """Delete ``interface`` from its OSPF area."""
+        for instance, area, iface, _rest in self._srl_ospf_flat(
+            device_name, "running", ""
+        ):
+            if iface == interface:
+                self._srl_candidate(
+                    device_name,
+                    f"delete /network-instance default protocols ospf instance "
+                    f"{instance} area {area} interface {iface}",
+                )
+                return
+        raise ValueError(f"OSPF does not run on {device_name}:{interface}")
+
+    def srl_add_bgp_acl_drop_179(
+        self, device_name: str, drop_entries: dict[int, str]
+    ) -> None:
+        """Install the recorded TCP/179 drops, then reset established peers."""
         commands: list[str] = []
         for seq, port in drop_entries.items():
             entry = f"/acl acl-filter cpm type ipv4 entry {seq}"
             commands += [
-                f"{entry} description {NIKA_BGP_ACL}",
+                f"{entry} description {BGP_ACL_DESCRIPTION}",
                 f"{entry} match ipv4 protocol tcp",
                 f"{entry} match transport {port} operator eq",
                 f"{entry} match transport {port} value 179",
@@ -179,10 +398,9 @@ class SRLAPIMixin:
                     for peer in neighbors
                 ],
             )
-        return drop_entries
 
     def srl_bgp_acl_drop_179_present(
-        self: SupportsSRL, device_name: str, drop_entries: dict[int, str]
+        self, device_name: str, drop_entries: dict[int, str]
     ) -> bool:
         """Return True when every ``drop_entries`` entry drops TCP/179."""
         entries = self._srl_cpm_ipv4_entries(device_name)
@@ -193,27 +411,25 @@ class SRLAPIMixin:
         )
 
     def srl_withdraw_client_prefix(
-        self: SupportsSRL,
+        self,
         device_name: str,
         *,
         subinterface: str = "ethernet-1/2.0",
     ) -> None:
         """Withdraw client-facing prefix by bringing down the Linux veth."""
-        intf = _srl_linux_intf(subinterface)
+        intf = srl_linux_intf(subinterface)
         self.exec_cmd(device_name, f"ip link set {intf} down")
 
     def srl_client_subinterface_disabled(
-        self: SupportsSRL, device_name: str, *, subinterface: str
+        self, device_name: str, *, subinterface: str
     ) -> bool:
-        intf = _srl_linux_intf(subinterface)
+        intf = srl_linux_intf(subinterface)
         output = self.exec_cmd(
             device_name, f"cat /sys/class/net/{intf}/operstate 2>/dev/null || true"
         )
         return output.strip().lower() == "down"
 
-    def srl_add_blackhole_static(
-        self: SupportsSRL, device_name: str, prefix: str
-    ) -> None:
+    def srl_add_blackhole_static(self, device_name: str, prefix: str) -> None:
         """Install a dataplane blackhole static route in network-instance default.
 
         Linux ``ip route blackhole`` only affects the SRL host netns and does not
@@ -222,21 +438,18 @@ class SRLAPIMixin:
         prefix_str = str(ipaddress.ip_network(prefix, strict=False))
         self._srl_candidate(
             device_name,
-            f"/network-instance default next-hop-groups group {NIKA_BLACKHOLE_NHG} "
+            f"/network-instance default next-hop-groups group {STATIC_NHG} "
             "admin-state enable",
-            f"/network-instance default next-hop-groups group {NIKA_BLACKHOLE_NHG} "
-            "blackhole",
+            f"/network-instance default next-hop-groups group {STATIC_NHG} blackhole",
             f"/network-instance default static-routes route {prefix_str} "
-            f"next-hop-group {NIKA_BLACKHOLE_NHG}",
+            f"next-hop-group {STATIC_NHG}",
             f"/network-instance default static-routes route {prefix_str} "
             "admin-state enable",
             # Prefer over BGP (default preference 170) so the discard wins.
             f"/network-instance default static-routes route {prefix_str} preference 1",
         )
 
-    def srl_blackhole_static_present(
-        self: SupportsSRL, device_name: str, prefix: str
-    ) -> bool:
+    def srl_blackhole_static_present(self, device_name: str, prefix: str) -> bool:
         prefix_str = str(ipaddress.ip_network(prefix, strict=False))
         routes = self.srl_exec_cli(
             device_name, "info from running network-instance default static-routes"
@@ -244,59 +457,45 @@ class SRLAPIMixin:
         nhg = self.srl_exec_cli(
             device_name,
             "info from running network-instance default next-hop-groups "
-            f"group {NIKA_BLACKHOLE_NHG}",
+            f"group {STATIC_NHG}",
         )
         return prefix_str in routes and "blackhole" in nhg.lower()
 
-    def srl_advertise_prefix(self: SupportsSRL, device_name: str, prefix: str) -> None:
-        """Advertise ``prefix`` by attaching it to a dedicated loopback interface."""
-        network = ipaddress.ip_network(prefix, strict=False)
-        if network.prefixlen == 31:
-            hosts = list(network.hosts())
-            host_addr = hosts[-1] if hosts else network.network_address + 1
-            lo_addr = f"{host_addr}/{network.prefixlen}"
-        else:
-            host_addr = next(network.hosts(), network.network_address + 1)
-            lo_addr = f"{host_addr}/{network.prefixlen}"
-
-        self._srl_candidate(
-            device_name,
-            "/interface lo1 admin-state enable",
-            f"/interface lo1 subinterface 0 ipv4 address {lo_addr}",
-            "/network-instance default interface lo1.0",
-        )
-
-    def srl_prefix_advertised(self: SupportsSRL, device_name: str, prefix: str) -> bool:
-        output = self.srl_exec_cli(
-            device_name,
-            f"show network-instance default protocols bgp routes ipv4 prefix {prefix}",
-        )
-        prefix_base = prefix.split("/")[0]
-        return prefix_base in output or prefix in output
-
-    def srl_add_blackhole_route_leak(
-        self: SupportsSRL, device_name: str, prefix: str
-    ) -> None:
+    def srl_add_blackhole_route_leak(self, device_name: str, prefix: str) -> None:
         self.srl_add_blackhole_static(device_name, prefix)
 
-    def srl_withdraw_bgp_prefix(
-        self: SupportsSRL, device_name: str, prefix: str
-    ) -> None:
+    def srl_withdraw_bgp_prefix(self, device_name: str, prefix: str) -> None:
         """Stop exporting ``prefix`` to BGP peers via an export routing-policy."""
         network = ipaddress.ip_network(prefix, strict=False)
         prefix_str = str(network)
-        self._srl_candidate(
-            device_name,
-            f"/routing-policy prefix-set {NIKA_BGP_WITHDRAW_PFX} prefix {prefix_str} mask-length-range exact",
-            f"/routing-policy policy {NIKA_BGP_WITHDRAW} default-action policy-result accept",
-            f"/routing-policy policy {NIKA_BGP_WITHDRAW} statement 10 match prefix-set {NIKA_BGP_WITHDRAW_PFX}",
-            f"/routing-policy policy {NIKA_BGP_WITHDRAW} statement 10 action policy-result reject",
-            f"/network-instance default protocols bgp group {NIKA_BGP_EXPORT_GROUP} export-policy [{NIKA_BGP_WITHDRAW}]",
+        state = json.loads(
+            self.srl_exec_cli(
+                device_name,
+                "info from state network-instance default protocols bgp | as json",
+            )
         )
+        bgp = state["network-instance"][0]["protocols"]["bgp"]
+        commands = [
+            f"/routing-policy prefix-set {BGP_EXPORT_PREFIX_SET} prefix {prefix_str} mask-length-range exact",
+            f"/routing-policy policy {BGP_EXPORT_POLICY} default-action policy-result next-policy",
+            f"/routing-policy policy {BGP_EXPORT_POLICY} statement 10 match prefix-set {BGP_EXPORT_PREFIX_SET}",
+            f"/routing-policy policy {BGP_EXPORT_POLICY} statement 10 action policy-result reject",
+        ]
+        if not bgp.get("neighbor"):
+            raise ValueError("BGP withdrawal requires actual configured peers")
+        for neighbor in bgp["neighbor"]:
+            family = next(
+                af
+                for af in neighbor["afi-safi"]
+                if af["afi-safi-name"] == "ipv4-unicast"
+            )
+            policies = [BGP_EXPORT_POLICY, *family.get("export-policy", [])]
+            commands.append(
+                f"/network-instance default protocols bgp neighbor {neighbor['peer-address']} afi-safi ipv4-unicast export-policy [{' '.join(policies)}]"
+            )
+        self._srl_candidate(device_name, *commands)
 
-    def srl_bgp_prefix_withdrawn(
-        self: SupportsSRL, device_name: str, prefix: str
-    ) -> bool:
+    def srl_bgp_prefix_withdrawn(self, device_name: str, prefix: str) -> bool:
         """Return True when export-policy blocks ``prefix`` from BGP export."""
         network = ipaddress.ip_network(prefix, strict=False)
         prefix_str = str(network)
@@ -307,7 +506,7 @@ class SRLAPIMixin:
             device_name, "info from running network-instance default protocols bgp"
         )
         return (
-            NIKA_BGP_WITHDRAW in policy_output
+            BGP_EXPORT_POLICY in policy_output
             and prefix_str in policy_output
-            and NIKA_BGP_WITHDRAW in bgp_output
+            and BGP_EXPORT_POLICY in bgp_output
         )

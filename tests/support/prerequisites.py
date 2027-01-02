@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from typing import Any
+from uuid import uuid4
 
 
 def _docker_mod() -> Any | None:
@@ -28,21 +30,18 @@ def commands_available(*commands: str) -> bool:
     return all(shutil.which(command) for command in commands)
 
 
-def containerlab_prerequisites() -> bool:
-    return docker_available() and commands_available("clab", "gnmic")
-
-
-# Historical alias used by Containerlab API and pipeline tests.
-min3clos_prerequisites = containerlab_prerequisites
-
-
 def docker_image_available(image: str) -> bool:
     if not docker_available():
         return False
     docker = _docker_mod()
     assert docker is not None
     try:
-        return bool(docker.from_env().images.list(name=image))
+        client = docker.from_env()
+        if "@" in image:
+            # ``images.list`` does not match pinned ``repo:tag@digest`` refs.
+            client.images.get(image)
+            return True
+        return bool(client.images.list(name=image))
     except Exception:
         return False
 
@@ -70,26 +69,17 @@ def linux_vrf_available() -> bool:
     if forced == "1":
         return True
 
-    import subprocess
-
-    name = "nika_vrf_probe"
-    create = subprocess.run(
-        ["ip", "link", "add", name, "type", "vrf", "table", "110"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if create.returncode != 0:
+    name = f"nika_{uuid4().hex[:10]}"
+    for prefix in ([], ["sudo", "-n"]):
+        if prefix and not shutil.which("sudo"):
+            break
+        link = [*prefix, "ip", "link"]
         create = subprocess.run(
-            ["sudo", "-n", "ip", "link", "add", name, "type", "vrf", "table", "110"],
+            [*link, "add", name, "type", "vrf", "table", "110"],
             capture_output=True,
-            text=True,
             check=False,
         )
-    if create.returncode != 0:
-        return False
-    subprocess.run(["ip", "link", "del", name], capture_output=True, check=False)
-    subprocess.run(
-        ["sudo", "-n", "ip", "link", "del", name], capture_output=True, check=False
-    )
-    return True
+        if create.returncode == 0:
+            subprocess.run([*link, "del", name], check=True)
+            return True
+    return False

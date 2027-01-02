@@ -5,6 +5,7 @@ import json
 import typer
 
 from nika.cli.utils import env_id_from_lab, fmt_table
+from nika.utils.session_artifacts import FAILURE_NAME_KEY, FAILURE_NAMES_KEY
 
 session_app = typer.Typer(help="Active session management.")
 
@@ -16,17 +17,16 @@ def _failure_summary(session: dict) -> str:
     )
     if n_failures == 0:
         return "0"
+    failure_names = session.get(FAILURE_NAMES_KEY)
     if n_failures == 1:
-        problem_names = session.get("problem_names")
-        if isinstance(problem_names, list) and problem_names:
-            return str(problem_names[0])
+        if isinstance(failure_names, list) and failure_names:
+            return str(failure_names[0])
         injections = session.get("failure_injections", [])
         if len(injections) == 1:
-            return str(injections[0].get("problem_name", "—"))
+            return str(injections[0].get(FAILURE_NAME_KEY, "—"))
         return "1"
-    problem_names = session.get("problem_names")
-    if isinstance(problem_names, list) and len(problem_names) > 1:
-        return "+".join(str(name) for name in problem_names)
+    if isinstance(failure_names, list) and len(failure_names) > 1:
+        return "+".join(str(name) for name in failure_names)
     return str(n_failures)
 
 
@@ -90,10 +90,10 @@ def session_ps(
     SESSION ID  unique session identifier
     ENV ID      scenario name plus instance suffix (e.g. dc_clos_a1b2c3)
     STATUS      running | finished
-    FAILURES    problem name when there is one, otherwise record count
+    FAILURES    failure name when there is one, otherwise record count
     AGENTS      agent activity summary
     """
-    from nika.workflows.session.list import list_sessions
+    from nika.execution.sessions import list_sessions
 
     sessions = list_sessions(running_only=not all_sessions)
 
@@ -137,8 +137,8 @@ def session_inspect(
     injection records summarised below the main body. Pass ``--containers``
     to also list running Kathara devices in the session lab.
     """
-    from nika.workflows.session.containers import list_session_containers
-    from nika.workflows.session.inspect import inspect_session
+    from nika.execution.containers import list_session_containers
+    from nika.execution.sessions import inspect_session
 
     try:
         data, injections = inspect_session(session_id)
@@ -151,7 +151,7 @@ def session_inspect(
         typer.echo(
             f"\nfailure_injections  ({len(injections)} record{'s' if len(injections) != 1 else ''}):"
         )
-        hdr = ["IDX", "PROBLEM", "STATUS", "PARAMS"]
+        hdr = ["IDX", "FAILURE", "STATUS", "PARAMS"]
         fi_rows: list[list[str]] = []
         for i, inj in enumerate(injections):
             params_raw = inj.get("injection_params", {})
@@ -161,7 +161,7 @@ def session_inspect(
             fi_rows.append(
                 [
                     str(i),
-                    inj.get("problem_name", "—"),
+                    inj.get(FAILURE_NAME_KEY, "—"),
                     inj.get("status", "—"),
                     params_str,
                 ]
@@ -199,7 +199,7 @@ def session_containers(
     STATUS        container status (running, exited, …)
     NAMES         full Docker container name
     """
-    from nika.workflows.session.containers import list_session_containers
+    from nika.execution.containers import list_session_containers
 
     try:
         resolved_id, lab_name, container_rows = list_session_containers(session_id)
@@ -233,10 +233,18 @@ def session_close(
 
     The Kathará lab is undeployed, all failure records are marked ended,
     the runtime workdir is removed when present, and the runtime session
-    file is removed. Use ``nika session wipe`` to close every running session
-    and remove leftover Kathara, Containerlab, and runtime resources.
+    file is removed. A trial of a release that pins a benchmark engine is
+    torn down by that engine, started again from the image its run recorded.
+    Use ``nika session wipe`` to close every running session and remove
+    leftover Kathara, Containerlab, and runtime resources.
     """
-    from nika.workflows.session.close import close_session
+    from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.execution.session_close import close_session
+    from nika.utils.session_resolve import load_session_meta_for_close
+    from nika.utils.session_store import SessionStore
+    from nika.workflows.benchmark.engine_lifecycle import stop_recorded_trial
+
+    ensure_sandbox_hooks_registered()
 
     label = session_id if session_id else "the active session"
     if not yes:
@@ -248,11 +256,45 @@ def session_close(
             raise typer.Abort()
 
     try:
-        close_session(session_id=session_id)
+        store = SessionStore()
+        if session_id is None and store.list_running_sessions():
+            session_id = store.get_unique_running_session()["session_id"]
+        trial_dir = None
+        if session_id is not None:
+            try:
+                meta = load_session_meta_for_close(session_id, store=store)
+                trial_dir = meta.get("session_dir")
+            except FileNotFoundError:
+                trial_dir = _lab_host_trial_dir(session_id)
+        if session_id is None or not stop_recorded_trial(session_id, trial_dir):
+            close_session(session_id=session_id)
+            if trial_dir:
+                # A benchmark trial's run.json is the frontend's to finish.
+                from nika.workflows.benchmark.trial_record import stamp_trial_status
+
+                stamp_trial_status(trial_dir, "finished")
     except (FileNotFoundError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
     typer.echo(f"Closed: {label}")
+
+
+def _lab_host_trial_dir(session_id: str) -> str | None:
+    """Trial folder of a NIKA Remote lab host's session, as the agent host names it.
+
+    A trial that a benchmark engine runs on the lab host has no session record
+    on this host; the lab host's record names the folder in this host's results.
+    """
+    from nika.remote.config import is_remote_enabled
+
+    if not is_remote_enabled():
+        return None
+    from nika.remote.client import RemoteClient, RemoteError
+
+    try:
+        return RemoteClient().get_session(session_id).get("session_dir")
+    except RemoteError:
+        return None  # close_session reports the unknown session.
 
 
 @session_app.command("wipe")
@@ -264,12 +306,17 @@ def session_wipe(
     """Close all running sessions and wipe leftover lab resources.
 
     Every running session is closed (lab undeployed, failure records ended,
-    runtime workdir removed, runtime session file removed). Also runs
-    ``kathara wipe``, ``clab destroy --all``, and removes leftover files
-    under ``runtime/`` when session files are missing.
+    runtime workdir removed, runtime session file removed); trials of a
+    release that pins a benchmark engine close through that engine first.
+    Also runs ``kathara wipe``, ``clab destroy --all``, and removes leftover
+    files under ``runtime/`` when session files are missing.
     """
+    from nika.agents.sandbox.backend import ensure_sandbox_hooks_registered
+    from nika.execution.session_close import close_session
     from nika.utils.session_store import SessionStore
-    from nika.workflows.session.close import close_session
+    from nika.workflows.benchmark.engine_lifecycle import stop_recorded_trial
+
+    ensure_sandbox_hooks_registered()
 
     running = SessionStore().list_running_sessions()
     leftover = "leftover Kathara and Containerlab resources"
@@ -283,6 +330,11 @@ def session_wipe(
         )
         if not confirmed:
             raise typer.Abort()
+    for row in running:
+        try:
+            stop_recorded_trial(str(row["session_id"]), row.get("session_dir"))
+        except Exception as exc:  # noqa: BLE001 - the wipe below still runs
+            typer.echo(f"WARNING: could not close {row['session_id']}: {exc}")
     try:
         close_session(stop_all=True)
     except ValueError as exc:

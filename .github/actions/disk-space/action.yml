@@ -1,0 +1,34 @@
+name: Make room for lab images
+description: Remove preinstalled SDKs that NIKA does not use and optionally require 30 GiB free for Docker.
+
+inputs:
+  free:
+    description: Remove preinstalled SDKs and CodeQL on GitHub-hosted runners.
+    default: "true"
+  require:
+    description: Fail unless the Docker filesystem has 30 GiB free, which Kubernetes labs need to avoid DiskPressure evictions.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Free unused tools on the ephemeral runner
+      if: inputs.free == 'true' && runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        for dir in /usr/local/lib/android /usr/share/dotnet /usr/share/swift "$RUNNER_TOOL_CACHE/CodeQL"; do
+          sudo rm -rf "$dir" &
+        done
+        wait
+    - name: Show Docker disk space
+      shell: bash
+      env:
+        REQUIRE: ${{ inputs.require }}
+      run: |
+        docker_root=$(docker info --format '{{.DockerRootDir}}')
+        available=$(df -B1 --output=avail "$docker_root" | tail -n 1)
+        df -h "$docker_root"
+        if [ "$REQUIRE" = true ] && [ "$available" -lt 32212254720 ]; then
+          echo "::error::NIKA heavy labs require at least 30 GiB free on the Docker filesystem to avoid Kubernetes DiskPressure and pod eviction. Use a runner with more disk space."
+          exit 1
+        fi

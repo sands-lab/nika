@@ -1,72 +1,29 @@
-"""Codex CLI subprocess adapter for diagnosis/submission phases.
-
-Each ``CodexWorker`` instance drives one ``codex exec`` invocation inside an
-isolated, per-session workspace.  It handles:
-
-* **Workspace creation** – ``{session_dir}/codex_workspace/`` (git-initialised
-  so Codex is happy; safe to call multiple times).
-* **CODEX_HOME isolation** – a private ``.codex_home/`` inside the workspace is
-  used as ``CODEX_HOME``, so no files are written to ``~/.codex/``.
-  ``auth.json`` is sym-linked from the user's real ``~/.codex/auth.json`` so
-  that authentication still works.
-* **MCP server config** – ``config.toml`` in the isolated home contains only
-  the servers relevant to the current phase and scenario (selected by
-  :func:`~agent.utils.mcp_servers.select_diagnosis_servers`).
-* **Session ID propagation** – ``NIKA_SESSION_ID`` is injected into every MCP
-  server's ``env`` block, exactly as :class:`~agent.utils.mcp_servers.MCPServerConfig`
-  does for the LangChain path.
-* **Output capture** – the final assistant message is written by
-  ``--output-last-message``; JSONL events emitted via ``--json`` are streamed
-  line-by-line, logged to the host ``messages.jsonl`` (``trace_dir``) in real
-  time, and pretty-printed to the terminal via
-  :func:`~agent.utils.display.display_agent_event`.
-* **Step budget** – ``codex exec`` has no turn limit and reports usage only
-  once per ``codex exec`` turn, so the worker infers model responses from item
-  boundaries (:class:`_ResponseCounter`), logs one ``llm_end`` per response,
-  and stops Codex when a response past ``max_steps`` begins.
-"""
+"""Drive one Codex CLI phase and translate its JSONL stream into agent events."""
 
 import asyncio
 import json
-import os
-import subprocess
-import sys
+import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from agent.protocols import PHASES
-from agent.sandbox.sbx.auth import apply_codex_auth
-from agent.sandbox.sbx.client import run_sbx_checked
-from agent.sandbox.sbx.exec import exec_in_sandbox, sandbox_name_from_env
-from agent.utils.loggers import (
-    MessageLogger,
-    PendingToolCallTracker,
-    tool_event_payload,
+from agent.cli.codex.config import (
+    codex_env,
+    model_provider_id,
+    prepare_workspace,
+    provider_base_url,
+    validate_reasoning_effort,
+    write_mcp_config,
 )
-from agent.utils.mcp_client import load_session_mcp_config
-from agent.utils.provider_env import build_agent_subprocess_env, require_provider
-from agent.utils.skills import prepare_codex_workspace
-from agent.utils.two_phase import max_steps_report
-from agent.utils.usage import normalize_usage
+from agent.cli.model_budget import host_enforces_model_budget
+from agent.cli.worker_common import (
+    MaxStepsReached,
+    ResponseWorker,
+    parse_stdout_event,
+    run_cli,
+)
 
-REASONING_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh")
 DEFAULT_STALL_TIMEOUT_S = 300
 RECONNECT_STALL_TIMEOUT_S = 120
-
-
-def prepare_codex_subprocess_env(
-    *,
-    codex_home: str | Path,
-    provider: str,
-    agent_type: str = "cli.codex",
-    base: dict[str, str] | None = None,
-) -> dict[str, str]:
-    """Minimal env for ``codex exec`` with provider-mapped credentials only."""
-    env = build_agent_subprocess_env(
-        agent_type=agent_type, provider=require_provider(provider), base=base
-    )
-    env["CODEX_HOME"] = str(codex_home)
-    return env
 
 
 class CodexSubprocessStallError(Exception):
@@ -80,15 +37,11 @@ class CodexSubprocessStallError(Exception):
             if reconnect_failure
             else "no Codex progress"
         )
-        super().__init__(f"stalled after {stall_s}s without {reason}")
+        super().__init__(f"stalled after {stall_s}s: {reason}")
 
 
 class CodexFatalError(Exception):
     """Raised when Codex reports a non-retryable API/config failure."""
-
-
-class CodexMaxStepsReached(Exception):
-    """Raised when Codex starts a model response past ``max_steps``."""
 
 
 # Items that run a tool; their results go back to the model in a new response.
@@ -97,7 +50,7 @@ _TOOL_ITEM_TYPES = frozenset(
 )
 
 
-class _ResponseCounter:
+class _ResponseBoundary:
     """Infer model responses (LLM turns) from ``codex exec --json`` items.
 
     A response starts with the first item after all tool calls of the previous
@@ -108,7 +61,6 @@ class _ResponseCounter:
     """
 
     def __init__(self) -> None:
-        self.responses = 0
         self._pending_tools = 0
         self._awaiting_response = True
 
@@ -123,7 +75,6 @@ class _ResponseCounter:
         started = False
         if self._awaiting_response:
             self._awaiting_response = False
-            self.responses += 1
             started = True
         if item_type in _TOOL_ITEM_TYPES:
             if event_type == "item.started":
@@ -133,6 +84,12 @@ class _ResponseCounter:
                 if self._pending_tools == 0:
                     self._awaiting_response = True
         return started
+
+
+_HTTP_STATUS = re.compile(
+    r"\b(?:status(?: code)?|http)[:=]?\s*(\d{3})\b"
+    r"|\b(40[134])\s+(?:unauthorized|forbidden|not found)\b"
+)
 
 
 def _fatal_codex_error_message(event: dict) -> str | None:
@@ -146,8 +103,10 @@ def _fatal_codex_error_message(event: dict) -> str | None:
     if event_type == "error":
         message = str(event.get("message") or "")
     elif event_type == "turn.failed":
-        error = event.get("error") or {}
-        message = str(error.get("message") or event.get("message") or "")
+        error = event.get("error")
+        if isinstance(error, dict):
+            error = error.get("message")
+        message = str(error or event.get("message") or "")
     elif event_type == "item.completed":
         item = event.get("item") or {}
         message = str(item.get("message") or "") if item.get("type") == "error" else ""
@@ -158,15 +117,21 @@ def _fatal_codex_error_message(event: dict) -> str | None:
     lower = message.lower()
     if "defaulting to fallback metadata" in lower:
         return None
+    if "under-development features enabled" in lower:
+        return None  # warning about a feature this config enables on purpose
     if "does not exist or you do not have access" in lower:
-        return message
-    if "404" in lower and "not found" in lower and "model" in lower:
         return message
     if "invalid api key" in lower or "incorrect api key" in lower:
         return message
-    if "401" in lower or "unauthorized" in lower:
+    # Match HTTP statuses only as statuses: messages also carry paths and ids
+    # (e.g. a workspace named after the time 11:40:15 contains "401").
+    status = _HTTP_STATUS.search(lower)
+    code = int(status.group(1) or status.group(2)) if status else None
+    if code == 404 and "not found" in lower and "model" in lower:
         return message
-    if "403" in lower and ("forbidden" in lower or "access" in lower):
+    if code == 401 or "401 unauthorized" in lower:
+        return message
+    if code == 403 and ("forbidden" in lower or "access" in lower):
         return message
     return None
 
@@ -199,283 +164,27 @@ def _reconnect_transport_failed(event: dict) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
-# TOML helper
-# ---------------------------------------------------------------------------
+@dataclass(eq=False)
+class CodexWorker(ResponseWorker):
+    model: str | None = "gpt-5.4-mini"
+    stall_timeout: int = DEFAULT_STALL_TIMEOUT_S
+    workspace_name = "codex_workspace"
 
-
-def _codex_model_provider_id(provider: str | None) -> str | None:
-    """Return a non-reserved Codex provider id for custom/DeepSeek endpoints.
-
-    Built-in ids ``openai`` / ``ollama`` / ``lmstudio`` are reserved; Codex also
-    ignores ``OPENAI_BASE_URL`` for third-party hosts, so NIKA must register a
-    ``model_providers.*`` block and set ``model_provider`` to this id.
-    """
-    if not provider or not str(provider).strip():
-        return None
-    match str(provider).strip().lower():
-        case "custom":
-            return "nika_custom"
-        case "deepseek":
-            return "nika_deepseek"
-        case _:
-            return None
-
-
-def _codex_provider_base_url(provider: str | None) -> str:
-    """Resolve the Responses API base URL for a Codex custom/DeepSeek provider."""
-    from agent.utils.provider_env import (
-        DEEPSEEK_OPENAI_BASE_URL,
-        ENV_OPENAI_BASE_URL,
-        resolve_custom_base_url,
-    )
-
-    prov = (provider or "").strip().lower()
-    env_base = os.environ.get(ENV_OPENAI_BASE_URL, "").strip()
-    if prov == "deepseek":
-        return env_base or DEEPSEEK_OPENAI_BASE_URL
-    if prov == "custom":
-        return env_base or resolve_custom_base_url()
-    return env_base
-
-
-def _build_mcp_toml(
-    servers: dict,
-    *,
-    provider: str | None = None,
-    base_url: str | None = None,
-) -> str:
-    """Serialise Codex ``config.toml``: approvals, optional provider, MCP servers."""
-    lines: list[str] = [
-        'approval_policy = "never"',
-        'sandbox_mode = "workspace-write"',
-    ]
-    provider_id = _codex_model_provider_id(provider)
-    resolved_base = (base_url or "").strip() or _codex_provider_base_url(provider)
-    if provider_id and resolved_base:
-        lines.append(f'model_provider = "{provider_id}"')
-    lines.extend(
-        [
-            "",
-            "[sandbox_workspace_write]",
-            "network_access = true",
-            "",
-        ]
-    )
-    # Custom / local models often ignore Responses ``namespace`` tools and emit
-    # bare nested names (``exec_shell``). Without this feature Codex
-    # returns ``unsupported call: <short name>`` and never hits MCP.
-    # Keep this off for OpenAI-hosted models that already emit namespace calls.
-    if (provider or "").strip().lower() == "custom":
-        lines.extend(
-            [
-                "[features]",
-                "non_prefixed_mcp_tool_names = true",
-                "",
-            ]
-        )
-    if provider_id and resolved_base:
-        # Codex requires Responses wire_api; chat is rejected on current builds.
-        lines.extend(
-            [
-                f"[model_providers.{provider_id}]",
-                f'name = "{provider_id}"',
-                f'base_url = "{resolved_base}"',
-                'env_key = "OPENAI_API_KEY"',
-                'wire_api = "responses"',
-                "",
-            ]
-        )
-    for name, srv in servers.items():
-        lines.append(f"[mcp_servers.{name}]")
-        if srv.get("transport") == "http":
-            lines.append(f'url = "{srv["url"]}"')
-            # A troubleshooting run without its MCP tools can appear to finish
-            # normally while producing no submission.  Make that startup
-            # failure explicit instead of letting Codex continue tool-less.
-            lines.append("required = true")
-            lines.append('default_tools_approval_mode = "approve"')
-            headers: dict = srv.get("headers") or {}
-            if headers:
-                lines.append(f"\n[mcp_servers.{name}.http_headers]")
-                for k, v in headers.items():
-                    lines.append(f'{k} = "{v}"')
-        else:
-            lines.append(f'command = "{srv["command"]}"')
-            args_toml = "[" + ", ".join(f'"{a}"' for a in srv["args"]) + "]"
-            lines.append(f"args = {args_toml}")
-            lines.append('default_tools_approval_mode = "approve"')
-            env: dict = srv.get("env", {})
-            if env:
-                lines.append(f"\n[mcp_servers.{name}.env]")
-                for k, v in env.items():
-                    lines.append(f'{k} = "{v}"')
-        lines.append("")
-    return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# CodexWorker
-# ---------------------------------------------------------------------------
-
-
-class CodexWorker:
-    """Run one non-interactive ``codex exec`` invocation for a pipeline phase.
-
-    Parameters
-    ----------
-    session_id:
-        NIKA session identifier — resolves the session directory and is
-        propagated to MCP servers via ``NIKA_SESSION_ID``.
-    session_dir:
-        Absolute path to the session results directory.
-    phase:
-        One of :data:`~agent.protocols.PHASES` (``diagnosis`` or ``submission``).
-    model:
-        Codex model name forwarded to ``codex exec -m``.
-    reasoning_effort:
-        Optional Codex ``model_reasoning_effort`` override forwarded via
-        ``codex exec -c model_reasoning_effort=...``.
-    stall_timeout:
-        Kill the subprocess when no productive Codex events arrive for this
-        many seconds (default 300 s).  After reconnect exhaustion the limit
-        drops to :data:`RECONNECT_STALL_TIMEOUT_S`.  The wall-clock budget is
-        ``agent.timeout_sec``, applied to the whole agent run by
-        :func:`~agent.registry.run_agent`.
-    llm_provider:
-        Active LLM provider for credential mapping.
-    scenario_name:
-        Used by :func:`~agent.utils.mcp_servers.select_diagnosis_servers` to pick relevant servers.
-        Ignored for the submission phase (which always uses the task server).
-    max_steps:
-        LLM-turn budget for this phase (see :class:`_ResponseCounter`).
-    trace_dir:
-        Host directory for ``messages.jsonl`` (default: *session_dir*).
-    """
-
-    def __init__(
-        self,
-        session_id: str,
-        session_dir: str,
-        phase: str,
-        model: str = "gpt-5.4-mini",
-        reasoning_effort: str | None = None,
-        stall_timeout: int = DEFAULT_STALL_TIMEOUT_S,
-        scenario_name: str = "",
-        max_steps: int = 20,
-        *,
-        llm_provider: str,
-        stream_output: bool = True,
-        trace_dir: str | None = None,
-    ) -> None:
-        if phase not in PHASES:
-            raise ValueError(f"phase must be one of {PHASES}, got {phase!r}")
-        if (
-            reasoning_effort is not None
-            and reasoning_effort not in REASONING_EFFORT_LEVELS
-        ):
-            raise ValueError(
-                f"reasoning_effort must be one of {REASONING_EFFORT_LEVELS}, got {reasoning_effort!r}"
-            )
-
-        self.session_id = session_id
-        self.phase = phase
-        self.model = model
-        self.llm_provider = llm_provider
-        self.reasoning_effort = reasoning_effort
-        self.stall_timeout = stall_timeout
-        self.scenario_name = scenario_name
-        self.max_steps = max_steps
-        self._reconnect_failure_at: float | None = None
-        self._last_progress_at: float | None = None
-
-        self.session_dir = Path(session_dir)
-        self.workspace = self.session_dir / "codex_workspace"
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        validate_reasoning_effort(self.reasoning_effort)
+        self._host_model_budget = host_enforces_model_budget()
         self._codex_home = self.workspace / ".codex_home"
-        self._logger = MessageLogger(phase=phase, session_dir=trace_dir or session_dir)
-        self._stream_output = stream_output
-        self._agent_message_texts: list[str] = []
-        self._pending_tool_calls = PendingToolCallTracker()
-        self._responses = _ResponseCounter()
-        self._response_open = False
-        self._response_text: list[str] = []
-        self._response_reasoning: list[str] = []
 
-    # ------------------------------------------------------------------
-    # Workspace + isolated CODEX_HOME setup
-    # ------------------------------------------------------------------
+    def _reset_stream(self) -> None:
+        super()._reset_stream()
+        self._responses = _ResponseBoundary()
 
     def _setup_workspace(self) -> None:
-        self.workspace.mkdir(parents=True, exist_ok=True)
-        self._codex_home.mkdir(parents=True, exist_ok=True)
-
-        # Initialise a git repo so Codex doesn't complain.
-        if not (self.workspace / ".git").exists():
-            subprocess.run(
-                ["git", "init", "-q"],
-                cwd=self.workspace,
-                check=True,
-                capture_output=True,
-            )
-
-        # Populate auth.json from staged host auth, host symlink, or env API key.
-        apply_codex_auth(self._codex_home)
-
-        prepare_codex_workspace(self.workspace)
-        self._write_mcp_config()
-
-    def _write_mcp_config(self) -> None:
-        servers = load_session_mcp_config(
-            self.session_id,
-            self.scenario_name,
-            session_dir=self.session_dir,
-            phase=self.phase,
+        prepare_workspace(self.workspace, self._codex_home)
+        write_mcp_config(
+            self._codex_home, self.mcp_servers(), self.llm_provider, cli=True
         )
-        self._logger.log(
-            "mcp_config",
-            {"phase": self.phase, "servers": list(servers.keys())},
-        )
-        config_path = self._codex_home / "config.toml"
-        config_path.write_text(
-            _build_mcp_toml(servers, provider=self.llm_provider),
-            encoding="utf-8",
-        )
-        sandbox_name = sandbox_name_from_env()
-        if sandbox_name and self.llm_provider == "openai":
-            # sbx supplies the subscription route and proxy bearer in its native
-            # provider config. Merge those inside the VM when isolating CODEX_HOME;
-            # no host OAuth file or token is read or passed to the sandbox.
-            run_sbx_checked(
-                [
-                    "exec",
-                    sandbox_name,
-                    "python3",
-                    "-c",
-                    "import os, pathlib, sys\n"
-                    "native = pathlib.Path(os.environ.get('CODEX_HOME', "
-                    "str(pathlib.Path.home() / '.codex'))) / 'config.toml'\n"
-                    "target = pathlib.Path(sys.argv[1])\n"
-                    "if native.is_file() and native != target:\n"
-                    "    roots, providers, section = [], [], ''\n"
-                    "    for line in native.read_text().splitlines(keepends=True):\n"
-                    "        text = line.strip()\n"
-                    "        if text.startswith('['):\n"
-                    "            section = text\n"
-                    "        if not section and text.split('=', 1)[0].strip() "
-                    "in {'model_provider', 'forced_login_method'}:\n"
-                    "            roots.append(line)\n"
-                    "        elif section.startswith('[model_providers.'):\n"
-                    "            providers.append(line)\n"
-                    "    if providers:\n"
-                    "        target.write_text(''.join(roots) + target.read_text() "
-                    "+ '\\n' + ''.join(providers))\n",
-                    str(config_path),
-                ]
-            )
-
-    # ------------------------------------------------------------------
-    # Subprocess invocation
-    # ------------------------------------------------------------------
 
     async def run(self, prompt: str) -> str:
         """Execute ``codex exec`` and return the final assistant message.
@@ -488,21 +197,12 @@ class CodexWorker:
 
         output_file = self.workspace / f"{self.phase}_output.txt"
         output_file.unlink(missing_ok=True)
-        self._agent_message_texts = []
-        self._responses = _ResponseCounter()
-        self._response_open = False
-        self._response_text = []
-        self._response_reasoning = []
-
-        # Provider-mapped credentials only; override CODEX_HOME for isolation.
-        env = prepare_codex_subprocess_env(
-            codex_home=self._codex_home,
-            provider=self.llm_provider,
-        )
+        self._reset_stream()
+        env = codex_env(codex_home=self._codex_home)
 
         cmd = ["codex", "exec"]
-        provider_id = _codex_model_provider_id(self.llm_provider)
-        if provider_id and _codex_provider_base_url(self.llm_provider):
+        provider_id = model_provider_id(self.llm_provider)
+        if provider_id and provider_base_url(self.llm_provider):
             cmd += ["-c", f"model_provider={provider_id}"]
         if self.reasoning_effort is not None:
             cmd += ["-c", f"model_reasoning_effort={self.reasoning_effort}"]
@@ -520,27 +220,11 @@ class CodexWorker:
             prompt,
         ]
 
-        self._logger.log("prompt", {"text": prompt})
-        self._logger.log(
-            "subprocess_start",
-            {"command": " ".join(cmd[:6] + ["..."]), "phase": self.phase},
-        )
-
-        self._reconnect_failure_at = None
-        self._last_progress_at = None
-
+        self._log_command(cmd)
         try:
-            proc = await exec_in_sandbox(cmd, env=env, cwd=str(self.workspace))
-            returncode, stderr_text = await self._stream_subprocess(proc)
-        except CodexMaxStepsReached:
-            self._flush_response()
-            return max_steps_report(
-                self._logger,
-                max_steps=self.max_steps,
-                latest_text=next(
-                    (t for t in reversed(self._agent_message_texts) if t.strip()), ""
-                ),
-            )
+            returncode, stderr_text = await self._run_codex(cmd, env)
+        except MaxStepsReached:
+            return self._step_limit_report()
         except CodexFatalError as exc:
             self._logger.log(
                 "subprocess_fatal",
@@ -558,201 +242,66 @@ class CodexWorker:
             )
             return f"ERROR: {self.phase} phase {exc}"
         except FileNotFoundError:
-            self._logger.log(
-                "subprocess_error", {"error": "sbx binary not found in PATH"}
-            )
-            return "ERROR: 'sbx' not found in PATH — is Docker Sandboxes installed?"
-        # A response still open (e.g. no turn.completed on failure) keeps its step.
+            return self._missing_cli("codex")
+
         self._flush_response()
-
-        if returncode != 0:
-            recovered = self._resolved_phase_output(output_file)
-            if recovered:
-                self._logger.log(
-                    "subprocess_nonzero_recovered",
-                    {
-                        "phase": self.phase,
-                        "returncode": returncode,
-                        "output_length": len(recovered),
-                        "stderr": stderr_text[:500],
-                    },
-                )
-                if self._stream_output and stderr_text.strip():
-                    print(stderr_text, file=sys.stderr, flush=True)
-                return recovered
-            self._logger.log(
-                "subprocess_error",
-                {"returncode": returncode, "stderr": stderr_text[:2000]},
-            )
-            if self._stream_output and stderr_text.strip():
-                print(stderr_text, file=sys.stderr, flush=True)
-            return (
-                f"ERROR: {self.phase} phase exited with code {returncode}. "
-                f"stderr: {stderr_text[:400]}"
-            )
-
-        result = self._resolved_phase_output(output_file)
-        if result:
-            self._logger.log(
-                "subprocess_done", {"phase": self.phase, "output_length": len(result)}
-            )
-            return result
-
-        self._logger.log("subprocess_error", {"error": "output file not created"})
-        return f"ERROR: {self.phase} phase produced no output"
+        return self._report_exit(
+            returncode,
+            stderr_text,
+            self._resolved_phase_output(output_file),
+            empty_error="output file not created",
+        )
 
     def _resolved_phase_output(self, output_file: Path) -> str:
         """Prefer Codex ``--output-last-message``, else last streamed agent_message."""
-        if output_file.exists():
+        try:
             text = output_file.read_text(encoding="utf-8").strip()
-            if text:
-                return text
-        for text in reversed(self._agent_message_texts):
-            if text.strip():
-                return text.strip()
-        return ""
+        except OSError:
+            text = ""
+        return text or self._last_assistant_text
 
-    def _remaining_before_stall(self, loop: asyncio.AbstractEventLoop) -> float:
-        now = loop.time()
-        limits: list[float] = []
-        if self._last_progress_at is not None:
-            limits.append(self.stall_timeout - (now - self._last_progress_at))
-        if self._reconnect_failure_at is not None:
-            limits.append(
-                RECONNECT_STALL_TIMEOUT_S - (now - self._reconnect_failure_at)
-            )
-        if not limits:
-            return float("inf")
-        return min(limits)
-
-    def _raise_if_stalled(self, loop: asyncio.AbstractEventLoop) -> None:
-        now = loop.time()
-        if (
-            self._reconnect_failure_at is not None
-            and now - self._reconnect_failure_at > RECONNECT_STALL_TIMEOUT_S
-        ):
-            raise CodexSubprocessStallError(
-                stall_s=RECONNECT_STALL_TIMEOUT_S,
-                reconnect_failure=True,
-            )
-        if (
-            self._last_progress_at is not None
-            and now - self._last_progress_at > self.stall_timeout
-        ):
-            raise CodexSubprocessStallError(
-                stall_s=self.stall_timeout,
-                reconnect_failure=False,
-            )
-
-    def _track_codex_progress(
-        self, event: dict, loop: asyncio.AbstractEventLoop
-    ) -> None:
-        fatal = _fatal_codex_error_message(event)
-        if fatal is not None:
-            raise CodexFatalError(fatal)
-        if _reconnect_transport_failed(event):
-            if self._reconnect_failure_at is None:
-                self._reconnect_failure_at = loop.time()
-        if _is_productive_codex_event(event):
-            self._last_progress_at = loop.time()
-            self._reconnect_failure_at = None
-
-    async def _stream_subprocess(
-        self, proc: asyncio.subprocess.Process
-    ) -> tuple[int, str]:
-        """Read Codex stdout line-by-line until the process exits."""
-        stderr_chunks: list[bytes] = []
+    async def _run_codex(self, cmd: list[str], env: dict[str, str]) -> tuple[int, str]:
+        """Extend the watchdog only on productive events, including after reconnects."""
         loop = asyncio.get_running_loop()
-        self._last_progress_at = loop.time()
+        stall_at = loop.time() + self.stall_timeout
+        reconnect_at = None
+        timer = asyncio.timeout_at(stall_at)
 
-        async def _read_stderr() -> None:
-            assert proc.stderr is not None
-            while True:
-                chunk = await proc.stderr.read(4096)
-                if not chunk:
-                    break
-                stderr_chunks.append(chunk)
-
-        stderr_task = asyncio.create_task(_read_stderr())
+        def handle_line(raw: str) -> None:
+            nonlocal stall_at, reconnect_at
+            now = loop.time()
+            deadline = timer.when()
+            if deadline is not None and now >= deadline:
+                raise TimeoutError
+            event = parse_stdout_event(raw, stream_output=self.stream_output)
+            if event is None:
+                return
+            fatal = _fatal_codex_error_message(event)
+            if fatal is not None:
+                raise CodexFatalError(fatal)
+            if _is_productive_codex_event(event):
+                stall_at = now + self.stall_timeout
+                reconnect_at = None
+                timer.reschedule(stall_at)
+            elif _reconnect_transport_failed(event) and reconnect_at is None:
+                reconnect_at = now + RECONNECT_STALL_TIMEOUT_S
+                timer.reschedule(min(stall_at, reconnect_at))
+            self._log_codex_event(event)
 
         try:
-            assert proc.stdout is not None
-            while True:
-                self._raise_if_stalled(loop)
-
-                remaining = self._remaining_before_stall(loop)
-                read_timeout = None if remaining == float("inf") else max(remaining, 0)
-                try:
-                    line_bytes = await asyncio.wait_for(
-                        proc.stdout.readline(), timeout=read_timeout
-                    )
-                except TimeoutError:
-                    proc.kill()
-                    await proc.wait()
-                    self._raise_if_stalled(loop)
-                    raise CodexSubprocessStallError(
-                        stall_s=self.stall_timeout, reconnect_failure=False
-                    ) from None
-                except asyncio.CancelledError:
-                    # agent.timeout_sec expired: stop codex before unwinding.
-                    proc.kill()
-                    await proc.wait()
-                    raise
-
-                if not line_bytes:
-                    break
-
-                try:
-                    self._handle_stdout_line(
-                        line_bytes.decode("utf-8", errors="replace").rstrip("\n"),
-                        loop=loop,
-                    )
-                except (CodexFatalError, CodexMaxStepsReached):
-                    proc.kill()
-                    await proc.wait()
-                    raise
-        finally:
-            await stderr_task
-
-        returncode = await proc.wait()
-        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
-        return returncode, stderr_text
-
-    def _handle_stdout_line(
-        self,
-        raw: str,
-        *,
-        loop: asyncio.AbstractEventLoop | None = None,
-    ) -> None:
-        """Parse one stdout line, log it, and optionally print a summary."""
-        raw = raw.strip()
-        if not raw:
-            return
-        try:
-            event = json.loads(raw)
-        except json.JSONDecodeError:
-            if self._stream_output:
-                print(raw, flush=True)
-            return
-
-        if loop is not None:
-            self._track_codex_progress(event, loop)
-        self._log_codex_event(event)
-
-    def _flush_response(self, usage: Any | None = None) -> None:
-        """Write the open model response as one ``llm_end``."""
-        if not self._response_open:
-            return
-        payload: dict[str, Any] = {
-            "text": "\n".join(self._response_text),
-            "usage_metadata": normalize_usage(usage) if usage is not None else {},
-        }
-        if self._response_reasoning:
-            payload["reasoning_content"] = "\n\n".join(self._response_reasoning)
-        self._logger.log("llm_end", payload)
-        self._response_open = False
-        self._response_text = []
-        self._response_reasoning = []
+            async with timer:
+                return await run_cli(
+                    cmd, env=env, cwd=self.workspace, handle_line=handle_line
+                )
+        except TimeoutError:
+            deadline = timer.when()
+            if not timer.expired() and (deadline is None or loop.time() < deadline):
+                raise
+            reconnect = reconnect_at is not None and reconnect_at <= stall_at
+            raise CodexSubprocessStallError(
+                stall_s=RECONNECT_STALL_TIMEOUT_S if reconnect else self.stall_timeout,
+                reconnect_failure=reconnect,
+            ) from None
 
     def _log_codex_event(self, event: dict) -> None:
         event_type = event.get("type", "codex_event")
@@ -760,14 +309,7 @@ class CodexWorker:
         item_type = item.get("type")
 
         if self._responses.observe(event):
-            self._flush_response()
-            if self._responses.responses > self.max_steps:
-                raise CodexMaxStepsReached()
-            self._response_open = True
-            self._logger.log(
-                "llm_start",
-                {"model": {"name": self.model}, "response": self._responses.responses},
-            )
+            self._start_response(host_budget=self._host_model_budget)
 
         # Canonical tool_* for MCP and shell — avoid raw item.* tool mirrors.
         if item_type == "mcp_tool_call":
@@ -785,7 +327,7 @@ class CodexWorker:
             if event_type == "item.completed" and item_type == "agent_message":
                 text = str(item.get("text") or "").strip()
                 if text:
-                    self._agent_message_texts.append(text)
+                    self._last_assistant_text = text
                     self._response_text.append(text)
             elif event_type == "item.completed" and item_type == "reasoning":
                 text = str(item.get("text") or "").strip()
@@ -795,32 +337,16 @@ class CodexWorker:
     def _log_mcp_tool_item(self, event_type: str, item: dict) -> None:
         tool = str(item.get("tool", ""))
         item_id = item.get("id")
+        arguments = item.get("arguments")
         if event_type == "item.started":
-            self._logger.log(
-                "tool_start",
-                self._pending_tool_calls.register(
-                    name=tool,
-                    input=item.get("arguments"),
-                    tool_call_id=item_id,
-                ),
-            )
+            self._start_tool(tool, item_id, arguments)
             return
         if event_type != "item.completed":
             return
         if item.get("error") is not None:
-            resolved = self._pending_tool_calls.resolve(
-                name=tool,
-                tool_call_id=item_id,
-                input=item.get("arguments"),
-            )
             self._logger.log(
                 "tool_error",
-                tool_event_payload(
-                    name=tool or resolved.get("name") or None,
-                    input=resolved.get("input") or item.get("arguments"),
-                    tool_call_id=item_id,
-                    output=str(item.get("error")),
-                ),
+                self._resolve_tool(tool, item_id, arguments, output=str(item["error"])),
             )
             return
         result = item.get("result")
@@ -836,43 +362,17 @@ class CodexWorker:
                 output = json.dumps(result, ensure_ascii=False)
         else:
             output = str(result or "")
-        resolved = self._pending_tool_calls.resolve(
-            name=tool,
-            tool_call_id=item_id,
-            input=item.get("arguments"),
-        )
-        self._logger.log(
-            "tool_end",
-            tool_event_payload(
-                name=tool or resolved.get("name") or None,
-                input=resolved.get("input") or item.get("arguments"),
-                tool_call_id=item_id,
-                output=output,
-                output_type="tool_result",
-            ),
-        )
+        self._finish_tool(tool, item_id, arguments, output)
 
     def _log_command_execution_item(self, event_type: str, item: dict) -> None:
         item_id = item.get("id")
         command = item.get("command")
         tool_input = {"command": command} if command is not None else None
         if event_type == "item.started":
-            self._logger.log(
-                "tool_start",
-                self._pending_tool_calls.register(
-                    name="bash",
-                    input=tool_input,
-                    tool_call_id=item_id,
-                ),
-            )
+            self._start_tool("bash", item_id, tool_input)
             return
         if event_type != "item.completed":
             return
-        resolved = self._pending_tool_calls.resolve(
-            name="bash",
-            tool_call_id=item_id,
-            input=tool_input,
-        )
         output = item.get("aggregated_output")
         if output is None:
             output = ""
@@ -880,17 +380,10 @@ class CodexWorker:
         failed = item.get("status") == "failed" or (
             exit_code is not None and exit_code != 0
         )
-        payload = tool_event_payload(
-            name=resolved.get("name") or "bash",
-            input=resolved.get("input") or tool_input,
-            tool_call_id=item_id,
-            output=str(output),
-            output_type="tool_result",
+        self._finish_tool(
+            "bash",
+            item_id,
+            tool_input,
+            str(output),
+            error=f"exit_code={exit_code}" if failed else None,
         )
-        if failed:
-            self._logger.log(
-                "tool_error",
-                {**payload, "error": f"exit_code={exit_code}"},
-            )
-        else:
-            self._logger.log("tool_end", payload)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from nika.net_env.net_env_pool import (
@@ -36,12 +38,24 @@ def test_isp_rpki_abilene_named_scenario() -> None:
     )
 
 
-def test_min3clos_defaults_to_containerlab_without_explicit_backend() -> None:
-    env = get_net_env_instance("min3clos")
-    assert env.backend == "containerlab"
-    assert type(env).__name__ == "ContainerlabMin3Clos"
-
-
-def test_isp_defaults_to_kathara_without_explicit_backend() -> None:
-    env = get_net_env_instance("isp_abilene", igp="ospf", bgp_mode="ebgp")
-    assert env.backend == "kathara"
+@pytest.mark.parametrize(
+    ("scenario", "options", "backend"),
+    [
+        ("min3clos", {}, "containerlab"),
+        ("dc_clos", {"topo_size": "s"}, "kathara"),
+        ("isp_abilene", {"igp": "ospf", "bgp_mode": "ebgp"}, "kathara"),
+        ("k8s_lab", {}, "kathara"),
+    ],
+)
+def test_default_backend_and_inventory_are_available_offline(
+    scenario, options, backend
+):
+    with patch(
+        "Kathara.manager.Kathara.Kathara.get_instance",
+        side_effect=AssertionError("Offline construction contacted Docker"),
+    ):
+        env = get_net_env_instance(scenario, **options)
+        assert env.backend == backend
+        assert env.get_topology()
+        if scenario == "min3clos":
+            assert type(env).__name__ == "ContainerlabMin3Clos"

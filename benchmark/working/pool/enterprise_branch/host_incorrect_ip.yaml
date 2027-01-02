@@ -4,29 +4,64 @@ failure:
   fault_type: host_incorrect_ip
   cases:
   - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: br1_corp_pc
     root_causes:
     - resource:
         kind: interface
         node: br1_corp_pc
+        name: eth0
+      fault_type: host_incorrect_ip
+  - topo_size: s
+    device_profile: iosxr
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: dc2_corp_pc
+    root_causes:
+    - resource:
+        kind: interface
+        node: dc2_corp_pc
+        name: eth0
+      fault_type: host_incorrect_ip
+  - topo_size: s
+    device_profile: routeros
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: hq_corp_pc
+    root_causes:
+    - resource:
+        kind: interface
+        node: hq_corp_pc
         name: eth0
       fault_type: host_incorrect_ip
   - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
-      host_name: br1_corp_pc
+      host_name: dc2_srv
     root_causes:
     - resource:
         kind: interface
-        node: br1_corp_pc
+        node: dc2_srv
         name: eth0
       fault_type: host_incorrect_ip
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
-      host_name: br1_corp_pc
+      host_name: br8_corp_pc2
     root_causes:
     - resource:
         kind: interface
-        node: br1_corp_pc
+        node: br8_corp_pc2
         name: eth0
       fault_type: host_incorrect_ip

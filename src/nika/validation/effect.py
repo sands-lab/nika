@@ -39,8 +39,14 @@ class FailureEffectContract(BaseModel):
     failure: str = Field(min_length=1)
     expected_change: tuple[EffectExpectation, ...] = ()
     must_preserve: tuple[str, ...] = ()
+    required_sanity: str | None = None
     supported: bool = True
     reason: str | None = None
+
+    def has_required_sanity(self, report: ValidationReport) -> bool:
+        return self.required_sanity is None or any(
+            check.check == self.required_sanity for check in report.sanity
+        )
 
 
 class FailureEffectReport(BaseModel):
@@ -56,8 +62,8 @@ class FailureEffectReport(BaseModel):
     reason: str | None = None
 
     def write(self, path: str) -> None:
-        from pathlib import Path
         import json
+        from pathlib import Path
 
         Path(path).write_text(
             json.dumps(self.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
@@ -66,13 +72,13 @@ class FailureEffectReport(BaseModel):
 
 
 def build_failure_effect_contract(
-    problem: Any, baseline: ValidationContract
+    instance: Any, baseline: ValidationContract
 ) -> FailureEffectContract:
     """Build an effect contract from failure-declared class metadata."""
-    failure = str(getattr(problem, "root_cause_name", type(problem).__name__))
-    protocol = getattr(problem, "effect_protocol", None)
-    property_name = getattr(problem, "effect_property", None)
-    params = getattr(problem, "_resolved_params", None)
+    failure = str(getattr(instance, "root_cause_name", type(instance).__name__))
+    protocol = getattr(instance, "effect_protocol", None)
+    property_name = getattr(instance, "effect_property", None)
+    params = getattr(instance, "resolved_params", None)
     node = getattr(params, "host_name", None)
     if (protocol is None and property_name is None) or not node:
         return FailureEffectContract(
@@ -81,6 +87,8 @@ def build_failure_effect_contract(
             reason="failure has no Batfish-modeled effect declaration",
         )
 
+    preserved = ()
+    required_sanity = None
     if property_name == "reachability":
         # Only prefix destinations are broken by a missing advertisement: the
         # failure node stops originating a designed prefix. Endpoint destinations
@@ -104,8 +112,13 @@ def build_failure_effect_contract(
             and intent.adjacency.protocol == protocol
             and node in {intent.adjacency.local_node, intent.adjacency.remote_node}
         ]
+        if intents and hasattr(instance, "effect_intents"):
+            affected = instance.effect_intents(node, intents)
+            preserved = tuple(i.id for i in intents if i not in affected)
+            intents = affected
+            required_sanity = getattr(instance, "effect_required_sanity", None)
         from_state, to_state = "established", "not_established"
-    if not intents:
+    if not intents and not preserved:
         return FailureEffectContract(
             failure=failure,
             supported=False,
@@ -113,6 +126,8 @@ def build_failure_effect_contract(
         )
     return FailureEffectContract(
         failure=failure,
+        must_preserve=preserved,
+        required_sanity=required_sanity,
         expected_change=tuple(
             EffectExpectation(
                 intent=intent.id,
@@ -142,7 +157,7 @@ def compare_failure_effect(
             must_preserve=effect.must_preserve,
             reason=effect.reason,
         )
-    if any(report is None for report in (healthy_static, faulty_static)):
+    if healthy_static is None or faulty_static is None:
         return FailureEffectReport(
             failure=effect.failure,
             status="UNSUPPORTED",
@@ -157,6 +172,19 @@ def compare_failure_effect(
             expected_change=effect.expected_change,
             must_preserve=effect.must_preserve,
             reason="runtime healthy/faulty reports are required",
+        )
+
+    if any(
+        check.status != "passed"
+        for report in (healthy_static, faulty_static)
+        for check in report.sanity
+    ) or not effect.has_required_sanity(faulty_static):
+        return FailureEffectReport(
+            failure=effect.failure,
+            status="FAIL",
+            expected_change=effect.expected_change,
+            must_preserve=effect.must_preserve,
+            reason="Batfish sanity failed or required fault evidence is missing",
         )
 
     expectations = list(effect.expected_change)
@@ -291,24 +319,26 @@ def _observation(
 
 
 def run_failure_effect_validation(
-    *, problem: Any, contract: ValidationContract, artifact_dir: str
+    *, failure: Any, contract: ValidationContract, artifact_dir: str
 ) -> FailureEffectReport:
-    """Validate one injected ISP failure against static and runtime evidence."""
+    """Validate one injected failure against static and runtime evidence."""
     from pathlib import Path
 
     root = Path(artifact_dir)
-    effect = build_failure_effect_contract(problem, contract)
+    effect = build_failure_effect_contract(failure, contract)
     healthy_static = _load_report(root / "batfish-validation.json")
     healthy_runtime = _load_report(root / "validation-results.json")
     faulty_static: ValidationReport | None = None
     faulty_runtime: ValidationReport | None = None
 
     if effect.supported:
-        faulty_runtime = _faulty_runtime_report(problem, contract)
+        faulty_runtime = failure.net_env.fault_contract_report(
+            failure.runtime, contract
+        )
         if faulty_runtime is not None:
             faulty_runtime.write(str(root / FAULTY_RUNTIME_FILENAME))
         if healthy_static is not None:
-            faulty_static = _faulty_batfish_report(problem, contract, root)
+            faulty_static = _faulty_batfish_report(failure, contract, root)
 
     report = compare_failure_effect(
         effect,
@@ -329,49 +359,20 @@ def _load_report(path: Any) -> ValidationReport | None:
     return ValidationReport.load(target) if target.is_file() else None
 
 
-def _faulty_runtime_report(
-    problem: Any, contract: ValidationContract
-) -> ValidationReport | None:
-    if getattr(problem, "lab_backend", None) != "kathara":
-        return None
-    from nika.workflows.benchmark.isp_options import is_isp_scenario
-
-    if not is_isp_scenario(contract.scenario):
-        return None
-    from nika.net_env.isp.kathara.verify import verify_isp_contract
-
-    return verify_isp_contract(
-        problem.runtime, contract=contract, plan=problem.net_env.plan
-    )
-
-
 def _faulty_batfish_report(
-    problem: Any, contract: ValidationContract, root: Any
+    failure: Any, contract: ValidationContract, root: Any
 ) -> ValidationReport | None:
-    from nika.workflows.benchmark.isp_options import is_isp_scenario
-
-    if getattr(problem, "lab_backend", None) != "kathara" or not is_isp_scenario(
-        contract.scenario
-    ):
+    snapshot = failure.net_env.batfish_snapshot(
+        contract,
+        root / "failure-effect",
+        runtime=failure.runtime,
+        expectations=failure.effect_snapshot_expectations(),
+    )
+    if snapshot is None:
         return None
     from nika.validation.batfish.service import ensure_batfish_service
-    from nika.validation.batfish.snapshot import build_isp_snapshot
     from nika.validation.batfish.verifier import BatfishVerifier
 
-    env = problem.net_env
-    configs = dict(env.deployment_configs)
-    for node in env.plan.nodes:
-        content = problem.runtime.exec(node.device_name, "cat /etc/frr/frr.conf")
-        if not content or str(content).startswith("[TIMEOUT]"):
-            return None
-        configs[node.device_name] = str(content)
-    snapshot = build_isp_snapshot(
-        root=root / "failure-effect",
-        contract=contract,
-        plan=env.plan,
-        traffic=env.traffic,
-        deployment_configs=configs,
-    )
     ensure_batfish_service()
     report = BatfishVerifier().verify(contract, snapshot)
     report.write(root / FAULTY_BATFISH_FILENAME)

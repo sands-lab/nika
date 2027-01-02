@@ -2,17 +2,56 @@
 
 from __future__ import annotations
 
+import shlex
+from collections.abc import Sequence
+
 from nika.net_env.utils.kathara.docker_files.docker_images import image_exists
-
-# Cisco licensing blocks redistributing / auto-building this image like nika/*.
-IMAGE = "ios-xr/xrd-control-plane:26.2.1"
-
-CONFIG_FILE_PATH = "disk0:/startup-config.cfg"
-XR_ZTP_DISABLE_ENV = "XR_ZTP_ENABLE=0"
+from nika.platforms.iosxr.common import (
+    CONFIG_FILE_PATH,
+    XR_ENTRYPOINT,
+    XR_ZTP_DISABLE_ENV,
+    XRD_MEMORY,
+    iosxr_interface,
+)
+from nika.platforms.iosxr.common import IMAGE as IMAGE
 
 # Startup scripts run inside the container shell; double-quoted xr_cli args are fine.
 _CLI_COMMAND = '/pkg/bin/xr_cli "{command}"'
 _ZTP_APPLY_COMMAND = "/bin/bash -c 'source /pkg/bin/ztp_helper.sh; xrapply {file}'"
+
+
+def configure_xrd_router(
+    lab,
+    machine,
+    config: str,
+    linux_interfaces: Sequence[str],
+) -> None:
+    """Make a Kathara machine boot XRd and apply ``config`` once XR is up.
+
+    The machine keeps its name and links; ``linux_interfaces`` are the data
+    ports XR takes over, named as :func:`iosxr_interface` maps them.
+    """
+    data_interfaces = [name for name in linux_interfaces if name != "lo"]
+    if not data_interfaces:
+        raise ValueError("XRd requires an Ethernet data interface")
+    machine.update_meta({"image": IMAGE, "mem": XRD_MEMORY, "cpus": 1.0})
+    machine.add_meta("privileged", True)
+    machine.add_meta("ipv6", True)
+    machine.add_meta("entrypoint", XR_ENTRYPOINT)
+    machine.add_meta(
+        "env",
+        build_xr_interfaces_env(
+            *((name, iosxr_interface(name)) for name in data_interfaces)
+        ),
+    )
+    machine.add_meta("env", XR_ZTP_DISABLE_ENV)
+    machine.create_file_from_string(config, CONFIG_FILE_PATH)
+    lab.create_file_from_list(
+        build_xr_startup_script(
+            CONFIG_FILE_PATH, wait_iface=iosxr_interface(data_interfaces[0])
+        ),
+        f"{machine.name}.startup",
+    )
 
 
 def build_xr_interfaces_env(*linux_to_xr: tuple[str, str]) -> str:
@@ -29,49 +68,49 @@ def build_xr_startup_script(
     *,
     wait_iface: str,
 ) -> list[str]:
-    """Kathara ``.startup`` lines: wait for XR, then ``xrapply`` with netns retries."""
-    check_cmd_1 = (
-        _CLI_COMMAND.format(command="show run")
-        + " | egrep -e 'No configuration change' -e 'No such file or directory'"
+    """Kathara startup: wait for XR, then retry failed native configuration calls.
+
+    XR is ready when its CLI lists ``wait_iface``. Its configuration stays
+    uncommitted until ``xrapply`` runs, so readiness cannot wait for a commit.
+    """
+    ready_cmd = (
+        _CLI_COMMAND.format(command="show ipv4 interface brief")
+        + f" | grep -q '^{wait_iface} '"
     )
-    check_cmd_2 = (
-        _CLI_COMMAND.format(command=f"sh ip interface {wait_iface}")
-        + " | egrep -e 'ipv4 protocol is Down'"
-    )
-    check_cmd_3 = (
-        _CLI_COMMAND.format(command=f"sh ipv6 interface {wait_iface}")
-        + " | egrep -e 'ipv6 protocol is Down'"
+    wait_ready = "\n".join(
+        [
+            "for _xr_wait in $(seq 1 300); do",
+            f"  {ready_cmd} && break",
+            "  sleep 3",
+            "done",
+        ]
     )
 
-    # xrapply can fail with "Cannot open network namespace" before XR creates
-    # the "xrnns" netns; retry until that specific error clears.
+    # Namespace initialization can fail with multiple native error strings.
+    # Retry the failed operation based on its exit status, not one message.
     apply_cmd = _ZTP_APPLY_COMMAND.format(file=config_path)
     apply_with_retry = "\n".join(
         [
             "apply_ok=0",
             "for _xr_apply_try in $(seq 1 40); do",
-            f"  _xr_apply_out=$({apply_cmd} 2>&1)",
-            '  echo "$_xr_apply_out"',
-            '  if ! echo "$_xr_apply_out" | grep -q "Cannot open network namespace"; then',
+            f"  if _xr_apply_out=$({apply_cmd} 2>&1); then",
+            '    echo "$_xr_apply_out"',
             "    apply_ok=1",
             "    break",
             "  fi",
+            '  echo "$_xr_apply_out"',
             "  sleep 3",
             "done",
-            '[[ "$apply_ok" -eq 1 ]] || echo "ERROR: xrapply did not succeed after retries"',
+            '[[ "$apply_ok" -eq 1 ]] || { echo "ERROR: xrapply did not succeed after retries"; exit 1; }',
         ]
     )
 
     return [
         "pgrep xrd-startup; while [[ $? -eq 0 ]]; do sleep 3; pgrep xrd-startup; done",
-        check_cmd_1,
-        f"while [[ $? -eq 0 ]]; do sleep 3; {check_cmd_1}; done",
-        check_cmd_2,
-        f"while [[ $? -eq 0 ]]; do sleep 3; {check_cmd_2}; done",
-        check_cmd_3,
-        f"while [[ $? -eq 0 ]]; do sleep 3; {check_cmd_3}; done",
+        wait_ready,
         "source /pkg/bin/ztp_helper.sh; ztp_disable; ztp_kill_all; killall -9 pyztp2",
         apply_with_retry,
+        f"rm -f -- {shlex.quote(config_path)}",
     ]
 
 

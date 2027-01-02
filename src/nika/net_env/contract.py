@@ -10,7 +10,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-PropertyType = Literal["reachability", "isolation", "waypoint", "adjacency"]
+PropertyType = Literal[
+    "reachability",
+    "isolation",
+    "waypoint",
+    "adjacency",
+    "bgp_route",
+    "route_policy",
+    "route_next_hops",
+]
 IntentLevel = Literal["required", "optional"]
 ResultStatus = Literal["passed", "failed", "skipped", "unsupported", "error"]
 
@@ -31,7 +39,7 @@ class NetworkEntity(ContractModel):
     node: str | None = None
 
     @model_validator(mode="after")
-    def validate_address(self) -> "NetworkEntity":
+    def validate_address(self) -> NetworkEntity:
         if self.kind == "prefix":
             if self.address is None:
                 raise ValueError("prefix entities require an IPv4 prefix")
@@ -53,7 +61,7 @@ class SelectorCatalog(ContractModel):
     groups: dict[str, tuple[str, ...]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def validate_references(self) -> "SelectorCatalog":
+    def validate_references(self) -> SelectorCatalog:
         names = [entity.name for entity in self.entities]
         if len(names) != len(set(names)):
             raise ValueError("selector catalog entity names must be unique")
@@ -84,10 +92,13 @@ class SelectorCatalog(ContractModel):
 class TrafficSelector(ContractModel):
     ip_version: Literal[4] = 4
     protocol: Literal["ipv4", "icmp", "tcp", "udp"] = "ipv4"
+    round_trip: bool = False
     destination_port: int | None = Field(default=None, ge=1, le=65535)
 
     @model_validator(mode="after")
-    def validate_port(self) -> "TrafficSelector":
+    def validate_port(self) -> TrafficSelector:
+        if self.round_trip and self.protocol != "icmp":
+            raise ValueError("Round-trip packet checks currently require ICMP")
         if self.protocol in {"tcp", "udp"} and self.destination_port is None:
             raise ValueError("TCP and UDP selectors require destination_port")
         if self.destination_port is not None and self.protocol not in {"tcp", "udp"}:
@@ -100,7 +111,7 @@ class PathConstraint(ContractModel):
     must_avoid: tuple[str, ...] = ()
 
     @model_validator(mode="after")
-    def validate_nodes(self) -> "PathConstraint":
+    def validate_nodes(self) -> PathConstraint:
         overlap = set(self.must_traverse) & set(self.must_avoid)
         if overlap:
             raise ValueError(
@@ -112,7 +123,7 @@ class PathConstraint(ContractModel):
 
 
 class AdjacencyExpectation(ContractModel):
-    protocol: Literal["bgp", "ospf"]
+    protocol: Literal["bgp", "ospf", "isis"]
     local_node: str
     remote_node: str
     local_address: str
@@ -121,12 +132,27 @@ class AdjacencyExpectation(ContractModel):
     remote_asn: int | None = Field(default=None, ge=1, le=4_294_967_295)
     update_source: str | None = None
     session_type: Literal["ibgp", "ebgp"] | None = None
+    route_reflector_client: bool | None = None
     ospf_area: str | None = None
+    isis_level: Literal[2] | None = None
+    local_interface: str | None = None
+    remote_interface: str | None = None
     local_router_id: str | None = None
     remote_router_id: str | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def default_isis_level(cls, values):
+        if (
+            isinstance(values, dict)
+            and values.get("protocol") == "isis"
+            and "isis_level" not in values
+        ):
+            return {**values, "isis_level": 2}
+        return values
+
     @model_validator(mode="after")
-    def validate_protocol_fields(self) -> "AdjacencyExpectation":
+    def validate_protocol_fields(self) -> AdjacencyExpectation:
         if self.protocol == "bgp":
             if self.local_asn is None or self.remote_asn is None:
                 raise ValueError("BGP adjacency requires local_asn and remote_asn")
@@ -141,14 +167,94 @@ class AdjacencyExpectation(ContractModel):
                 self.remote_asn,
                 self.update_source,
                 self.session_type,
+                self.route_reflector_client,
             )
         ):
-            raise ValueError("OSPF adjacency cannot define BGP fields")
-        if self.protocol == "ospf":
+            raise ValueError("Link-state adjacency cannot define BGP fields")
+        if self.protocol == "isis" and self.isis_level != 2:
+            raise ValueError("IS-IS adjacency requires the supported explicit Level 2")
+        if self.protocol != "isis" and self.isis_level is not None:
+            raise ValueError("Only IS-IS adjacency may define isis_level")
+        if self.protocol == "isis" and self.ospf_area is not None:
+            raise ValueError("IS-IS adjacency cannot define ospf_area")
+        if self.protocol == "isis" and (
+            not self.local_interface or not self.remote_interface
+        ):
+            raise ValueError(
+                "IS-IS adjacency requires both physical interface identities"
+            )
+        if self.protocol in {"ospf", "isis"}:
             if self.local_router_id is None or self.remote_router_id is None:
-                raise ValueError("OSPF adjacency requires local and remote router IDs")
+                raise ValueError(
+                    "Link-state adjacency requires local and remote router IDs"
+                )
             IPv4Address(self.local_router_id)
             IPv4Address(self.remote_router_id)
+        return self
+
+
+class BgpRouteExpectation(ContractModel):
+    node: str
+    prefix: str
+    exit_asn: int | None = Field(default=None, ge=1, le=4294967295)
+    origin_asn: int | None = Field(default=None, ge=1, le=4294967295)
+    # False: no such route; with origin_asn, none originated in that AS.
+    present: bool = True
+    # True checks the best path; False checks every path the router accepted.
+    selected: bool = True
+
+    @model_validator(mode="after")
+    def validate_prefix(self) -> BgpRouteExpectation:
+        IPv4Network(self.prefix)
+        if not self.present and self.exit_asn is not None:
+            raise ValueError("An absent BGP route cannot constrain its exit AS")
+        return self
+
+    def satisfied_by(self, paths) -> bool:
+        """Check the selected AS paths, each a sequence of ASNs, origin last."""
+        paths = [[str(asn) for asn in path] for path in paths]
+        origin = [str(self.origin_asn)]
+        if not self.present:
+            if self.origin_asn is None:
+                return not paths
+            return not any(path[-1:] == origin for path in paths)
+        matching = [
+            path
+            for path in paths
+            if (self.exit_asn is None or path[:1] == [str(self.exit_asn)])
+            and (self.origin_asn is None or path[-1:] == origin)
+        ]
+        # Every best path must match; among accepted paths, one suffices.
+        return bool(matching) and (not self.selected or len(matching) == len(paths))
+
+
+class RoutePolicyExpectation(ContractModel):
+    node: str
+    peer: str
+    remote_address: str
+    prefix: str
+    permit: bool
+
+    @model_validator(mode="after")
+    def validate_addresses(self) -> RoutePolicyExpectation:
+        IPv4Network(self.prefix)
+        IPv4Address(self.remote_address)
+        return self
+
+
+class RouteNextHopsExpectation(ContractModel):
+    vrf: str = Field(default="default", pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
+    node: str
+    prefix: str
+    next_hops: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_routes(self):
+        IPv4Network(self.prefix)
+        for address in self.next_hops:
+            IPv4Address(address)
+        if len(set(self.next_hops)) != len(self.next_hops):
+            raise ValueError("Expected next hops must be distinct")
         return self
 
 
@@ -156,24 +262,75 @@ class ValidationIntent(ContractModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]*$")
     description: str = Field(min_length=1)
     property: PropertyType
-    expected: Literal["reachable", "unreachable", "path_compliant", "established"]
+    expected: Literal[
+        "reachable",
+        "unreachable",
+        "path_compliant",
+        "established",
+        "selected",
+        "absent",
+        "policy_compliant",
+        "next_hops_match",
+    ]
     level: IntentLevel = "required"
     source: NetworkEntity | None = None
     destination: NetworkEntity | None = None
     traffic: TrafficSelector | None = None
     path: PathConstraint | None = None
     adjacency: AdjacencyExpectation | None = None
+    bgp_route: BgpRouteExpectation | None = None
+    route_policy: RoutePolicyExpectation | None = None
+    route_next_hops: RouteNextHopsExpectation | None = None
 
     @model_validator(mode="after")
-    def validate_property_shape(self) -> "ValidationIntent":
+    def validate_property_shape(self) -> ValidationIntent:
         expected_by_property = {
             "reachability": "reachable",
             "isolation": "unreachable",
             "waypoint": "path_compliant",
             "adjacency": "established",
+            "bgp_route": "absent"
+            if self.bgp_route and not self.bgp_route.present
+            else "selected",
+            "route_policy": "policy_compliant",
+            "route_next_hops": "next_hops_match",
         }
         if self.expected != expected_by_property[self.property]:
             raise ValueError(f"expected state does not match {self.property}")
+        if self.property in {"bgp_route", "route_policy", "route_next_hops"}:
+            if getattr(self, self.property) is None or any(
+                value is not None
+                for value in (
+                    self.source,
+                    self.destination,
+                    self.traffic,
+                    self.path,
+                    self.adjacency,
+                )
+            ):
+                raise ValueError(
+                    "Routing requirements need only their typed routing expectation."
+                )
+            if (
+                sum(
+                    value is not None
+                    for value in (
+                        self.bgp_route,
+                        self.route_policy,
+                        self.route_next_hops,
+                    )
+                )
+                != 1
+            ):
+                raise ValueError("A routing requirement has exactly one expectation.")
+            return self
+        if any(
+            value is not None
+            for value in (self.bgp_route, self.route_policy, self.route_next_hops)
+        ):
+            raise ValueError(
+                "Flow and adjacency requirements cannot contain routing expectations."
+            )
         if self.property == "adjacency":
             if self.adjacency is None or any(
                 value is not None
@@ -199,7 +356,7 @@ class ValidationContract(ContractModel):
     intents: tuple[ValidationIntent, ...]
 
     @model_validator(mode="after")
-    def validate_intent_ids(self) -> "ValidationContract":
+    def validate_intent_ids(self) -> ValidationContract:
         ids = [intent.id for intent in self.intents]
         if len(ids) != len(set(ids)):
             raise ValueError("intent IDs must be unique")
@@ -224,7 +381,7 @@ class ValidationContract(ContractModel):
         return target
 
     @classmethod
-    def load(cls, path: str | Path) -> "ValidationContract":
+    def load(cls, path: str | Path) -> ValidationContract:
         return cls.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
@@ -238,7 +395,7 @@ class ValidationResult(ContractModel):
     duration_ms: float = Field(ge=0)
 
     @model_validator(mode="after")
-    def validate_support_status(self) -> "ValidationResult":
+    def validate_support_status(self) -> ValidationResult:
         if self.supported == (self.status == "unsupported"):
             raise ValueError("unsupported status must match supported=false")
         return self
@@ -285,7 +442,7 @@ class ValidationReport(ContractModel):
         *,
         sanity: Iterable[ValidationSanityResult] = (),
         metadata: dict[str, Any] | None = None,
-    ) -> "ValidationReport":
+    ) -> ValidationReport:
         rows = tuple(results)
         sanity_rows = tuple(sanity)
         levels = {intent.id: intent.level for intent in contract.intents}
@@ -340,7 +497,7 @@ class ValidationReport(ContractModel):
         return target
 
     @classmethod
-    def load(cls, path: str | Path) -> "ValidationReport":
+    def load(cls, path: str | Path) -> ValidationReport:
         return cls.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 

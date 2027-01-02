@@ -1,12 +1,13 @@
 """Leaderboard submission: template and pack+validate+submit."""
 
+import json
 from pathlib import Path
-from typing import Optional
+from typing import Literal
 
 import typer
 
 from nika.config import ENV_RESULT_DIR
-from nika.workflows.leaderboard.hf_remote import DEFAULT_TRAJECTORIES_REPO
+from nika.release.hf_remote import DEFAULT_TRAJECTORIES_REPO
 from nika.workflows.leaderboard.remote import DEFAULT_LEADERBOARD_REPO
 
 leaderboard_app = typer.Typer(
@@ -14,21 +15,113 @@ leaderboard_app = typer.Typer(
 )
 
 
+_RELEASE_SOURCE_HELP = (
+    "Release files to check against: 'official' reads the published release reference "
+    "on GitHub; 'local' reads this checkout, for offline checks only."
+)
+
+
 @leaderboard_app.command("validate")
 def leaderboard_validate(
     package: Path = typer.Argument(..., help="Scores package directory to validate."),
+    trajectories: Path | None = typer.Option(
+        None,
+        "--trajectories",
+        help="Paired trajectories directory; otherwise use an existing sibling.",
+    ),
+    audit_out: Path | None = typer.Option(
+        None, "--audit-out", help="Write the recomputed trajectory audit JSON."
+    ),
+    audit_repo: Path | None = typer.Option(
+        None, "--audit-repo", help="NIKA checkout for source-backed audit checks."
+    ),
+    fetch_trajectories: bool = typer.Option(
+        False,
+        "--fetch-trajectories",
+        help="Download paired trajectories at an immutable Hub revision before validation.",
+    ),
+    traj_repo: str = typer.Option(
+        DEFAULT_TRAJECTORIES_REPO,
+        "--traj-repo",
+        help="Trajectories dataset repository.",
+    ),
+    release_source: Literal["official", "local"] = typer.Option(
+        "official", "--release-source", help=_RELEASE_SOURCE_HELP
+    ),
+    output_format: Literal["text", "json", "markdown"] = typer.Option(
+        "text",
+        "--format",
+        help="Report format: 'json' and 'markdown' print the full report to stdout.",
+    ),
 ) -> None:
-    """Validate a scores package locally or in leaderboard GitHub CI."""
+    """Validate a scores package locally or in leaderboard GitHub CI.
+
+    Exits with status 1 when the package has errors, in every format.
+    """
+    import tempfile
+    from contextlib import ExitStack
+
     from nika.workflows.leaderboard.validate import validate_leaderboard_submission
 
-    report = validate_leaderboard_submission(package)
-    for warning in report.warnings:
-        typer.secho(warning, fg=typer.colors.YELLOW, err=True)
+    if fetch_trajectories and trajectories is not None:
+        raise typer.BadParameter("Choose --trajectories or --fetch-trajectories.")
+    with ExitStack() as cleanup:
+        source = None
+        if fetch_trajectories:
+            import yaml
+
+            from nika.audit.fetch import TrajectoryFetchError
+            from nika.audit.fetch import fetch_trajectories as fetch
+            from nika.workflows.leaderboard.schema import PackageIdentity
+
+            identity = PackageIdentity.model_validate(
+                yaml.safe_load((package / "results" / "identity.yaml").read_text())
+            )
+            downloaded = Path(
+                cleanup.enter_context(tempfile.TemporaryDirectory(prefix="nika-audit-"))
+            )
+            try:
+                trajectories = fetch(
+                    package.name, identity.benchmark.version, downloaded, repo=traj_repo
+                )
+            except TrajectoryFetchError as exc:
+                typer.secho(
+                    f"Trajectory audit not run: {exc}", fg=typer.colors.RED, err=True
+                )
+                raise typer.Exit(code=1) from exc
+            source = json.loads((downloaded / "fetch-source.json").read_text())
+        report = validate_leaderboard_submission(
+            package,
+            release_source=release_source,
+            trajectories_dir=trajectories,
+            audit_repo=audit_repo,
+        )
+        if report.audit is not None and source is not None:
+            report.audit["trajectory_source"] = source
+    if audit_out is not None and report.audit is not None:
+        from nika.audit.runner import write_report
+
+        write_report(report.audit, audit_out)
+    if output_format == "json":
+        typer.echo(json.dumps(report.to_dict(package=str(package)), indent=2))
+    elif output_format == "markdown":
+        typer.echo(report.render_markdown(package=str(package)), nl=False)
+    else:
+        if report.audit is not None:
+            from nika.audit.runner import render_markdown
+
+            typer.echo(render_markdown(report.audit))
+        for issue in sorted(report.issues, key=lambda i: i.severity == "error"):
+            color = (
+                typer.colors.RED if issue.severity == "error" else typer.colors.YELLOW
+            )
+            typer.secho(issue.render_text(), fg=color, err=True)
+        if report.reference is not None:
+            typer.echo(f"Validated against {report.reference.describe()}", err=True)
+        if report.ok:
+            typer.echo(f"Validated scores package: {package}")
     if not report.ok:
-        for error in report.errors:
-            typer.secho(error, fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
-    typer.echo(f"Validated scores package: {package}")
 
 
 @leaderboard_app.command("template")
@@ -51,34 +144,58 @@ def leaderboard_template(
 
 @leaderboard_app.command("submit")
 def leaderboard_submit(
-    result_dir: Optional[str] = typer.Option(
+    result_dir: str | None = typer.Option(
         None,
         "--result_dir",
         envvar=ENV_RESULT_DIR,
         help="Finished official release-run directory (contains run.json + trials/).",
     ),
-    submission: Optional[Path] = typer.Option(
+    submission: Path | None = typer.Option(
         None,
         "--submission",
         help="Directory with edited metadata.yaml + README.md "
         "(see `nika leaderboard template`).",
     ),
-    name: Optional[str] = typer.Option(
+    name: str | None = typer.Option(
         None,
         "--name",
-        help="Entry name; use with --authors instead of --submission.",
+        help="Entry name; use with --authors and --email instead of --submission.",
     ),
-    authors: Optional[str] = typer.Option(
+    authors: str | None = typer.Option(
         None,
         "--authors",
         help="Authors for an automatically generated submission.",
+    ),
+    email: str | None = typer.Option(
+        None,
+        "--email",
+        help="Contact email for maintainers; use with --name and --authors. "
+        "Encrypted so only the NIKA maintainers can read it.",
     ),
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
         help="Pack and validate locally without creating remote PRs.",
     ),
-    out: Optional[Path] = typer.Option(
+    hf_model: str | None = typer.Option(
+        None,
+        "--hf-model",
+        help="Hugging Face repo (org/name) of the open-weight model the run served. "
+        "Default: the run's model when it is a Hugging Face ID.",
+    ),
+    hf_revision: str | None = typer.Option(
+        None,
+        "--hf-revision",
+        help="Commit, branch, or tag of --hf-model that the run served; "
+        "recorded as a commit SHA. Default: the latest revision at submit time.",
+    ),
+    proprietary: bool = typer.Option(
+        False,
+        "--proprietary",
+        help="The run's custom endpoint served a proprietary model; "
+        "record no Hugging Face repo.",
+    ),
+    out: Path | None = typer.Option(
         None,
         "--out",
         help="Output scores package directory "
@@ -116,26 +233,29 @@ def leaderboard_submit(
         "--skip-trajectories",
         help="Do not open a Hugging Face trajectories PR.",
     ),
-    title: Optional[str] = typer.Option(
+    title: str | None = typer.Option(
         None,
         "--title",
         help="GitHub pull request title (default: Add submission <package>).",
     ),
-    body: Optional[str] = typer.Option(
+    body: str | None = typer.Option(
         None,
         "--body",
-        help="GitHub pull request body (default: short auto-generated summary).",
+        help="Replace the GitHub PR summary. The submission rules link is appended.",
+    ),
+    release_source: Literal["official", "local"] = typer.Option(
+        "official", "--release-source", help=_RELEASE_SOURCE_HELP
     ),
 ) -> None:
     """Pack, validate, and open GitHub (scores) + HF (trajectories) PRs.
 
     Pack or validate failures print an error and exit before any remote submit.
     """
+    from nika.workflows.benchmark.display import quiet_third_party_logging
     from nika.workflows.leaderboard.submit import (
         LeaderboardSubmitError,
         submit_leaderboard_package,
     )
-    from nika.workflows.benchmark.display import quiet_third_party_logging
     from nika.workflows.leaderboard.validate import LeaderboardValidateError
 
     # Importing the benchmark stack turns on INFO logging; keep Hub/httpx
@@ -143,9 +263,7 @@ def leaderboard_submit(
     quiet_third_party_logging()
 
     if not result_dir:
-        raise typer.BadParameter(
-            "--result_dir is required (or set nika.result_dir in config/nika.yaml)"
-        )
+        raise typer.BadParameter("--result_dir is required (or set NIKA_RESULT_DIR)")
 
     try:
         result = submit_leaderboard_package(
@@ -153,7 +271,11 @@ def leaderboard_submit(
             submission_dir=submission,
             name=name,
             authors=authors,
+            email=email,
             dry_run=dry_run,
+            hf_model=hf_model,
+            hf_revision=hf_revision,
+            proprietary=proprietary,
             out_dir=out,
             repo=repo,
             draft=draft,
@@ -163,12 +285,15 @@ def leaderboard_submit(
             skip_github=skip_github,
             skip_trajectories=skip_trajectories,
             traj_repo=traj_repo,
+            release_source=release_source,
         )
     except (LeaderboardSubmitError, LeaderboardValidateError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
     typer.echo(f"Packed scores package: {result.package_dir}")
+    if result.hf_model:
+        typer.echo(f"Hugging Face model: {result.hf_model}")
     if result.trajectories_dir is not None:
         typer.echo(f"Packed trajectories package: {result.trajectories_dir}")
     if dry_run:

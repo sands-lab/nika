@@ -1,0 +1,137 @@
+scenario:
+  name: k8s_lab
+failure:
+  fault_type: bgp_ttl_security_mismatch
+  cases:
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1_1
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1_1
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1_2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1_2
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2_1
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2_1
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2_2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2_2
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1_1
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1_1
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1_2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1_2
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2_1
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2_1
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2_2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2_2
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1_1
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1_1
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_1_2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_1_2
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2_1
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2_1
+      fault_type: bgp_ttl_security_mismatch
+  - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
+    inject:
+      host_name: leaf_2_2
+    root_causes:
+    - resource:
+        kind: node
+        node: leaf_2_2
+      fault_type: bgp_ttl_security_mismatch

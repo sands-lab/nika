@@ -1,0 +1,18 @@
+{
+  "digest": "3507ba48d3af85204b448031efc3ddc5e8a850213feef9b1c079b41f2bc04491",
+  "netlab": "26.10",
+  "routers": [
+    "atlam5",
+    "atlang",
+    "chinng",
+    "dnvrng",
+    "hstnng",
+    "iplsng",
+    "kscyng",
+    "losang",
+    "nycmng",
+    "snvang",
+    "sttlng",
+    "washng"
+  ]
+}

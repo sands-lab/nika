@@ -7,12 +7,63 @@ failure:
     igp: isis
     bgp_mode: none
     rpki: false
-    backend: kathara
-    device_profile: frr
+    backend: containerlab
+    device_profile: sonic
+    traffic:
+      pattern: gravity
+      load_mbps: 1.0
     inject:
-      host_name: atlam5
+      host_name: losang
     root_causes:
     - resource:
         kind: node
-        node: atlam5
+        node: losang
+      fault_type: icmp_frag_needed_filter_misconfiguration
+  - topo_size: s
+    igp: isis
+    bgp_mode: none
+    rpki: false
+    backend: kathara
+    device_profile: frr
+    traffic:
+      pattern: gravity
+      load_mbps: 1.0
+    inject:
+      host_name: snvang
+    root_causes:
+    - resource:
+        kind: node
+        node: snvang
+      fault_type: icmp_frag_needed_filter_misconfiguration
+  - topo_size: s
+    igp: isis
+    bgp_mode: none
+    rpki: false
+    backend: kathara
+    device_profile: iosxr
+    traffic:
+      pattern: gravity
+      load_mbps: 1.0
+    inject:
+      host_name: iplsng
+    root_causes:
+    - resource:
+        kind: node
+        node: iplsng
+      fault_type: icmp_frag_needed_filter_misconfiguration
+  - topo_size: s
+    igp: isis
+    bgp_mode: none
+    rpki: false
+    backend: kathara
+    device_profile: routeros
+    traffic:
+      pattern: gravity
+      load_mbps: 1.0
+    inject:
+      host_name: atlang
+    root_causes:
+    - resource:
+        kind: node
+        node: atlang
       fault_type: icmp_frag_needed_filter_misconfiguration

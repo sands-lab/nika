@@ -15,12 +15,12 @@ from nika.mcp.k8s.client import (
     reset_client,
     resolve_kubeconfig_path,
 )
-from nika.run_config.loader import reset_run_config, set_run_config
-from nika.run_config.schema import RunConfig
 from nika.mcp.registry import (
     K8S_MCP_SERVER,
     select_diagnosis_servers,
 )
+from nika.run_config.loader import set_run_config
+from nika.run_config.schema import RunConfig
 
 pytestmark = pytest.mark.unit
 
@@ -42,15 +42,11 @@ class TestK8sMcpSelection:
 
     def test_kubectl_only_skips_k8s_mcp(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("NIKA_K8S_ACCESS", raising=False)
-        reset_run_config()
         set_run_config(
             RunConfig.model_validate({"nika": {"k8s": {"access": "kubectl_only"}}})
         )
-        try:
-            servers = select_diagnosis_servers("k8s_lab", backend="kathara")
-            assert K8S_MCP_SERVER not in servers
-        finally:
-            reset_run_config()
+        servers = select_diagnosis_servers("k8s_lab", backend="kathara")
+        assert K8S_MCP_SERVER not in servers
 
 
 class TestResolveKubeconfig:

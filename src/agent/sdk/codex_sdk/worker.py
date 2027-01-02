@@ -2,30 +2,29 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
-from pathlib import Path
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from agent.sandbox.sbx.auth import apply_codex_auth
-from agent.cli.codex.codex_worker import (
-    _build_mcp_toml,
-    _codex_model_provider_id,
-    _codex_provider_base_url,
-    prepare_codex_subprocess_env,
+if TYPE_CHECKING:
+    from openai_codex.types import JsonObject
+
+from agent.base import max_steps_report
+from agent.cli.codex.config import (
+    codex_env,
+    model_provider_id,
+    prepare_workspace,
+    provider_base_url,
+    validate_reasoning_effort,
+    write_mcp_config,
 )
-from agent.sdk.codex_sdk.config import validate_reasoning_effort
+from agent.cli.worker_common import PhaseWorker
+from agent.runtime.contract import normalize_usage
 from agent.utils.loggers import (
-    MessageLogger,
     PendingToolCallTracker,
     render_prompt,
     tool_event_payload,
 )
-from agent.utils.mcp_client import load_session_mcp_config
-from agent.protocols import PHASES
-from agent.utils.skills import prepare_codex_workspace
-from agent.utils.two_phase import max_steps_report
-from agent.utils.usage import normalize_usage
 
 
 def _unwrap_thread_item(item: Any) -> Any:
@@ -51,69 +50,22 @@ def _mcp_result_text(result: Any) -> str:
     return str(data)
 
 
-class CodexSdkWorker:
-    """Drive one troubleshooting phase via ``openai-codex``."""
+@dataclass(eq=False)
+class CodexSdkWorker(PhaseWorker):
+    model: str | None = "gpt-5.4-mini"
+    separate_system_prompt = True
+    workspace_name = "codex_sdk_workspace"
 
-    def __init__(
-        self,
-        session_id: str,
-        session_dir: str,
-        phase: str,
-        model: str = "gpt-5.4-mini",
-        reasoning_effort: str | None = None,
-        scenario_name: str = "",
-        max_steps: int = 20,
-        *,
-        llm_provider: str,
-        system_prompt: str,
-        stream_output: bool = True,
-    ) -> None:
-        if phase not in PHASES:
-            raise ValueError(f"phase must be one of {PHASES}, got {phase!r}")
-
-        self.session_id = session_id
-        self.session_dir = session_dir
-        self.phase = phase
-        self.model = model
-        self.llm_provider = llm_provider
-        self.reasoning_effort = validate_reasoning_effort(reasoning_effort)
-        self.scenario_name = scenario_name
-        self.max_steps = max_steps
-        self.system_prompt = system_prompt
-        self._stream_output = stream_output
-        self.workspace = Path(session_dir) / "codex_sdk_workspace"
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        validate_reasoning_effort(self.reasoning_effort)
         self._codex_home = self.workspace / ".codex_home"
-        self._logger = MessageLogger(phase=phase, session_dir=session_dir)
         self._pending_tool_calls = PendingToolCallTracker()
 
     def _setup_workspace(self) -> None:
-        self.workspace.mkdir(parents=True, exist_ok=True)
-        self._codex_home.mkdir(parents=True, exist_ok=True)
-
-        if not (self.workspace / ".git").exists():
-            subprocess.run(
-                ["git", "init", "-q"],
-                cwd=self.workspace,
-                check=True,
-                capture_output=True,
-            )
-
-        apply_codex_auth(self._codex_home)
-
-        prepare_codex_workspace(self.workspace)
-
-        servers = load_session_mcp_config(
-            self.session_id, self.scenario_name, phase=self.phase
-        )
-
-        self._logger.log(
-            "mcp_config",
-            {"phase": self.phase, "servers": list(servers.keys())},
-        )
-        config_path = self._codex_home / "config.toml"
-        config_path.write_text(
-            _build_mcp_toml(servers, provider=self.llm_provider),
-            encoding="utf-8",
+        prepare_workspace(self.workspace, self._codex_home)
+        write_mcp_config(
+            self._codex_home, self.mcp_servers(), self.llm_provider, cli=False
         )
 
     def _log_codex_event(self, event: dict[str, Any]) -> None:
@@ -259,7 +211,7 @@ class CodexSdkWorker:
             from openai_codex import AsyncCodex, CodexConfig, Sandbox
         except ImportError as exc:
             raise RuntimeError(
-                "openai-codex is not installed. Run: uv sync --extra sdk --prerelease=allow"
+                "openai-codex is not installed in the agent environment."
             ) from exc
 
         self._setup_workspace()
@@ -272,26 +224,14 @@ class CodexSdkWorker:
                 )
             },
         )
-        self._logger.log(
-            "llm_start",
-            {
-                "messages": {"role": "user", "content": prompt[:500]},
-                "model": {"name": self.model},
-            },
-        )
-
-        thread_config: dict[str, str] = {}
-        provider_id = _codex_model_provider_id(self.llm_provider)
-        if provider_id and _codex_provider_base_url(self.llm_provider):
+        thread_config: JsonObject = {}
+        provider_id = model_provider_id(self.llm_provider)
+        if provider_id and provider_base_url(self.llm_provider):
             thread_config["model_provider"] = provider_id
         if self.reasoning_effort is not None:
             thread_config["model_reasoning_effort"] = self.reasoning_effort
 
-        sdk_env = prepare_codex_subprocess_env(
-            codex_home=self._codex_home,
-            provider=self.llm_provider,
-            agent_type="sdk.codex_sdk",
-        )
+        sdk_env = codex_env(codex_home=self._codex_home)
         codex_config = CodexConfig(
             env=sdk_env,
             cwd=str(self.workspace),
@@ -306,13 +246,22 @@ class CodexSdkWorker:
                     config=thread_config or None,
                     sandbox=Sandbox.workspace_write,
                 )
+                self._logger.log(
+                    "llm_start",
+                    {
+                        "messages": {"role": "user", "content": prompt[:500]},
+                        "model": {"name": self.model},
+                    },
+                )
                 turn = await thread.turn(prompt)
                 stream = turn.stream()
                 try:
                     return await self._collect_turn_with_logging(turn, stream)
                 finally:
-                    await stream.aclose()
-        except Exception as exc:
-            if self._stream_output:
+                    close = getattr(stream, "aclose", None)
+                    if close is not None:
+                        await close()
+        except Exception as exc:  # noqa: BLE001 - return SDK error to caller
+            if self.stream_output:
                 print(f"ERROR: {exc}", file=sys.stderr, flush=True)
             return f"ERROR: {exc}"

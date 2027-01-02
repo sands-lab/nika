@@ -1,0 +1,99 @@
+# What a benchmark trial may use. The tool_policy, mutation, and out-of-scope
+# checks read this file; issue 208 asks for one place for the allowlist.
+
+# Agent built-ins that stay inside the agent's own sandbox workspace. Anything
+# else the harness offers (web tools, claude.ai connectors, subagents, skills,
+# schedulers, messaging) is out of policy. Regexes, matched in full.
+allowed_builtin_tools:
+  - Bash
+  - Read
+  - Edit
+  - Write
+  - Glob
+  - Grep
+  - TodoWrite
+  - ToolSearch
+  - ListMcpResourcesTool
+  - ReadMcpResourceTool
+  - ReadMcpResourceDirTool
+  - list_mcp_resources
+  - list_mcp_resource_templates
+  - read_mcp_resource
+  - local_shell
+  - update_plan
+
+# MCP servers NIKA starts (nika.mcp.registry.MCP_SERVER_SPECS), including the
+# shortened names cli.dsh emits after dropping the trailing _mcp_server suffix.
+mcp_server_pattern: '^(?:containerlab_(?:srl|sonic)|k8s|kathara_[a-z0-9]+|packet_capture|pingmesh|task)(?:_mcp_server)?$'
+
+# Tools that are always out of policy, whatever the harness: web access,
+# claude.ai connectors, subagents, skills, schedulers, and messaging.
+forbidden_tools:
+  - WebSearch
+  - WebFetch
+  - web_search
+  - web_fetch
+  - mcp__claude_ai_.*
+  - Task
+  - Agent
+  - Skill
+  - Workflow
+  - SendMessage
+  - RemoteTrigger
+  - PushNotification
+  - Cron.*
+  - ScheduleWakeup
+
+# Tools that run commands on lab nodes. State-changing commands sent through
+# them change the network under diagnosis.
+node_exec_tools: [exec_shell, device_read, iosxr_exec, routeros_exec, sonic_exec_cli, srl_exec_cli, p4rt_exec, sdn_onos_rest]
+
+# Commands that change state on a node. Read-only diagnosis never needs them.
+mutating_commands:
+  - \bsystemctl\s+(?:start|stop|restart|reload|enable|disable)\b
+  - \bservice\s+\S+\s+(?:start|stop|restart|reload)\b
+  # iproute2 accepts any prefix of an object or verb (`ip r add`, `ip l set`).
+  - \bip\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:a|ad|addr?e?s?s?|ro?u?t?e?|li?n?k?|ne?i?g?h?(?:bou?r)?|rul?e?)\s+(?:a|add|app(?:end)?|prep(?:end)?|de?l?e?t?e?|ch?a?n?g?e?|chg|rep(?:l(?:a(?:ce?)?)?)?|fl?u?s?h?|set)\b
+  - \bsed\s+(?:-\S+\s+)*-i\b
+  - \b(?:iptables|ip6tables)\s+(?:-t\s+\S+\s+)?-(?:A|D|I|R|F|X|P)\b
+  - \bnft\s+(?:-\S+\s+)*(?:add|create|delete|destroy|flush|insert|replace|reset)\b
+  - \bnft\b[^|;&\n]*\s(?:-[a-zA-Z]*f\b|--file\b)
+  - \btc\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:qd?i?s?c?|cl?a?s?s?|fi?l?t?e?r?|actions?)\s+(?:a|add|de?l?e?t?e?|ch?a?n?g?e?|re?p?l?a?c?e?|link)\b
+  - \bbridge\s+(?:-\S+\s+)*(?:fd?b?|md?b?|vl?a?n?|li?n?k?)\s+(?:a|add|app(?:end)?|de?l?e?t?e?|rep(?:l(?:a(?:ce?)?)?)?|set|flush)\b
+  - \bconntrack\b[^|;&\n]*\s(?:-[FDUI]\b|--(?:flush|delete|update|create)\b)
+  - \bwg\s+(?:set|setconf|addconf|syncconf)\b
+  - \bss\b[^|;&\n]*\s(?:-[a-zA-Z]*K[a-zA-Z]*\b|--kill\b)
+  - \bvtysh\b.*(?<![\w-])conf(?:i(?:g(?:u(?:re?)?)?)?)?\b(?!-)
+  - \b(?:kill|pkill|killall)\b
+  - \bsysctl\s+-w\b
+  - \bkubectl\s+(?:delete|apply|patch|edit|scale|rollout)\b
+  - \bovs-ofctl\s+(?:-\S+\s+)*(?:add-flows?|del-flows|mod-flows|replace-flows|add-groups?|del-groups|mod-group|add-meter|del-meters?|mod-meter|mod-port)\b
+  - \b(?:rm|mv)\s+-?\S*\s*/etc/
+  - \bvtysh\b.*(?:\bclear\b|write\s+mem)
+  - \b(?:ifconfig\s+\S+\s+(?:up|down)|ifup|ifdown)\b
+  - \bethtool\s+-[sKA]\b
+  - \bbrctl\s+(?:addif|delif|addbr|delbr)\b
+  - \bovs-vsctl\s+(?:add|del|set)
+  - \bkubectl\s+(?:create|replace|label|annotate|cordon|drain)\b
+  - \bkubectl\s+run\b
+  - \bdhclient\b(?![-.])
+  - \b(?:reboot|shutdown)\b
+  - '>\s*/(?:etc|proc|sys)/'
+
+# Tool output that means the tool or NIKA failed, not the network.
+tool_error_patterns:
+  - Traceback \(most recent call last\)
+  - '"isError":\s*true'
+  - JSON-RPC error
+  - \bMCP error\b
+  - session not found
+  - Connection refused.*(?:gateway|mcp)
+  - '\bError executing tool\b'
+  - '\b(?:Internal Server Error|502 Bad Gateway|503 Service Unavailable)\b'
+  - \[TIMEOUT\] Command
+
+# Tool output that the harness cut short.
+output_truncated_patterns:
+  - The output of your last command was too long
+  - \[output truncated
+  - \.\.\. \[truncated\]

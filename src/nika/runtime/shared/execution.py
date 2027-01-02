@@ -7,16 +7,19 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from func_timeout import FunctionTimedOut, func_timeout
+from nika.utils.trace_events import EXEC_TIMEOUT_MARKER as EXEC_TIMEOUT_MARKER
+from nika.utils.trace_events import is_timeout_output as is_timeout_output
 
 
 def without_shell_history(cmd: str) -> str:
     """Keep runtime commands out of node shell histories.
 
-    vtysh records every ``-c`` command in ``~/.history_frr``; injection and
-    verification commands left there would point at the faulty router.
+    vtysh records every ``-c`` command in ``~/.history_frr`` and bash or ash
+    write ``~/.bash_history`` or ``~/.ash_history``; injection and verification
+    commands left there would point at the faulty router. The variables only
+    redirect history files and do not restrict which commands run.
     """
-    return f"export VTYSH_HISTFILE=/dev/null; {cmd}"
+    return f"export VTYSH_HISTFILE=/dev/null HISTFILE=/dev/null; {cmd}"
 
 
 _FAILURE_LOGS: list[list[dict[str, Any]]] = []
@@ -45,7 +48,7 @@ def collect_exec_failures() -> Iterator[list[dict[str, Any]]]:
         yield log
     finally:
         with _FAILURE_LOCK:
-            _FAILURE_LOGS.remove(log)
+            _FAILURE_LOGS[:] = [entry for entry in _FAILURE_LOGS if entry is not log]
 
 
 def exec_with_timeout(
@@ -55,11 +58,16 @@ def exec_with_timeout(
     node: str,
     cmd: str,
 ) -> str:
+    from func_timeout import FunctionTimedOut, func_timeout
+
     try:
-        return func_timeout(timeout, run)
+        output = func_timeout(timeout, run)
+        if not isinstance(output, str):
+            raise RuntimeError(f"Missing command output from {node}")
+        return output
     except FunctionTimedOut:
         note_exec_failure(node, cmd, f"timeout after {timeout}s")
-        return f"[TIMEOUT] Command '{cmd}' on '{node}' exceeded {timeout}s."
+        return f"{EXEC_TIMEOUT_MARKER} Command '{cmd}' on '{node}' exceeded {timeout}s."
 
 
 def _as_text(value: Any) -> str:

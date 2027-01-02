@@ -1,650 +1,276 @@
 # NIKA CLI reference
 
-This reference is for operators and script authors who need the complete NIKA command surface. The Python package lives in `src/nika/cli/`.
+Ask for help at any command level to see every flag and default implemented in your checkout.
 
-Implementation: [`main.py`](../../src/nika/cli/main.py) registers the command groups; [`commands/`](../../src/nika/cli/commands/) contains option parsing and delegates reusable behavior to [`workflows/`](../../src/nika/workflows/).
+```shell
+uv run nika --help
+uv run nika env --help
+uv run nika env run --help
+```
 
-Entry point: `nika` (see `[project.scripts]` in `pyproject.toml`). During development use `uv run nika …`.
+To pick tasks, agents, and sessions interactively instead of typing flags, run `uv run nika` to open the [interactive shell](tui.md), or use the [task browser](#browse-and-try-an-example-case).
 
-Runtime paths (`runtime/`, `results/`, `benchmark/`) resolve from the repository root (derived from the installed `nika` package location). Credentials load from the repository-root `.env`; operational settings load from `config/nika.yaml`. See the [run configuration reference](configuration.md).
+---
+
+Use the command index and sections below for cross-cutting conventions, non-obvious defaults, recovery rules, and safety constraints. See [run configuration](configuration.md) for settings in `config/nika.yaml` and [state directory](configuration.md#state-directory) for what Git worktrees share.
 
 ## Command tree
 
-| Group | Purpose |
-|--------|---------|
-| `nika session` | List, inspect, and close active troubleshooting sessions |
-| `nika env` | List / deploy Kathará or Containerlab scenarios and create a session |
-| `nika failure` | List, describe, inject, and inspect faults for a running session |
-| `nika case` | Browse catalog presets, export a case, or start a manual troubleshooting lab |
-| `nika exec` | Run a shell command inside a lab host container |
-| `nika config` | Show the effective run config, set common keys, or migrate legacy `.env` ops into YAML |
-| `nika agent` | Run an end-to-end task, or run an agent on a selected session |
-| `nika benchmark` | Full pipeline for benchmark YAML rows or a single `(scenario, problem)` case |
-| `nika eval` | Metrics, LLM judge, and offline summary CSV for closed sessions |
-| `nika leaderboard` | Write a submission template, then pack, validate, and submit scores (GitHub PR) and trajectories (HF PR) from an official release run |
-| `nika inspect` | Local web UI for session trajectories, merged timelines, and scores |
-| `nika remote` | Optional lab-host control plane (`serve` / `health`); see [remote lab execution](remote.md) |
-| `nika traffic` | Synthetic traffic (`od`, `web`, `sndlib`, `burst`) against the running lab |
-| `nika tui` | Interactive shell with slash commands and guided forms over this CLI (bare `nika` in a terminal opens it too); see [interactive shell](tui.md) |
+| Group | Purpose | Guide |
+| --- | --- | --- |
+| `nika session` | List, inspect, and close active sessions | [`nika session`](#nika-session) |
+| `nika env` | List, render, and deploy Kathará or Containerlab environments | [Network scenarios](network-scenarios.md) |
+| `nika failure` | List, describe, inject, and inspect faults in a running session | [Failure reference](failures.md) |
+| `nika case` | Browse catalog presets, export a task YAML, or start an environment by hand | [Task browser](#browse-and-try-an-example-case) |
+| `nika exec` | Run a shell command inside an environment container | [`nika exec`](#nika-exec) |
+| `nika config` | Validate and print active settings, or set scalar YAML keys | [Run configuration](configuration.md) |
+| `nika agent` | List, register, check endpoints, and run agents | [Agent reference](../agents/agent-reference.md) |
+| `nika benchmark` | Run benchmark releases, YAML matrices, or single tasks; manage pools | [Benchmark configuration](../benchmarks/benchmark-configuration.md) |
+| `nika eval` | Score, judge, summarize, and clean closed sessions | [Root-cause evaluation](../benchmarks/root-cause-evaluation.md) |
+| `nika leaderboard` | Generate metadata templates, pack, validate, and submit official runs | [Leaderboard submission](../benchmarks/leaderboard-submission.md) |
+| `nika images` | Prepare and list runtime Docker images and caches | [Runtime images](installation.md#runtime-images) |
+| `nika rollout` | Run isolated task episodes for external clients | [External rollout clients](../development/rollout-clients.md) |
+| `nika inspect` | Serve the local web UI for trajectories, timelines, and scores | [Session inspect](session-inspect.md) |
+| `nika observability` | Monitor environment resources and benchmark progress in Grafana | [Resource monitoring](resource-monitoring.md) |
+| `nika remote` | Run or probe the optional remote lab-host control plane | [Remote lab execution](remote.md) |
+| `nika firecracker` | Manage saved microVM lab images for benchmark trials | [Firecracker execution](firecracker.md#manage-lab-images) |
+| `nika engine` | Pre-build a published release's benchmark engine image | [`nika engine`](#nika-engine) |
+| `nika traffic` | Run synthetic traffic (`od`, `web`, `matrix-replay`, `burst`) in an environment | [`nika traffic`](#nika-traffic) |
+| `nika tui` | Open the interactive shell (also launched by bare `uv run nika`) | [Interactive shell](tui.md) |
 
-Use `nika <group> --help` and `nika <group> <command> --help` for generated option text.
+## Global conventions
+
+* **Sessions (`--session_id`):** `nika env run` prints `session_id=...` and binds commands to that session. When you omit `--session_id` and exactly one session is running, NIKA selects it; with zero or multiple running sessions, pass `--session_id` or close extra sessions.
+* **Topology size (`-s` / `--size`):** Scalable environments accept `-s s`, `-s m`, or `-s l`; `-s` is optional when a scenario defines a default size (for example `k8s_lab` and `llmd_lab`, which default to `m`). Fixed environments reject `-s`. The same rule applies to `nika env run`, `nika benchmark run` (single-task mode), and `nika traffic run`.
+* **Results directory (`--result_dir`):** Sets the parent folder for session and benchmark artifacts (default: `nika.result_dir` in `config/nika.yaml`, else `results/`). `nika env run`, `nika eval summary` and `nika leaderboard submit` also read `NIKA_RESULT_DIR`. CLI flags override YAML, and relative paths resolve from the repository root. Use a fresh `--result_dir` for each experiment, agent, model, split, or setting change, because `--resume` inspects only that directory.
+* **Agent and endpoint flags:** `nika agent run` and `nika benchmark run` share `-a` / `--agent`, `-p` / `--provider`, `-m` / `--model`, `-n` / `--max-steps`, `-e` / `--reasoning-effort`, `--role`, `--base-url`, and `--run-config` (also `NIKA_RUN_CONFIG`). `--base-url` (`agent.base_url`) is the OpenAI-style API root, usually ending in `/v1`, and is used only with `provider=custom`, where it is required. Run `uv run nika agent list` for supported agents, providers, and effort levels; see [Agent reference](../agents/agent-reference.md) for step-limit and provider semantics.
+
+| Command | Layout under `--result_dir` |
+| --- | --- |
+| `nika env run` / single-task `nika benchmark run` | `{session_id}/` |
+| Ad hoc batch with `--config` | `run.json` and `trials/{task_id}__t01/` |
+| Release batch with `--release` or a bundled split file | `run.json`, `RELEASE.lock.json`, and `trials/{task_id}__tNN/` for the repetitions defined by the release |
 
 ## Browse and try an example case
 
-Run the browser in an interactive terminal:
+Run `uv run nika case browse` in an interactive terminal to pick an environment, failure, device profile, and injection preset, then start the environment, export a single-task YAML file, or print reproduction commands. It searches the working pool plus compatible registered combinations (presets without recorded end-to-end verification are marked `experimental`). Use `--catalog PATH` to search only a pool directory or YAML file. If NIKA reports a duplicate task ID, keep one definition of that preset in your catalog.
 
-```shell
-uv run nika case browse
-```
-
-Select an environment, failure, deployment profile, and injection preset. Type to
-search, use Up/Down to move, and press Enter to select. Escape returns to the
-previous choice; Ctrl+C exits. The browser skips steps with one option and lists
-smaller topology sizes first. You can preselect fields:
-
-```shell
-uv run nika case browse --env dc_clos --failure host_missing_ip
-```
-
-Review the task ID and injection parameters, then choose to start the lab,
-export a single-case YAML file, or show a reproduction command. Starting creates
-an isolated session and injects the selected failure. It leaves the lab running
-for manual diagnosis and prints the session ID and cleanup command. It does not
-start an agent. Starting requires the scenario's lab backend and Docker images,
-just as `nika env run` does.
-
-The default browser combines `benchmark/working/pool` with compatible registered
-failure/scenario/size combinations missing from that pool. This includes labs
-excluded from benchmark generation, such as `iosxr_simple_bgp`. NIKA generates
-missing injection presets with the existing target enumerator and checks their
-parameters and ground truth offline. It reports combinations with no legal
-target rather than offering them as runnable. The browser does not change the
-working pool or published benchmarks. Use `--catalog PATH` to restrict discovery
-to a particular pool directory, candidate YAML, or flat cases YAML.
-
-The menus, preview, and JSON output label cases as `experimental` when NIKA has
-no recorded E2E validation for them. Catalog membership alone does not establish
-runtime validation, so current catalog presets also carry this label. The
-`case_source` JSON field distinguishes catalog presets from generated presets.
-Deployment profiles and injection presets remain complete records throughout
-selection. Launching checks injection parameters against the topology again.
-
-For scripts, list presets as JSON and select a returned task ID:
+For scripts or non-interactive shells, pass `--json` or a filter selecting one preset:
 
 ```shell
 uv run nika case browse --env dc_clos --failure host_missing_ip --json
-uv run nika case browse --env iosxr_simple_bgp --failure bgp_asn_misconfig --json
 uv run nika case browse --task-id TASK_ID --output my-case.yaml
 uv run nika case run TASK_ID
 ```
 
-Replace `TASK_ID` with an ID from the listing. Pass the same `--catalog` to
-subsequent commands when using a custom source. Export refuses to overwrite an
-existing file and preserves the case's task ID, injection parameters, and ground
-truth. Use `nika benchmark run --config my-case.yaml` to run the exported case
-with an agent. In a noninteractive shell, browsing requires `--json` or a filter
-that identifies exactly one preset. Both browse and run accept `--result-dir`
-for sessions they start.
-
-The preview and JSON also include the task label accepted by
-`nika agent run --problem LABEL`. That command uses the agent workflow's default
-deployment and injection settings; use `--set key=value` to override injection
-parameters. To run an agent on the exact profile and target selected in the
-browser, start the case, then use the printed session command:
-
-```shell
-uv run nika agent run --session_id SESSION_ID
-```
-
-Replace `SESSION_ID` with the ID printed by `nika case run`. IOS-XR execution
-requires the licensed XRd image even though case discovery and export do not.
-
-## Global conventions
-
-### Sessions and `--session_id`
-
-- **`nika env run`** prints `session_id=…` and writes `runtime/sessions/{session_id}.json`.
-- Most commands that operate on a lab accept **`--session_id`** to target a specific session.
-- If you omit **`--session_id`** and one session is running, NIKA selects that session. With zero or multiple running sessions, pass `--session_id` or close extra sessions.
-- **`nika session close`** undeploys the lab and clears runtime session state (confirmation prompt skippable with `-y` / `--yes`).
-
-### Topology size (`-s` / `--size`)
-
-Same semantics as `nika env run`:
-
-- **Scalable** scenarios (see `TOPO_SIZE` on lab classes under `src/nika/net_env`) require **`-s s`**, **`-s m`**, or **`-s l`**.
-- **Non-scalable** scenarios must **omit** `-s`.
-
-This flag is reused on **`nika benchmark run`** and **`nika traffic run`** when a size is required and not already implied by the session.
-
-### Results directory (`--result_dir`)
-
-`--result_dir` chooses the parent folder for session and benchmark artifacts. Default is `results/` at the repository root. You can also set `nika.result_dir` in `config/nika.yaml`. The CLI flag wins over YAML. Relative paths resolve from the repository root (`results/list1` → `<repo>/results/list1/`).
-
-Use a fresh directory for each experiment (agent, model, release split, or ad-hoc YAML). Resume and skip look only inside the directory you pass.
-
-| Command | Layout under `--result_dir` |
-|---------|-----------------------------|
-| `nika env run` | `{session_id}/` (timestamp-style id) |
-| `nika benchmark run SCENARIO --problem …` | `{session_id}/` |
-| `nika benchmark run --config …` | `run.json` plus `trials/{task_id}__t01/` (`n_trials=1`) |
-| `nika benchmark run --release …` | `run.json` plus `trials/{task_id}__tNN/` (`n_trials` from the release) |
-
-`task_id` is the public case id (see [Task ids](#task-ids)). A trial directory name is `{task_id}__t01`, `{task_id}__t02`, and so on.
-
-```shell
-nika env run dc_clos -s s --result_dir results/list1
-# → results/list1/20260702-053412-abc123/
-
-nika benchmark run --config benchmark/working/cases.yaml --result_dir results/my-run
-# → results/my-run/run.json
-# → results/my-run/trials/<task_id>__t01/ …
-```
-
-Batch resume only looks at this directory. See [`--resume`](#batch-run-options).
-
-### Agent options
-
-Aligned with `nika agent run`:
-
-- **`-a` / `--agent`**: `byo.langgraph`, `byo.mcp_agent`, `byo.autogen`, `cli.codex`, `cli.claude`, `community.sade`, `sdk.claude_sdk`, or `sdk.codex_sdk`.
-- **`-p` / `--provider`**: LLM provider for all agents (`openai`, `anthropic`, `deepseek`, `custom`; capabilities differ by agent).
-- **`-m` / `--model`**: model id.
-- **`-n` / `--max-steps`**: max LLM turns per phase (every agent).
-- **`-e` / `--reasoning-effort`**: Reasoning effort for BYO agents (`byo.langgraph`, `byo.mcp_agent`, `byo.autogen`), `cli.codex`, and `sdk.codex_sdk`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`. `byo.mcp_agent` accepts `none` / `low` / `medium` / `high` only.
-- **`--base-url`**: inference endpoint (`agent.base_url`), the OpenAI-style API root ending in `/v1` (for example `http://localhost:8000/v1`). Used only with `provider=custom`, where it is required.
-
-`nika eval judge` uses **`-p`** and **`-m`** for the judge only (no agent in that command).
-
----
+* `nika case browse --output` creates a new file with the selected deployment, injection parameters and any recorded root causes. NIKA derives the task ID from the definition. Run the exported file with `uv run nika benchmark run --config my-case.yaml`.
+* `nika case run TASK_ID` starts an isolated session, injects the fault, and leaves the environment running without launching an agent. Pass `--result-dir` to choose the artifact root. Starting a licensed vendor profile still requires its local image.
+* To run an agent on the exact profile and target you started, pass the printed session ID to `uv run nika agent run --session_id SESSION_ID`.
 
 ## `nika session`
 
-- **`nika session ps [-a]`**: list sessions. Default: running only; **`-a` / `--all`** includes finished sessions. Columns: session id, env id, status, failure count, agent summary.
-- **`nika session inspect [--session_id ID] [-c]`**: print the session document as JSON plus a table of `failure_injections`. Pass **`-c` / `--containers`** to also list running lab containers (docker-ps style). Auto-selects when only one session is running.
-- **`nika session containers [--session_id ID]`**: list containers in the session lab (CONTAINER ID, NAME, IMAGE, STATUS, NAMES). Auto-selects when only one session is running.
-- **`nika session close [--session_id ID] [-y]`**: undeploy the lab, mark failure records ended, and remove the runtime session file. If you omit `--session_id` with one running session, NIKA selects it. **`-y`** skips the confirmation prompt.
-- **`nika session wipe [-y]`**: close every running session and wipe all leftover Kathara, Containerlab, and runtime working files.
-
----
----
+* `nika session ps [-a]`: list running sessions (`-a` / `--all` includes finished sessions).
+* `nika session inspect [--session_id ID] [-c]`: print the session record and failure injections (`-c` / `--containers` also lists running environment containers).
+* `nika session containers [--session_id ID]`: list containers in the session's environment.
+* `nika session close [--session_id ID] [-y]`: undeploy one session's environment and clean up its runtime state (`-y` skips confirmation).
+* `nika session wipe [-y]`: close **every** running session, stop host flap workers, and remove helper containers and leftover environment directories. Logins, monitoring data and TUI history are preserved. Avoid `wipe` on shared hosts or while another run is active.
 
 ## `nika inspect`
 
-Open a local web UI over a results root: folder tree, filters, merged agent/NIKA timeline, scores, and raw artifacts.
-
-How-to (front-end build, bind host, Vite): [Browse sessions with `nika inspect`](session-inspect.md).
+Start the local web UI to browse session trajectories, timelines, scores, and raw files. See [Browse sessions with `nika inspect`](session-inspect.md) for front-end setup and remote access.
 
 ```shell
-nika inspect [--result-dir PATH] [--host 127.0.0.1] [--port 7580] [--no-open]
+uv run nika inspect [--result-dir PATH] [--host 127.0.0.1] [--port 7580] [--no-open]
 ```
 
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| `--result-dir` | `nika.result_dir` / `results/` | Results root to scan (session dirs with `run.json`) |
-| `--host` | `127.0.0.1` | `127.0.0.1`, `localhost`, `::1`, `0.0.0.0`, or `::` (not a specific NIC IP) |
-| `--port` | `7580` | If busy, NIKA picks a free port and prints it |
-| `--no-open` | off | Skip opening a browser (always skipped under SSH or WSL) |
-
----
+* `--host` accepts `127.0.0.1`, `localhost`, `::1`, `0.0.0.0`, or `::` (not a specific NIC IP).
+* `--port` defaults to `7580` (`0` assigns an open port) and errors if the port is busy. Pass another port to run a second dashboard.
+* `--no-open` skips launching a browser (always skipped over SSH or WSL).
 
 ## `nika env`
 
-- **`nika env list`**: print registered scenario ids.
-- **`nika env run NAME [-s s|m|l] [--static-validation|--no-static-validation] [--no-redeploy] [--instance-tag TAG] [--result_dir PATH]`**: deploy one instance, run configured runtime verification, create a session, and print `session_id=…`. Batfish follows `nika.static_validation.enabled` (CLI flags override it for one run). Runtime depth follows `nika.runtime_validation.depth` (default `light`).
+* `nika env list`: print registered environment IDs.
+* `nika env ps`: list running environment instances.
+* `nika env render --scenario NAME [--check]`: generate and store the netlab router configurations of an environment that deploys stored configurations. Repeat `--scenario` for several environments. `--check` only verifies that the stored configurations match the current design and exits with status `1` when they are stale.
+* `nika env run NAME [OPTIONS]`: deploy an environment, run configured validation, start a session, and print `session_id=...`.
 
-  Deploy options for ISP and multi-backend scenarios:
+Key deployment options (run `uv run nika env run --help` for the full list):
 
-  | Flag | Meaning |
-  |------|---------|
-  | `--igp isis\|ospf` | Interior gateway protocol for ISP topology scenarios (default `isis`) |
-  | `--metric-strategy constant\|routing_cost\|inv_capacity` | Link metric strategy for ISP topology scenarios (default `constant`) |
-  | `--constant-metric N` | Metric for the `constant` strategy and fallbacks (default `10`) |
-  | `--bgp-mode none\|ibgp_rr\|ebgp` | BGP preset for ISP topology scenarios (default `none`) |
-  | `--rpki` / `--no-rpki` | Deprecated for base ISP scenarios. Use the named scenarios `isp_abilene_ebgp_rpki` or `isp_geant_ebgp_rpki` |
-  | `--backend kathara\|containerlab` | Lab backend. Required when a scenario supports both; ISP defaults to `kathara` |
-  | `--device-profile frr\|iosxr\|nokia_srlinux` | ISP device profile. `frr` and `iosxr` run on Kathara, `nokia_srlinux` on Containerlab. The default follows `--backend`. For IOS-XR, use the `iosxr_simple_bgp` scenario |
-- **`nika env ps`**: list running lab instances (one row per deployed lab). Columns: env id, size, status, age, active session count, endpoint.
-
----
----
+* `--backend kathara|containerlab`: selects the emulator backend. Multi-backend environments (`dc_clos` and supported ISP scenarios) default to `kathara`.
+* `--device-profile frr|iosxr|routeros|nokia_srlinux|sonic`: defaults from `--backend` (`frr` on Kathará, `nokia_srlinux` on Containerlab). ISP environments, `dc_clos`, `campus_lan`, and `enterprise_branch` support `iosxr` and `routeros` on Kathará (size `s` only for RouterOS, and size `s` for IOS XR on `dc_clos`); `dc_clos`, `min3clos`, and Containerlab ISPs support `nokia_srlinux` and `sonic`. See [Multi-vendor routers](multi-vendor-routers.md).
+* `--telemetry KIND` (repeatable): attach `netflow`, `prometheus`, `syslog`, or `pingmesh`. Unsupported devices stay unconfigured. See [Telemetry](network-scenarios.md#telemetry).
+* `--traffic PATTERN[,KEY=VALUE...]`: add a background traffic profile (for example `--traffic gravity,load_mbps=4`). See [Background traffic profiles](network-scenarios.md#background-traffic-profiles).
+* ISP presets: `--igp isis|ospf` (default `isis`), `--metric-strategy constant|routing_cost|inv_capacity` (default `constant`), `--constant-metric N` (default `10`), `--bgp-mode none|ibgp_rr|ebgp` (default `none`), and `--rpki` / `--no-rpki`. NIKA rejects `--rpki`; deploy a named RPKI environment such as `isp_abilene_ebgp_rpki` instead.
+* `--static-validation` / `--no-static-validation`: override `nika.static_validation.enabled` for one run. Runtime validation depth follows `nika.runtime_validation.depth` (default `light`).
+* `--no-redeploy` and `--instance-tag TAG`: reuse an existing deployment or tag concurrent environment instances.
 
 ## `nika failure`
 
-- **`nika failure list`**: injectable problem ids.
-- **`nika failure describe PROBLEM`**: print the typed parameter schema (JSON Schema) and an example `nika failure inject … --set …` line.
-- **`nika failure inject PROBLEM [PROBLEM …] [--session_id ID] [--set key=value …]`**: inject for a selected running session and write ground truth. Repeat **`--set`** to override injection parameters (see `describe` for valid keys).
-- **`nika failure ps [--session_id ID]`**: list persisted failure injection records for one session.
-
----
----
+* `nika failure list`: print injectable failure IDs.
+* `nika failure describe FAILURE`: print the parameter schema and an example `inject` command.
+* `nika failure inject FAILURE [FAILURE ...] [--session_id ID] [--set key=value ...]`: inject one or more faults into a running session and write ground truth. Repeat `--set` for parameter overrides; with several failures, prefix each key with its failure ID (`--set mtu_mismatch.host_name=leaf1`).
+* `nika failure ps [--session_id ID]`: list persisted failure injection records for one session.
 
 ## `nika exec`
 
-Run a shell command inside a host container for the selected session-bound lab:
+Run a shell command inside an environment container for the selected session:
 
 ```shell
-nika exec [--session_id ID] [--timeout SECONDS] HOST COMMAND…
+uv run nika exec [--session_id ID] [--timeout SECONDS] HOST COMMAND...
 ```
 
-- **`HOST`**: container / pc name in the lab (e.g. `pc1`).
-- **`COMMAND`**: passed to the container shell (remaining args are joined with spaces).
-- **`--timeout`**: default `10` seconds.
-
-Example: `nika exec --timeout 30 pc1 ping -c 3 10.0.0.2`
-
-Put options before `HOST`. `nika exec` passes every argument after `HOST` to the container command, so a trailing `--timeout 30` becomes a `ping` argument and the timeout stays at 10 seconds.
-
----
----
+Put all `nika exec` options **before** `HOST`. Every argument after `HOST` is passed to the container shell, so a trailing `--timeout` goes to the container command instead of overriding the default `10`-second timeout. In scripts, check the output too. Kathará can report a missing host even when `nika exec` exits with code zero.
 
 ## `nika config`
 
-- **`nika config show [--run-config PATH]`**: validate and print the effective non-secret run configuration. `--run-config` also accepts `NIKA_RUN_CONFIG`; the default path is `config/nika.yaml`.
-- **`nika config set KEY=VALUE... [--run-config PATH]`**: overwrite scalar keys in the YAML file in place. Any key shown by `nika config show` works, such as `agent.model` or `benchmark.batch_size`. Comments and other lines stay unchanged; a missing key is added under its section. NIKA parses each value as a YAML scalar (bool, int, null, or string) and validates the file before writing. Edit the YAML file for lists and maps.
-
-The tracked template is `config/nika.example.yaml` (preferred for new setups). Precedence is CLI flags → YAML → built-in defaults. Use `--base-url` / `-m` / `-p` on `nika agent run` and `nika benchmark run` for one-shot overrides; use `nika config set` to persist. Provider API keys stay in the repo-root `.env`. Leftover operational keys in `.env` are ignored at runtime.
-
-Lab deployment and verification timings live under `nika.lab`. MCP client and gateway settings live under `nika.mcp`. The `byo.langgraph` LLM client reads timeout and retry settings from `agent.llm`. See the [run configuration reference](configuration.md) for defaults and constraints.
-
----
----
+* `nika config show [--run-config PATH]`: validate the run config and print effective settings without credentials.
+* `nika config set KEY=VALUE... [--run-config PATH]`: update scalar YAML keys in place while preserving comments. Edit lists and maps directly in YAML.
 
 ## `nika agent`
 
-- **`nika agent list`**: built-in harnesses (`byo.langgraph`, `byo.mcp_agent`, `byo.autogen`, `cli.codex`, `cli.claude`, `community.sade`, `sdk.claude_sdk`, `sdk.codex_sdk`) and added agents, with their providers and sandbox support, plus LLM providers and reasoning-effort levels.
-- **`nika agent add PATH`** / **`nika agent remove ID`**: register an agent project developed outside NIKA from its `nika-agent.yaml`, or unregister it. NIKA imports the project from its directory and installs nothing. See [Integrate a custom agent](../agents/custom-agents.md#3-register-it).
-- **`nika agent check`**: lists models at the configured LLM endpoint and reports whether it is reachable, accepts the credentials, and serves `agent.model`. Takes `--run-config`, `-p`, `-m`, `--base-url`, and `--json`; exits non-zero when the endpoint is not usable. No tokens are spent.
-- **`nika agent run`**: two modes:
+* `nika agent list`: print built-in, custom (`src/agent/custom/`), and registered agents, along with providers and reasoning-effort levels.
+* `nika agent add PATH` / `nika agent remove ID`: register or unregister an external agent project from its `nika-agent.yaml` (the project files stay untouched). See [Custom agent registration](../agents/agent-reference.md#custom-agent-registration).
+* `nika agent check [-p PROVIDER] [-m MODEL] [--base-url URL] [--run-config PATH] [--json]`: verify that the configured LLM endpoint is reachable, accepts credentials, and serves the selected model without spending tokens. Exits nonzero if the endpoint is unusable.
+* `nika agent run`: runs in one of two mutually exclusive modes:
+  1. **Task mode (`--problem LABEL`):** deploys the environment, injects the fault with default parameters (override with repeatable `--set key=value`), runs the agent, closes the session, and writes metrics. `LABEL` is `{scenario}_{failure}` for fixed environments (or scalable environments with a default size when using that default) or `{scenario}_{s|m|l}_{failure}` for an explicit size.
+  2. **Session mode (`--session_id ID`, or the sole running session):** runs the agent against an existing manually staged session without closing it afterward.
 
-  1. **Task mode (recommended):** `--problem LABEL` runs the complete task lifecycle: deploy the lab, inject the fault (using defaults from the benchmark resolver), run the agent, close the session, and write metrics.
-  2. **Session mode:** omit `--problem` and run against an already injected session (`nika env run` → `nika failure inject` → `nika agent run`).
-
-  Both modes stream the agent's output. Interactive `nika` commands also print each lifecycle event to stderr as `[event] message (duration)`, such as `[env_start]`, `[failure_injected]`, and `[agent_end]`. The session's `nika.jsonl` stores the same rows, and `nika inspect` shows them with the same text. Batch `nika benchmark run` keeps these events in each trial's `nika.jsonl` and shows only its progress panel.
-
-  ### Task labels
-
-  | Scenario type | Label | Example |
-  |---------------|--------|---------|
-  | Non-scalable | `{scenario}_{problem}` | `simple_bgp_link_down` |
-  | Scalable | `{scenario}_{size}_{problem}` with size `s`, `m`, or `l` | `dc_clos_s_link_down` |
-
-  Discover pieces with `nika env list` and `nika failure list`.
-
-  | Flag | Mode | Meaning |
-  |------|------|---------|
-  | `-a` / `--agent` | both | `byo.langgraph`, `byo.mcp_agent`, `byo.autogen`, `cli.codex`, `cli.claude`, `community.sade`, `sdk.claude_sdk`, or `sdk.codex_sdk` |
-  | `-p` / `--provider` | both | Shared: `openai`, `anthropic`, `deepseek`, or `custom` |
-  | `-m` / `--model` | both | model id |
-  | `-n` / `--max-steps` | both | Max LLM turns per phase (every agent) |
-  | `-e` / `--reasoning-effort` | both | Reasoning effort (BYO agents, `cli.codex`, `sdk.codex_sdk`) |
-  | `--base-url` | both | Inference endpoint (`agent.base_url`) |
-  | `--role` | both | Diagnosis access role (default `agent.access.role`) |
-  | `--run-config PATH` | both | Run config file (default `config/nika.yaml`; also `NIKA_RUN_CONFIG`) |
-  | `--sandbox-keep-container` | both | Keep the `sbx` sandbox after the agent exits (debugging) |
-  | `--sandbox-cpus N` | both | CPU limit for the sandbox (`nika.sandbox.cpus`) |
-  | `--sandbox-memory SIZE` | both | Memory limit for the sandbox, such as `8g` (`nika.sandbox.memory`) |
-  | `--sandbox-offline-sdk-wheels` / `--no-sandbox-offline-sdk-wheels` | both | Stage host-cached SDK wheels into the sandbox so SDK and SADE agents skip re-downloading dependencies. Defaults to `nika.sandbox.offline_sdk_wheels` (`true`) |
-  | `--sandbox-proxy URL` | both | Upstream proxy for the `sbx` daemon (`nika.sandbox.upstream_proxy`) |
-  | `--problem` | task | task label (see above) |
-  | `--set key=value` | task | override inject parameters (repeatable) |
-  | `--result_dir` | task | results parent directory |
-  | `--session_id` | session | target session (mutually exclusive with `--problem`) |
-
-  Examples:
-
-  ```shell
-  # Task mode: env → inject → agent → close + metrics
-  nika agent run -a byo.langgraph -p openai -m gpt-5-mini \
-    --problem dc_clos_s_link_down
-  nika agent run -a byo.langgraph -p openai -m gpt-5-mini -n 20 \
-    --problem dc_clos_s_link_down --set host_name=pc_0_0 --set intf_name=eth0
-
-  # Session mode (manual lab control)
-  nika env run dc_clos -s s
-  nika failure inject link_down --set host_name=pc_0_0 --set intf_name=eth0
-  nika agent run -a cli.codex -m gpt-5-mini -e medium
-  nika session close -y
-  ```
-
-  Manual lab/session commands are documented under **`nika env`**, **`nika failure`**, and **`nika session`** below.
-
----
----
+Both modes stream output and print lifecycle events to stderr; batch runs record the same events in each trial's `nika.jsonl`. Sandbox overrides (`--sandbox-backend`, `--sandbox-keep-container`, `--sandbox-cpus`, `--sandbox-memory`, `--sandbox-offline-sdk-wheels` / `--no-sandbox-offline-sdk-wheels`, `--sandbox-proxy`) override `nika.sandbox.*` for one run; see `uv run nika agent run --help` and [Run agents in sandboxes](agent-sandbox.md).
 
 ## `nika benchmark`
 
-Implements the experiment pipeline: start env → inject → agent → close session → rule-based metrics. Use **`nika eval judge`** / **`nika eval summary`** afterward for LLM judge and CSV aggregation.
+Runs the full evaluation pipeline: deploy environment, inject fault, run agent, close session, and compute rule-based metrics. Run `nika eval judge` and `nika eval summary` afterward when needed.
 
 ### Batch mode
 
-Omit the `SCENARIO` positional argument to run a case matrix. Pass **`--release`** (alias **`-d`**) for a frozen suite or **`--config`** for a YAML file or candidate pool. With neither flag and no `benchmark.release` in `config/nika.yaml`, NIKA runs the candidate pool at `benchmark/working/pool`.
+Omit the `SCENARIO` positional argument to run a batch. Choose either `--release` (alias `-d`) or `--config`. With neither flag, NIKA uses `benchmark.release` if configured, otherwise `benchmark/working/pool`.
+
+Use a separate results directory for each batch. These examples run a published split and a working matrix.
 
 ```shell
-# Frozen release
-nika benchmark releases
-nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
-
-# Ad-hoc YAML or full candidate pool
-nika benchmark run --config benchmark/working/cases.yaml --result_dir results/my-run
-nika benchmark run                              # defaults to benchmark/working/pool
-nika benchmark run --config benchmark/working/pool --batch-size 4
+uv run nika benchmark releases
+uv run nika benchmark run --release 0.3.0 --split test --result_dir results/my-run
+uv run nika benchmark run --config benchmark/working/cases.yaml --result_dir results/working
 ```
 
-**Release preflight**: `nika benchmark run --release …` checks the selected release. `nika benchmark releases` lists every release but checks only the default release (`0.2.0`); pass `--all` to check every release. Preflight checks case counts, scenario/problem registration, MCP allowlist, and required Docker images. Missing images are built or pulled through the ordinary deployment path. Deprecated releases are reported and skipped.
+* `nika benchmark releases [--all]`: lists published releases and runs preflight checks on the default release (`--all` checks every release).
+* **Published releases (`--release`):** validates the release manifest and its pinned benchmark engine before deploying tasks. The engine supplies its own environments, failures, MCP tools, and scoring rules, and prepares its lab images on deploy (Docker Buildx is required for image builds such as ONOS). Use separate Docker daemons for concurrent runs of different releases because their lab images can share tags.
+* **Console output:** `--output-mode human` (default) opens a Rich live dashboard on a TTY and starts a background `nika inspect` server for `--result_dir`; `--output-mode agent` prints plain line logs with no alt-screen UI or inspect server. Pass `-y` / `--yes` to skip confirmation (also skipped when stdin is not a TTY) and `-v` / `--verbose` for per-trial operational lines.
 
-### Task ids
+### Task IDs
 
-Each benchmark case has a public `task_id`. NIKA derives it from scenario, problem, deploy options, and inject params. The same string is the filesystem `case_key`. Long ids keep a readable prefix and a stable hash, so trial directory names stay within 48 characters after appending `__tNN` (`{task_id}__t01`). Use `nika benchmark describe` to see the full parameters.
-
-Use these commands when you need to look up a case or re-run one failed trial without rebuilding `--set` flags by hand:
+Copy a task ID from the same release and split you plan to run. In `list`, `describe` and `run`, passing `--config benchmark/releases/0.3.0/test.yaml` selects the same release engine and task IDs as `--release 0.3.0 --split test`. The first command that needs the engine may build its image.
 
 ```shell
-nika benchmark list
-nika benchmark list --release 0.2.0 --split test
-nika benchmark describe dc_clos__link_detach__m__h240c6b1dc30f \
-  --release 0.2.0 --split test
-nika benchmark run --release 0.2.0 --split test \
-  --task-id dc_clos__link_detach__m__h240c6b1dc30f__t01 \
-  --result_dir results/one-case
+uv run nika benchmark list --release 0.3.0 --split test
+uv run nika benchmark describe TASK_ID --release 0.3.0 --split test
+uv run nika benchmark run --release 0.3.0 --split test --task-id TASK_ID__t01 --result_dir results/one-case
 ```
 
-| Command | What it does |
-|---------|----------------|
-| `nika benchmark list` | Without `--release` or `--config`, prints one row per frozen release: version, default split, case count per split, `n_trials`, and status. It reads only the `RELEASE.yaml` manifests and skips preflight. With `--release` (optionally `--split`) or `--config`, prints `SCENARIO`, `PROBLEM`, `DEPLOY`, and `TASK_ID` for each case. Add `--json` for scripts. |
-| `nika benchmark describe TASK_ID` | Prints scenario, problem, deploy fields, inject, and `root_causes`. Accepts a case id or a trial dirname; strips `__tNN`. |
-| `nika benchmark run --task-id ID` | Batch mode only. Repeatable. A case id runs every trial for that case; `{task_id}__t02` runs that trial slot only. Unknown ids fail before the run starts. |
+* `nika benchmark list`: with no `--release` or `--config`, lists release manifests without preflight; with either flag, lists `SCENARIO`, `FAILURE`, `DEPLOY`, and `TASK_ID` (`--json` for scripts).
+* `nika benchmark describe TASK_ID` accepts a task ID or trial directory name. Add `--oracle` to see the [reference diagnosis](../benchmarks/oracle-solver.md) when the engine supports offline lookup.
+* `nika benchmark run --task-id ID` (repeatable): runs all trials for a `task_id` or one trial slot for `{task_id}__tNN`, failing before deployment if an ID is unknown. Without `--task-id`, release runs execute mandatory tasks and skip [optional vendor-twin tasks](../benchmarks/benchmark-configuration.md#optional-vendor-twin-tasks).
+* `--skip-licensed` skips ad hoc tasks requiring licensed IOS XR or RouterOS images. Release runs reject this option.
+* `--device-profile NAME` filters ad hoc tasks by router platform. Repeat it to select several platforms. NIKA uses an explicit `device_profile` first, then `nokia_srlinux` for Containerlab rows, the environment's native platform, or `frr`. Release runs reject this option.
 
 ### Run layout and artifacts
 
-Release runs expand each case to `defaults.n_trials` trials under `{result_dir}/trials/{task_id}__tNN/`. Ad-hoc `--config` uses the same layout with `n_trials=1`.
+To review the trial above, run `uv run nika inspect --result-dir results/one-case` or open `results/one-case/trials/TASK_ID__t01/eval_metrics.json`. The [summary score](../benchmarks/root-cause-evaluation.md#aggregate-leaderboard-and-nika-eval-summary) covers the whole split, even when `--task-id` runs only one trial. Missing trials contribute zero.
 
-For batch `--config` or `--release`, `--result_dir` is the run root (see [Results directory](#results-directory---result_dir)). Resume and skip inspect only that directory.
-
-Release runs write `run.json` (and legacy `benchmark_job.json`) plus `RELEASE.lock.json` under `--result_dir`. Ad-hoc `--config` runs write `run.json` only. NIKA writes these files after you confirm the plan. Each trial `run.json` is stamped with `benchmark_id` / `benchmark_version` / `benchmark_split` / `nika_git_commit` / `scoring_id` / `trial_id` / `outcome`. Live release progress is under `runtime/benchmark_runs/{run_id}.json`.
-
-The result-dir `run.json` records the run identity: `agent_type`, `model`, `llm_provider`, `max_steps`, `max_tokens`, `reasoning_effort`, `agent_timeout_sec`, `access_role`, `n_trials`, `case_timeout_sec`, `official`, and the release `benchmark_id` / `version` / `split`. A resume with a different value for any of these fails before the plan prints; use a new `--result_dir` instead. Each resume from a different git commit appends an entry to `nika_git_history`.
-
-### Console output
-
-`nika benchmark run` first prints a compact **Plan** with **Done** / **Pending** label lists (no full paths) and asks for confirmation. The plan shows run counts plus **cases × trials/case**; progress is over flattened runs.
-
-**`--output-mode human`** (default) opens a Rich Live dashboard on the **alternate screen**: a fixed-height job panel (progress, scores, `trials/s` / `req/s`, token min/avg/max) and one fixed-height session box per running trial, whose trajectory scrolls inside the box. Width resize clears the surface; height-only resize does not.
-
-On a TTY in human mode, the run also starts a background `nika inspect` server for the same `--result_dir`. The job panel shows a clickable URL on the right of the `agent=… model=… cases×trials` line (OSC-8 hyperlink; open it in Windows when running under WSL).
-
-**`--output-mode agent`** keeps the same plan and progress events as plain lines (`→ start`, `phase`, `✓ done` / `✗ fail` with scores). No Live dashboard, no alt-screen, and no auto-started inspect server. Use this when another agent or script consumes the console.
-
-Python library warnings are buffered and printed once afterward (Rich **Warnings** panel in human mode; plain `Warnings:` lines in agent mode). After the run you get the summary tables, an inspect URL (or `nika inspect --result-dir …` hint), and Warnings if any.
-
-| Flag | Effect |
-|------|--------|
-| `-y` / `--yes` | Skip the confirmation prompt (also skipped when stdin is not a TTY) |
-| `-v` / `--verbose` | Full plan lists plus per-trial skip/clean/running lines |
-| `--output-mode human\|agent` | Human Live dashboard (default) or agent plain key logs |
+See the [results layout](#global-conventions) for other run types. Live batch progress is stored under `runtime/benchmark_runs/{run_id}.json`.
 
 ### Batch run options
 
-**`--resume` / `--no-resume`** (default: resume):
+To resume, repeat the original command with the same `--result_dir`. Keep the agent, model, provider, budgets, reasoning effort, role, trial count, timeouts, official mode, submission policy, release, split and scoring settings unchanged. NIKA checks the recorded engine image ID and agent settings, including `fixed_model`, `enable_skills` and `submit_reject_limit`. Use a new directory when changing settings or engines.
 
-| `--resume` | `--no-resume` |
-|------------|---------------|
-| Skip trials with `outcome` in `{success, agent_failed}` | Delete every trial slot under the run |
-| Delete and re-run `endpoint_failed` and `infra_failed` trials | |
-| Rebuild metrics if a finished dir still lacks `outcome` | Re-run all trials |
-| Delete incomplete / `running` dirs, then run the rest | |
+| Option | Effect on selected trials |
+| --- | --- |
+| `--resume` (default in `benchmark.resume`) | Keep completed `success` and `agent_failed` trials except for `infra_error`. Recover missing outcomes or metrics from saved artifacts when possible. Replace incomplete, running, endpoint and infrastructure failures. |
+| `--no-resume` | Delete and rerun the selected trials. Leave other trials untouched. |
 
-Scoped to the current `--result_dir` only.
+If scoring, saving a recovered result or cleanup fails, the trial stays pending with its files intact. Check the recorded engine, disk space and file permissions before resuming. For a session conflict, check the directory and run `uv run nika session inspect --session_id ID`.
 
-**`--batch-size`**: max concurrent light trials (default `1`). Sliding window. Parallel groups and timeouts use spawn processes. Batch mode only.
+<a id="rerun-infra-error-trials"></a>
 
-**`--heavy-batch-size`**: max concurrent heavy trials, meaning Containerlab, k8s/llmd/XRd, and topo_size `l` (default `1`). Heavy and light trials never overlap. With `1`, each heavy trial runs alone on the host. When a heavy trial reaches the front of the queue, NIKA stops starting light trials until the running ones finish, so heavy trials do not wait behind the whole light backlog. While heavy trials run, NIKA fills free heavy slots with later heavy trials in the queue. Example: `--batch-size 8 --heavy-batch-size 4`. Batch mode only.
+**Rerun trials with `infra_error`**
 
-**`--case-timeout SECONDS`** (`benchmark.case_timeout_sec`, default **2400**; `0` disables): stop the trial worker when the budget expires. NIKA sends SIGTERM, waits up to 60 seconds for the worker to remove its sandbox, stop the MCP gateway, and undeploy the lab, then sends SIGKILL. If `ground_truth.json` exists, NIKA finalizes the trial:
+Repeat the command with `--resume`. Every selected trial with `score_status=infra_error` appears as pending. After confirmation, NIKA cleans up the previous attempt and replaces its artifacts and metrics. Release runs use the pinned engine. Other runs use the installed scorer. Retry passes follow the same rule.
 
-| Condition | Outcome |
-|-----------|---------|
-| A valid `submission.json` exists | `success` (counted) |
-| The agent never started (no `agent_start` in `nika.jsonl`, or no model or tool event in `messages.jsonl`) | `infra_failed` (retryable) |
-| The kill landed mid-LLM and LLM calls dominated the wall clock | `endpoint_failed` (retryable) |
-| Otherwise | `agent_failed` (counted, scores 0.0) |
+**Scheduling and limits**
 
-**Inner no-response timeout**: `nika.mcp.read_timeout_sec` in `config/nika.yaml` (default **120**). Hung MCP calls fail on that timer, not the full case budget. Lab `exec` stays ~10s. `max_steps` caps LLM turns, not wall time. `agent.timeout_sec` (default **1800**; `0` disables) caps wall time for the whole agent run, for every agent type. NIKA then stops the agent and cleans up its sandbox before the case budget kills the trial worker.
+* `--batch-size` and `--heavy-batch-size` each default to `1`. Heavy trials (Containerlab, Kubernetes, LLMD, XRd, RouterOS, and size `l`) run separately. Restored Firecracker labs use light slots and require available huge pages.
+* `--case-timeout SECONDS` limits each worker, including setup and lab image pulls. It defaults to `benchmark.case_timeout_sec`. Set `0` to disable it. Initial Firecracker image builds occur before the timer starts.
+* `nika.mcp.read_timeout_sec` limits each MCP call (120 seconds). `agent.timeout_sec` limits total agent time (1800 seconds, `0` disables). `--max-steps` caps model requests per phase. Check active defaults with `uv run nika config show`.
+* `--retry-passes N` defaults to `benchmark.retry_passes`. A positive value overrides `--abort-on-error`. Retries stop after `N` extra passes, when nothing is pending or when a pass makes no progress.
+* `--continue-on-error` is the default for official releases. Ad hoc runs use `benchmark.continue_on_error`. With `--abort-on-error`, setup, endpoint, infrastructure and worker errors stop the batch. An agent failure with a normal worker exit allows it to continue.
+* `--session-tag TAG` adds a tag to session IDs. For releases, `--role ROLE` must match the access policy.
 
-**`--continue-on-error` / `--abort-on-error`**: after a failed trial, either keep going (summarize at the end) or stop. Official `--release` defaults to continue; ad-hoc `--config` uses `benchmark.continue_on_error`. On abort, NIKA sends SIGTERM to trials still running, gives them the same 60-second cleanup window, and undeploys any session left under the run. With `--resume`, only incomplete trials retry (`agent_failed` stays finished; `endpoint_failed` and `infra_failed` are cleaned and retried).
+#### Trial timeouts and worker exits
 
-A failure after ground truth is written, but before the agent demonstrably started, is stamped `infra_failed`. Examples: `sbx` missing or not logged in, a missing `NIKA_MCP_GATEWAY_*` URL, a gateway bind failure, or a worker killed during agent setup. These trials are not scored.
+`Ctrl+C` and batch aborts cancel only this batch’s workers, including workers starting with timeouts disabled. Cancelled workers leave no crash report. Resume incomplete trials with `--resume`.
 
-**`--retry-passes N`** (`benchmark.retry_passes`): after the first pass, retry incomplete trials up to `N` more times (implies `--continue-on-error`). Stops early if a pass finishes no new trial. `agent_failed` trials stay finished; `endpoint_failed` and `infra_failed` slots remain retryable.
+On timeout, NIKA sends `SIGTERM` and allows 60 seconds for cleanup before `SIGKILL`. For a timeout or crash, inspect `worker-crashes/<trial-id>.json` and the trial’s `run.json`. If the outcome is missing or `error`, retry with `--resume`.
 
-**`--session-tag TAG`** (`benchmark.session_tag`): embed `TAG` in each session id (`YYYYMMDD-HHMMSS-TAG-{hex}`).
+| Outcome | Meaning and scoring | Next action |
+| --- | --- | --- |
+| `success` | Valid submission recorded and any schedule finished cleanly. `score_status=grading_error` leaves scores `null`. | `--resume` skips complete trials and recovers missing metrics when eligible. |
+| `agent_failed` | Finished without a valid submission with counted agent activity. `score_status=no_submission` scores `0.0`; `score_status=infra_error` leaves scores `null`. | Check `score_status`; see [Rerun trials with `infra_error`](#rerun-infra-error-trials) when `infra_error`. |
+| `endpoint_failed` | Logged or inferred model endpoint failure (including timeout or signal while model calls took at least 80% of agent wall time). Ungraded. | Rerun with `--resume`. |
+| `infra_failed` | Infrastructure error or worker exit without agent or endpoint cause. Ungraded. | Fix the cause, then `--resume` (start a new `--result_dir` if the fix changes run identity, such as `max_tokens`). |
 
-**`--role ROLE`**, **`--run-config PATH`**: same as on `nika agent run`. `--run-config` also sets the config that spawned trial workers load.
+See [counted agent failures](../../specs/benchmark-contracts.md#counted-agent-failures) for exact classification rules.
 
-```bash
-nika benchmark run --config benchmark/working/cases.yaml --batch-size 4 --retry-passes 2 --result_dir results/my-run
-```
+### Single-task mode and pool management
 
-### Generate and select candidate cases
-
-- **`nika benchmark generate [--output DIR]`**: write the executable candidate pool (default `benchmark/working/pool`) and print how many candidate files and inject options it produced.
-- **`nika benchmark select [--pool DIR] [--output PATH] [--seed N] [--skip-audit]`**: pick a compact case subset from the audited pool (default output `benchmark/working/cases.yaml`, seed `42`). `--skip-audit` bypasses the pool audit gate; avoid it for release candidates.
-
-### Freeze a release
-
-**`nika benchmark freeze --version VERSION --source DIRECTORY`** copies validated `dev.yaml` and `test.yaml` into `benchmark/releases/VERSION/`. It refuses to overwrite an existing destination.
-
-### Migrate root causes
-
-**`nika benchmark migrate --input PATH --output PATH --report PATH [--allow-unresolved]`**: read a YAML case matrix with a top-level `cases` field, derive `root_causes` from injection parameters and topology, write the result to `--output`, and write unresolved cases to `--report`. All three paths are required. The command writes unresolved rows and exits with status 1 unless `--allow-unresolved` is set. Do not pass a release `RELEASE.yaml` manifest. Working-matrix and release generation already materialize these labels. See [root-cause ground truth and scoring](../benchmarks/root-cause-evaluation.md).
-
-### YAML case fields
-
-| Field | Meaning |
-|-------|---------|
-| `problem` | Problem id (same as `nika failure inject`) |
-| `scenario` | Scenario id (same as `nika env run`) |
-| `topo_size` | Size `s`, `m`, or `l`; **null/empty** for scenarios without sizes |
-| `inject` | Map of `--set key=value` pairs passed to `nika failure inject` |
-| `root_causes` | Materialized diagnoses (`resource` + `fault_type`); `resource_id` is derived on submit and scoring; see [root-cause ground truth and scoring](../benchmarks/root-cause-evaluation.md) |
-
-Benchmark exposes `-a`, `-p`, `-m`, `-n`, and `-e`. `-n` applies to every agent. `-e` (`--reasoning-effort`) overrides `agent.reasoning_effort` from `config/nika.yaml` and accepts the same values as `nika agent run -e`.
-
-### Single-case mode
-
-Pass **`SCENARIO`** as the first positional argument (like `nika env run NAME`), plus **`--problem`** and every inject parameter as `--set key=value`. Single-case mode rejects a run with missing inject parameters:
-
-```shell
-nika benchmark run dc_clos --problem bgp_asn_misconfig -s s \
-  --set host_name=spine_router_0_0 \
-  -a byo.langgraph -p openai -m gpt-5-mini -n 20
-nika eval judge -p openai -m gpt-5-mini --result_dir results/
-nika eval summary --result_dir results/
-```
-
-- **`-s` / `--size`**: required only when `SCENARIO` is scalable.
-- Each benchmark case gets its own lab; the lab is torn down when the session closes (before metrics).
-- LLM judge and CSV summary are separate `nika eval` steps, not part of `benchmark run`.
-
----
----
+* **Single-task mode:** pass `SCENARIO --problem FAILURE` plus `-s` (if scalable) and every inject parameter via `--set key=value` (missing inject parameters are rejected). Each run creates and closes its own environment under `{result_dir}/{session_id}/`.
+* **Pool and release commands** (see [Benchmark configuration](../benchmarks/benchmark-configuration.md) and `uv run nika benchmark <subcmd> --help`):
+  * `nika benchmark generate [--output DIR] [--validated-only]`: build the candidate pool in a dedicated directory (default `benchmark/working/pool`). NIKA rejects unrelated YAML files and links before updating the pool.
+  * `nika benchmark validate-profiles [FILTERS] [--list] [--rerun]`: run one task per `(environment, device_profile, failure)` cell sequentially under `/tmp/nika-heavy-lab.lock` and record results in `benchmark/working/validation/device_profiles.yaml`.
+  * `nika benchmark select [--pool DIR] [--output PATH] [--seed 42] [--skip-audit]`: write selected tasks to `benchmark/working/cases.yaml` by default. Choose an output file outside the pool. Keep the audit enabled for release candidates.
+  * `nika benchmark freeze --version VER --source DIR [--engine-tag TAG] [--engine-image IMAGE] [--admission PATH]`: create an immutable release under `benchmark/releases/VER/`. Requires a matching admission receipt on a clean commit with local images present and refuses to overwrite an existing release.
+  * `nika benchmark migrate --input IN --output OUT --report RPT [--allow-unresolved]`: add `root_causes` to a task matrix. Use a separate report path. If any task cannot be mapped, NIKA writes the report and exits with status `1`. Add `--allow-unresolved` to save the matrix with unresolved tasks marked.
 
 ## `nika eval`
 
-Eval commands operate on **closed** sessions only. After a benchmark run (or a manual `nika session close`), use eval for post-hoc scoring:
+Eval commands operate on **closed** sessions only. Run `uv run nika eval <subcmd> --help` for filters and formatting options.
 
-- **`nika eval metrics [--session_id ID] [--result_dir PATH]`**: write rule-based metrics to `eval_metrics.json`. Scoring contract: [Score a submission](../benchmarks/root-cause-evaluation.md#score-a-submission). With `--result_dir` and no `--session_id`, processes every closed session under that directory. Benchmark writes metrics when each case closes.
-- **`nika eval judge -p PROVIDER -m MODEL [--session_id ID] [--result_dir PATH]`**: LLM judge → `llm_judge.json`. With `--result_dir` and no `--session_id`, judges every closed session under that directory.
-- **`nika eval summary [filters] [-o PATH] [--result_dir PATH]`**: scan finished sessions, write one CSV, and print a visual summary to the terminal. See [report output](#nika-eval-summary-report-output).
-- **`nika eval clean [-y] [--force]`**: delete historical artifacts under `results/`, runtime session JSON files, and the SQLite index at `runtime/sessions.db`. Refuses when running sessions exist unless **`--force`** is passed.
-
-Typical post-benchmark flow:
-
-```shell
-nika benchmark run --config benchmark/working/cases.yaml --result_dir results/my_run
-nika eval judge -p openai -m gpt-5-mini --result_dir results/my_run   # optional
-nika eval summary --result_dir results/my_run
-```
-
-### `nika eval summary` filters
-
-All filters are optional and repeatable. Omit filters to include every finished session that has the required artifacts.
-
-| Option | Meaning |
-|--------|---------|
-| `-o` / `--output` | Output CSV path (default: `{result_dir}/0_summary/evaluation_summary.csv`) |
-| `--result_dir` | Results parent directory to scan (default: `results/` or `nika.result_dir`) |
-| `-p` / `--problem` | Root-cause / problem id (e.g. `link_down`) |
-| `-e` / `--env` | Scenario / net env (e.g. `dc_clos`) |
-| `-d` / `--failure-domain` | Failure domain such as `link_interface` |
-| `--session_id` | Specific session id |
-| `-a` / `--agent` | Agent type |
-| `--model` | Agent model id |
-
-Each finished session directory should contain at least `run.json`, `ground_truth.json`, and `eval_metrics.json`. `llm_judge.json` is optional and merged when present.
-
-### `nika eval summary` report output
-
-After writing the CSV, the command prints headline scores, run health, a fault-vs-healthy split, per-dimension breakdowns, and the most frequent RCA confusions.
-
-| Option | Meaning |
-|--------|---------|
-| `--report` / `--no-report` | Print the terminal report (default: on). `--no-report` restores CSV-only output for CI |
-| `-g` / `--group-by` | Breakdown dimension, repeatable: `domain`, `env`, `problem`, `size` (default: all four) |
-| `--metric` | Metric used to sort rows and draw bars: `rca_f1` (default), `localization_f1`, `detection_score` |
-| `--top` | Max rows per breakdown table; `0` shows all (default: 15) |
-| `--json` | Also write the report aggregates to this JSON path |
-
-Scoring matches `nika leaderboard pack`, so the headline here and a submission built from the same directory agree. Full formulas and `score_status` rules: [Score a submission](../benchmarks/root-cause-evaluation.md#score-a-submission).
-
-When you compare against the raw CSV:
-
-- Only `scored` trials contribute their real values. Other statuses contribute `0` to the primary mean over `case_count × n_trials`.
-- Missing trials count as `0`. Filters switch the denominator to the selected session count.
-- Healthy controls report `detection_score` separately. Breakdown tables cover fault cases only.
-- The report prints `submission_rate` with conditional means over the `scored` subset.
-
-The same report prints automatically when `nika benchmark run` finishes.
-
----
----
+* `nika eval metrics [--session_id ID] [--result_dir PATH]`: **overwrites** `eval_metrics.json` for the selected closed session, or every closed session under `--result_dir` when `--session_id` is omitted. Uses the release's pinned scorer for release trials and the installed scorer for ad-hoc runs; see [Run offline eval](../benchmarks/root-cause-evaluation.md#run-offline-eval).
+* `nika eval judge -p PROVIDER -m MODEL [--session_id ID] [--result_dir PATH]`: writes `llm_judge.json` (`-p` and `-m` configure the judge only).
+* `nika eval summary [FILTERS] [-o PATH] [--result_dir PATH] [--report|--no-report] [--json PATH]`: aggregates finished sessions into CSV (default `{result_dir}/0_summary/evaluation_summary.csv`) and prints the terminal report (also printed automatically after `nika benchmark run`). Only `scored` trials contribute non-zero values; missing and ungraded trials count as `0` over the denominator. For official leaderboard scores on releases with optional vendor twins, use the packed submission metrics rather than unfiltered `nika eval summary`; see [aggregation rules](../benchmarks/root-cause-evaluation.md#aggregate-leaderboard-and-nika-eval-summary).
+* `nika eval clean` deletes finished sessions under the configured results directory, their runtime and index records, and the summary CSV. Check the path in the confirmation prompt before proceeding. Use `-y` to skip confirmation. If NIKA finds active sessions, it stops unless you pass `--force` to skip those sessions.
 
 ## `nika leaderboard`
 
-Pack, validate, and open GitHub (scores) + Hugging Face (trajectories) PRs from an official release run. See the [leaderboard submission guide](../benchmarks/leaderboard-submission.md).
+Pack, validate, and submit official release runs to the leaderboard (`sands-lab/nika-leaderboard`) and trajectories dataset (`nika-bench/nika-trajectories`). Requires authenticated `gh` and `HF_TOKEN`; pack or validate failures exit before any remote action. See [Leaderboard submission](../benchmarks/leaderboard-submission.md) for metadata, open-weight pinning (`--hf-model`, `--hf-revision`, `--proprietary`), and [validation errors](../benchmarks/leaderboard-submission.md#validation-errors).
 
 ```shell
-nika leaderboard template -o results/my-run/submission
-# edit metadata.yaml + README.md
-nika leaderboard submit --result_dir results/my-run \
-  --submission results/my-run/submission
+uv run nika leaderboard template -o results/my-run/submission
+uv run nika leaderboard submit --result_dir results/my-run --submission results/my-run/submission [--dry-run]
+uv run nika leaderboard validate PACKAGE [--format text|json|markdown] [--release-source official|local]
 ```
 
-`submit` packs `{result_dir}/{YYYYMMDD}_{slug}/` plus sibling `{YYYYMMDD}_{slug}_trajectories/`, validates both (unless `--skip-validate`), then opens PRs. Pack or validate failures exit before any remote submit. Requires authenticated [`gh`](https://cli.github.com/) and `HF_TOKEN`. Scores PR target: `sands-lab/nika-leaderboard` (`--repo`). Trajectories dataset PR: `Zhihao98/nika-trajectories` (`--traj-repo`). Use `--skip-github` / `--skip-trajectories` to submit only one side.
+`nika leaderboard validate` exits with status `1` when it finds errors, in every output format. Use `--release-source local` for offline checks only.
 
-| Flag | Meaning |
-|------|---------|
-| `--submission DIR` | Required. Directory with the edited `metadata.yaml` and `README.md` from `template` |
-| `--out DIR` | Scores package directory (default `{result_dir}/{YYYYMMDD}_{slug}/`); trajectories go to a sibling `{name}_trajectories/` |
-| `--draft` | Open the GitHub PR as a draft |
-| `--title TEXT` | GitHub PR title (default `Add submission <package>`) |
-| `--body TEXT` | GitHub PR body (default: a short generated summary) |
+## `nika observability`
 
----
----
+`on`, `off [--purge]`, `status`, `links`, `share`, and `unshare` manage the local Grafana, Prometheus, and cAdvisor stack and run dashboard links. See [Monitor benchmarks and lab resources](resource-monitoring.md).
 
 ## `nika remote`
 
-Optional control plane for splitting the agent host from the lab host. See [remote lab execution](remote.md).
+`serve [--host 127.0.0.1] [-p 8700]` starts the optional lab-host control plane. Set `--host` to the lab host's private address so that another machine can connect. `health [--url URL]` probes `/health`. Only the health check is public. Configure `NIKA_REMOTE_TOKEN` on the agent host and use a private network or VPN. See [Remote lab execution](remote.md).
 
-- **`nika remote serve [--host 0.0.0.0] [-p 8700]`**: run the lab-host daemon. The current control plane has no shared-token option; protect it at the network boundary.
-- **`nika remote health [--url URL]`**: probe `/health` (uses `nika.remote.url` from YAML when `--url` is omitted).
+## `nika engine`
 
-When `nika.remote.enabled` and `nika.remote.url` are set in `config/nika.yaml` on the agent host, `env` / `failure` / `agent` / `session` lab ops forward to the daemon transparently.
-
----
----
+`nika engine build <ref>` pre-builds the benchmark engine image for a release Git tag or commit (otherwise `nika benchmark run --release` builds it on demand). See [benchmark release contracts](../../specs/benchmark-contracts.md#b-lifecycle-protocol).
 
 ## `nika traffic`
 
-Requires a deployed lab. By default the **current session** supplies the deployed lab name and size; override with **`--lab`** (and **`-s`** when the scenario needs a size).
+Generates synthetic traffic against a deployed environment (uses the current session by default, or `--session_id`, or `--lab` with `-s` when scalable). Run `uv run nika traffic run --help` for full generator options.
 
-- **`nika traffic list`**: supported **`TYPE`** values for `run` (`burst`, `od`, `sndlib`, `web`).
-- **`nika traffic fetch sndlib --topo NAME [--force]`**: fetch dynamic SNDlib traffic.
-- **`nika traffic run TYPE …`**: start traffic; options depend on **`TYPE`**.
-
-### Foreground vs background (`--background`)
-
-| TYPE | `--no-background` (default) | `--background` |
-|------|------------------------------|------------------|
-| `od` | Run iperf3 clients synchronously; print JSON summaries to stdout | Start iperf3 in the background inside the lab; print a short JSON list of flow labels |
-| `sndlib` | Replay each SNDlib interval synchronously | Start each interval in the background, wait `duration_sec`, then next |
-| `web` | Block until interrupted or finished (`--no-loop`) | Not supported: web load blocks this CLI |
-| `burst` | Run the synchronized flows, then print a JSON event | Ignored: `burst` always runs in the foreground |
-
-### `nika traffic fetch sndlib`
-
-```shell
-nika traffic fetch sndlib --topo abilene [--force]
-```
-
-Normalize/download dynamic traffic into `.nika_cache/sndlib/traffic/<topo>/` and print `traffic_cache=<path>`. `--topo` is required and names the SNDlib topology (for example `abilene` or `geant`). `--force` overwrites an existing normalized cache. `sndlib` is the only supported `SOURCE`. Requires a known adapter/URL or a hand-written normalized cache.
-
-### `nika traffic run od`
-
-OD-matrix iperf3 using `ODFLowGenerator`.
-
-**Exactly one** traffic pattern:
-
-1. **`--od-json PATH`**: JSON object `{ "src_host": { "dst_host": <rate>, ... }, ... }` (rates match `--unit`).
-2. **`--mesh-mbps N`**: every ordered pair of distinct hosts in the scenario at `N` Mbit/s (with `--unit M`).
-3. **`--all-to-host H --mbps N`**: every host except `H` sends to `H` at `N` Mbit/s (same pattern as incast / load-amplification examples).
-
-Shared iperf tuning:
-
-- **`--interval`**: iperf `-t` duration (seconds).
-- **`--unit`**: `K` or `M` (bitrate suffix for matrix values).
-- **`--udp` / `--no-udp`**
-- **`--server-args`**, **`--client-args`**: extra iperf3 arguments.
-
-### `nika traffic run sndlib`
-
-Replay SNDlib demands/dynamic series on ISP stub hosts (`pc_<router>`). Deploy any `isp_<topology>` or named ISP special (`nika env run isp_abilene`, …); those labs attach stubs. Choose the matrix with **`--mode demands|dynamic`** (default `demands`) and optional **`--scale`**. Intervals play **in order**. Use **`--max-intervals N`** for smoke tests.
-
-### `nika traffic run burst`
-
-Synchronized, deterministic UDP or TCP incast with iperf3: every source starts at the same instant and sends to one destination.
-
-```shell
-nika traffic run burst --sources pc1,pc2,pc3 --destination pc4 --rate 50M --duration 10
-```
-
-| Flag | Default | Meaning |
-|------|---------|---------|
-| `--sources A,B,…` | required | Comma-separated source node names |
-| `--destination NODE` | required | Destination node name or address |
-| `--protocol udp\|tcp` | `udp` | Transport |
-| `--rate RATE` | `10M` | Per-source iperf3 rate |
-| `--packet-size BYTES` | `1200` | Packet or write size; must be positive |
-| `--duration SECONDS` | `10` | Flow duration; must be positive |
-| `--synchronized-start TS` | `0` | Unix start timestamp; `0` picks the next second |
-| `--seed N` | `42` | Seed for deterministic flow parameters |
-
-### `nika traffic run web`
-
-Uses `WebBrowsingTrafficGenerator` (ApacheBench against `web_urls`). Only scenarios that define web servers and URLs are valid.
-
-Options:
-
-- **`--request-delay-min`**, **`--request-delay-max`**
-- **`--pages-min`**, **`--pages-max`**
-- **`--no-loop`**: one browsing session per client host then exit
-
----
----
-
-## Helpful paths
-
-- Runtime sessions: `runtime/sessions/*.json` (cleared when a session is finished)
-- Eval summary CSV default: `results/0_summary/evaluation_summary.csv`
-- Benchmark data: `benchmark/*.yaml` under the repo root
+* `nika traffic list`: prints supported traffic types (`burst`, `matrix-replay`, `od`, `web`).
+* `nika traffic fetch sndlib --topo NAME [--force]`: downloads and normalizes dynamic SNDlib traffic into `.nika_cache/sndlib/traffic/<topo>/`.
+* `nika traffic run TYPE [OPTIONS]`:
+  * `od`: pass exactly one of `--od-json PATH`, `--mesh-mbps N`, or `--all-to-host HOST --mbps N`. Supports `--background`.
+  * `matrix-replay`: replays SNDlib `--mode demands|dynamic` matrices on ISP stub hosts (`pc_<router>`). Supports `--background` and `--max-intervals N`.
+  * `burst`: synchronized iperf3 flows (`--sources A,B --destination NODE`); always runs in the foreground (`--background` is ignored).
+  * `web`: ApacheBench browsing against scenarios with declared web URLs (`--no-loop` runs once); always blocks the CLI (`--background` is not supported).

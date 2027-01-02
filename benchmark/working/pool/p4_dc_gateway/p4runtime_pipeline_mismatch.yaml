@@ -4,112 +4,168 @@ failure:
   fault_type: p4runtime_pipeline_mismatch
   cases:
   - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_1
+      observer_device: client_1
     root_causes:
     - resource:
         kind: node
         node: gateway_1
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: s
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_2
+      observer_device: client_2
     root_causes:
     - resource:
         kind: node
         node: gateway_2
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_1
+      observer_device: client_1
     root_causes:
     - resource:
         kind: node
         node: gateway_1
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_2
+      observer_device: client_2
     root_causes:
     - resource:
         kind: node
         node: gateway_2
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_3
+      observer_device: client_3
     root_causes:
     - resource:
         kind: node
         node: gateway_3
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: m
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_4
+      observer_device: client_4
     root_causes:
     - resource:
         kind: node
         node: gateway_4
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_1
+      observer_device: client_1
     root_causes:
     - resource:
         kind: node
         node: gateway_1
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_2
+      observer_device: client_2
     root_causes:
     - resource:
         kind: node
         node: gateway_2
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_3
+      observer_device: client_3
     root_causes:
     - resource:
         kind: node
         node: gateway_3
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_4
+      observer_device: client_4
     root_causes:
     - resource:
         kind: node
         node: gateway_4
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_5
+      observer_device: client_5
     root_causes:
     - resource:
         kind: node
         node: gateway_5
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_6
+      observer_device: client_6
     root_causes:
     - resource:
         kind: node
         node: gateway_6
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_7
+      observer_device: client_7
     root_causes:
     - resource:
         kind: node
         node: gateway_7
       fault_type: p4runtime_pipeline_mismatch
   - topo_size: l
+    traffic:
+      pattern: uniform
+      load_mbps: 1.0
     inject:
       host_name: gateway_8
+      observer_device: client_8
     root_causes:
     - resource:
         kind: node

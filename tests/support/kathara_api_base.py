@@ -3,11 +3,13 @@ from __future__ import annotations
 from typing import ClassVar
 
 from nika.runtime.factory import runtime_for_session
-from nika.service.kathara import KatharaBaseAPI
-from nika.service.kathara.frr_api import KatharaFRRAPI
-from nika.service.kathara.intf_api import KatharaIntfAPI
-from nika.service.kathara.nftable_api import KatharaNFTableAPI
-from nika.service.kathara.tc_api import KatharaTCAPI
+from nika.service.kathara import (
+    KatharaBaseAPI,
+    KatharaFRRAPI,
+    KatharaIntfAPI,
+    KatharaNFTableAPI,
+    KatharaTCAPI,
+)
 from tests.support.api_smoke import ApiSmokeMixin
 from tests.support.integration_base import SharedSessionTestCase
 

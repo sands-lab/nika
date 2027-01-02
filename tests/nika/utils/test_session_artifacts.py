@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-import pytest
-
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from nika.utils.session_artifacts import (
     is_job_run_dir,
     iter_session_dirs,
     last_session_error,
     order_run_json,
+    write_json_atomic,
 )
 
 pytestmark = pytest.mark.unit
@@ -67,7 +69,7 @@ def test_is_job_run_dir_detects_markers(tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir()
     (other / "benchmark_job.json").write_text("{}", encoding="utf-8")
-    assert is_job_run_dir(other)
+    assert not is_job_run_dir(other)
 
     locked = tmp_path / "locked"
     locked.mkdir()
@@ -80,10 +82,9 @@ def test_iter_session_dirs_skips_job_root_before_trials_exist(tmp_path: Path) ->
     job = tmp_path / "claude"
     (job / "trials").mkdir(parents=True)
     (job / "run.json").write_text(
-        json.dumps({"job_id": "abc", "agent_type": "cli.claude"}),
+        json.dumps({"run_id": "abc", "agent_type": "cli.claude"}),
         encoding="utf-8",
     )
-    (job / "benchmark_job.json").write_text("{}", encoding="utf-8")
     assert iter_session_dirs(tmp_path) == []
 
     trial = job / "trials" / "case__t01"
@@ -93,6 +94,23 @@ def test_iter_session_dirs_skips_job_root_before_trials_exist(tmp_path: Path) ->
         encoding="utf-8",
     )
     assert iter_session_dirs(tmp_path) == [trial]
+
+
+def test_closed_session_keeps_the_copied_trial_directory(tmp_path: Path) -> None:
+    from nika.utils.session import Session
+
+    trial = tmp_path / "copied" / "trials" / "case__t01"
+    trial.mkdir(parents=True)
+    (trial / "run.json").write_text(
+        json.dumps(
+            {"session_id": "original-id", "status": "finished", "session_dir": "/old"}
+        )
+    )
+    session = Session().load_closed_session(result_dir=tmp_path)
+    assert session.session_id == "original-id"
+    assert Path(session.session_dir) == trial
+    with pytest.raises(ValueError, match="does not own"):
+        Session().load_closed_session("other-id", session_dir=trial)
 
 
 def test_order_run_json_puts_agent_before_metadata() -> None:
@@ -141,3 +159,17 @@ def test_update_run_json_is_atomic_read_modify_write(tmp_path: Path) -> None:
     }
     # No temp files left next to the document.
     assert sorted(p.name for p in tmp_path.iterdir()) == ["run.json"]
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_record_reaches_disk_before_its_final_name(tmp_path, monkeypatch, exclusive):
+    """A host crash must not leave an empty record under the final name."""
+    path = tmp_path / "run.json"
+    synced = []
+
+    def fsync(fd):
+        synced.append((path.exists(), os.fstat(fd).st_size))
+
+    monkeypatch.setattr("nika.utils.session_artifacts.os.fsync", fsync)
+    write_json_atomic(path, {"status": "running"}, exclusive=exclusive)
+    assert synced[0] == (False, path.stat().st_size)

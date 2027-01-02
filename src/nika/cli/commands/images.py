@@ -29,21 +29,19 @@ def images_list(
         False,
         "--owned",
         help=(
-            "List every image NIKA may create or pull, including vendor, build "
-            "parent, and legacy images (used by scripts/uninstall.sh)."
+            "List every image NIKA may create or pull, including vendor and build "
+            "parent images (used by scripts/uninstall.sh)."
         ),
     ),
 ) -> None:
     """Print the images `nika images prepare` ensures, one per line."""
     from nika.workflows.setup.images import (
-        legacy_images,
         owned_images,
         runtime_images,
     )
 
+    images = runtime_images()
     if owned:
-        images = sorted(set(owned_images()) | set(legacy_images()))
-    else:
-        images = runtime_images()
+        images = owned_images(images)
     for image in images:
         typer.echo(image)

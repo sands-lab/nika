@@ -2,29 +2,34 @@
 
 from __future__ import annotations
 
-import pytest
+import ipaddress
+import json
 from types import SimpleNamespace
 
-from nika.workflows.benchmark.inject_resolve import resolve_inject_params
-from nika.traffic.burst import build_burst_flows, flow_id_for_five_tuple
+import pytest
+
+from nika.net_env.net_env_pool import list_all_net_envs
 from nika.net_env.p4_dc_gateway.control import build_gateway_intent
+from nika.net_env.p4_dc_gateway.fault_writes import ternary_miss_row
 from nika.net_env.p4_dc_gateway.topology_model import (
+    CLIENT_ACCESS_MTU,
     CONN_TABLE_CAPACITY,
+    SIZE_TABLE,
     VIP_IP,
     VIP_PORT,
-    SIZE_TABLE,
     build_gateway_fabric_model,
 )
 from nika.net_env.p4_dc_gateway.verify import (
     _collector_telemetry,
-    _emit_int_probe,
     _p4runtime_consistent,
+    int_probe_command,
 )
-from nika.net_env.net_env_pool import list_all_net_envs
-from nika.service.kathara.bmv2_api import KatharaBMv2API
 from nika.service.kathara.telemetry_api import KatharaTelemetryAPI
+from nika.traffic.burst import build_burst_flows, flow_id_for_five_tuple
+from nika.workflows.benchmark.inject_resolve import resolve_inject_params
+from tests.support.net_env import stub_verify_collection  # noqa: F401
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("stub_verify_collection")]
 
 
 @pytest.mark.parametrize("size", ["s", "m", "l"])
@@ -74,7 +79,7 @@ def test_public_registry_contains_gateway() -> None:
 
 
 @pytest.mark.parametrize(
-    "problem",
+    "failure",
     [
         "silent_egress_packet_loss",
         "int_insufficient_mtu_headroom",
@@ -83,9 +88,9 @@ def test_public_registry_contains_gateway() -> None:
         "tcp_syn_flood_attack",
     ],
 )
-def test_gateway_inject_resolution_is_seed_stable(problem: str) -> None:
-    first = resolve_inject_params(problem, "p4_dc_gateway", "s", seed=91)
-    second = resolve_inject_params(problem, "p4_dc_gateway", "s", seed=91)
+def test_gateway_inject_resolution_is_seed_stable(failure: str) -> None:
+    first = resolve_inject_params(failure, "p4_dc_gateway", "s", seed=91)
+    second = resolve_inject_params(failure, "p4_dc_gateway", "s", seed=91)
     assert first == second
 
 
@@ -117,38 +122,49 @@ def test_telemetry_query_aligns_unix_second_event_times(monkeypatch) -> None:
         "flow_id": "flow-a",
         "hop_sequence": [],
     }
-    monkeypatch.setattr(
-        api, "exec_cmd", lambda *_args, **_kwargs: __import__("json").dumps(row)
-    )
+
+    def execute(host, command, **kwargs):
+        assert host == "collector"
+        assert "--page 1750000000000000000 1750000001000000000" in command
+        assert "flow-a" in command
+        return json.dumps(row)
+
+    monkeypatch.setattr(api, "exec_cmd", execute)
     assert api.int_query_telemetry(
         "1750000000", end_time="1750000001", flow_id="flow-a"
     ) == [row]
 
 
-def test_agent_bmv2_api_hides_private_fault_state(monkeypatch) -> None:
-    api = KatharaBMv2API.__new__(KatharaBMv2API)
-    api.lab = SimpleNamespace(name="p4_dc_gateway_a1b2c3")
-    manager_state = {
-        "switches": {
-            "gateway_1": {
-                "pipeline": {"ok": True},
-                "registers": {
-                    "queue_occupancy": {"1": 4},
-                    "internal_fault_loss_threshold": {"1": 2},
-                },
-                "runtime_config": {"ecn_config": []},
-            }
+@pytest.mark.parametrize(
+    ("prefix", "target", "others", "row"),
+    [
+        # dev and test release rows: only the target loses its route.
+        ("10.0.4.0/24", "10.0.4.11", ["10.0.4.12"], ("10.0.4.1", "255.255.255.1")),
+        ("10.0.1.0/24", "10.0.1.12", ["10.0.1.11"], ("10.0.1.4", "255.255.255.4")),
+    ],
+)
+def test_tcam_corruption_flips_one_mask_bit_that_spares_peers(
+    prefix: str, target: str, others: list[str], row: tuple[str, str]
+) -> None:
+    assert ternary_miss_row(prefix, target, others) == row
+    value, mask = (int(ipaddress.IPv4Address(item)) for item in row)
+    hit = int(ipaddress.IPv4Address(target))
+    assert hit & mask == value
+    assert all(int(ipaddress.IPv4Address(ip)) & mask != value for ip in others)
+
+
+def test_gateway_client_access_ports_have_lower_mtu() -> None:
+    model = build_gateway_fabric_model("m")
+    intent = build_gateway_intent(model)
+    for gateway in model.gateways:
+        port = model.port_to_peer(gateway, model.client_on_gateway(gateway).name)
+        assert intent["switches"][gateway]["egress_mtu"] == {
+            str(port.bmv2_port): CLIENT_ACCESS_MTU
         }
-    }
-
-    def _exec(_host: str, command: str, **_kwargs) -> str:
-        if "p4rt_manager.py" in command:
-            return __import__("json").dumps(manager_state)
-        return "1: lo: <LOOPBACK>"
-
-    monkeypatch.setattr(api, "exec_cmd", _exec)
-    state = api.p4rt_exec("read --switch gateway_1")
-    assert "internal_fault" not in state
+    assert all(
+        "egress_mtu" not in intent["switches"][name]
+        for name in model.spines + model.leaves
+    )
 
 
 def test_p4_mcp_servers_expose_only_live_interfaces() -> None:
@@ -169,15 +185,12 @@ class _CollectorRuntime:
 def _hop(switch_id: int) -> dict:
     return {
         "switch_id": switch_id,
+        "switch": f"switch_{switch_id}",
         "ingress_port": 1,
         "egress_port": 2,
-        "ingress_timestamp": 100,
-        "egress_timestamp": 120,
         "hop_latency": 20,
         "queue_occupancy": 0,
-        "ecn": 0,
-        "m": 0,
-        "e": 0,
+        "sink": False,
     }
 
 
@@ -195,7 +208,8 @@ def test_collector_verification_requires_complete_expected_trace() -> None:
         "dst": model.services[0].ip,
         "protocol": 6,
         "dst_port": 80,
-        "sink_seen": True,
+        "m": 0,
+        "e": 0,
         "trace_complete": True,
         "hop_sequence": [
             _hop(model.switch_info[model.gateways[0]].device_id),
@@ -220,18 +234,10 @@ def test_collector_verification_requires_complete_expected_trace() -> None:
 def test_int_probe_uses_service_address_instead_of_vip() -> None:
     model = build_gateway_fabric_model("s")
 
-    class Runtime:
-        def __init__(self) -> None:
-            self.command = ""
-
-        def exec(self, _host: str, command: str, timeout: float = 10.0) -> str:
-            self.command = command
-            return ""
-
-    runtime = Runtime()
-    _emit_int_probe(runtime, model)
-    assert model.services[0].ip in runtime.command
-    assert VIP_IP not in runtime.command
+    request = int_probe_command(model)
+    assert request.node == model.clients[0].name
+    assert model.services[0].ip in request.command
+    assert VIP_IP not in request.command
 
 
 def test_gateway_p4runtime_verification_checks_programmed_state() -> None:
@@ -252,3 +258,91 @@ def test_gateway_p4runtime_verification_checks_programmed_state() -> None:
     live[model.gateways[0]]["mismatches"] = ["ipv4_lpm"]
     ok, _details = _p4runtime_consistent({"ok": True, "switches": live}, model)
     assert not ok
+
+
+def test_int_pages_preserve_middle_evidence_within_tool_budget(monkeypatch):
+    from nika.mcp.servers.kathara import telemetry_server as server
+
+    records = [{"packet_id": str(i), "hop_sequence": ["x" * 300]} for i in range(100)]
+
+    records[50]["hop_sequence"] = ["x" * 7000]
+
+    class API:
+        def __init__(self, **kwargs):
+            pass
+
+        def int_query_telemetry(self, **kwargs):
+            stop = max(0, len(records) - kwargs["offset"])
+            return records[max(0, stop - kwargs["limit"]) : stop]
+
+    monkeypatch.setattr(server, "KatharaTelemetryAPI", API)
+    monkeypatch.setattr(server, "get_lab_name", lambda: "test")
+    seen = []
+    offset = 0
+    while True:
+        page = server.int_query_telemetry("0", end_time="1", offset=offset)
+        assert len(json.dumps(page, indent=2)) <= 7000
+        if "error" in page:
+            assert "next_offset" not in page
+            assert page["trace"]["packet_id"] == "50"
+            seen.append("50")
+            offset = page["offset"] + 1
+            continue
+        seen.extend(row["packet_id"] for row in page["records"])
+        if page["next_offset"] is None:
+            break
+        offset = page["next_offset"]
+    assert len(seen) == len(set(seen)) == len(records)
+    assert set(seen) == {row["packet_id"] for row in records}
+
+
+@pytest.mark.parametrize(("size", "expected_workers"), [("s", 2), ("m", 4), ("l", 4)])
+def test_gateway_fan_in_caps_workers_and_uses_frequent_bursts(
+    size: str, expected_workers: int
+) -> None:
+    from nika.net_env.p4_dc_gateway.lab import STATUS_ANSWER_DATAGRAMS, P4DcGateway
+
+    env = P4DcGateway(topo_size=size)  # type: ignore[arg-type]
+    workload = env.business_workload()
+    workers = [p for p in workload.processes if p.command == "site-agent"]
+    collectors = [p for p in workload.processes if p.command == "status-collector"]
+    assert len(workers) == expected_workers
+    assert [p.node for p in workers] == [
+        c.name for c in env.model.clients[:expected_workers]
+    ]
+    assert len(collectors) == 1
+    args = collectors[0].args
+    assert args[args.index("--period") + 1] == "1-2"
+    assert args[args.index("--count") + 1] == str(STATUS_ANSWER_DATAGRAMS)
+
+
+@pytest.mark.parametrize("size", ["s", "m", "l"])
+def test_gateway_default_probe_icmp_avoids_fan_in_collector(size: str) -> None:
+    from nika.net_env.p4_dc_gateway.lab import P4DcGateway
+
+    env = P4DcGateway(topo_size=size)  # type: ignore[arg-type]
+    path = P4DcGateway.default_probe_path(topo_size=size)
+    target = next(s for s in env.model.services if s.ip == path.icmp_ip)
+    assert path.icmp_ip == env.model.services[-1].ip
+    assert target.attached_switch != env._collector().attached_switch
+
+
+def test_path_ping_retries_once_after_transient_zero_reply(monkeypatch) -> None:
+    from nika.net_env.base import ProbePath
+    from nika.validation.symptom import probe
+
+    outputs = iter(
+        [
+            "3 packets transmitted, 0 received, 100% packet loss",
+            "3 packets transmitted, 3 received, 0% packet loss, ttl=62",
+        ]
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(probe.time, "sleep", sleeps.append)
+    runtime = SimpleNamespace(exec=lambda *_a, **_kw: next(outputs))
+    path = ProbePath(src_host="client_1", dst_ip="10.100.0.10", icmp_ip="10.0.2.11")
+
+    snap = probe.run_probe_snapshot(runtime, "path_ping", path)
+    assert snap.ping_ok is True
+    assert snap.extra["ping_received"] == 3
+    assert sleeps == [1.0]

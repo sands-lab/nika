@@ -5,13 +5,15 @@ from __future__ import annotations
 from typing import Any
 
 from nika.net_env.p4_dc_gateway.topology_model import (
+    CLIENT_ACCESS_MTU,
     CONN_TABLE_CAPACITY,
     CONNECTION_LEARNING_DELAY_MS,
+    INT_MIRROR_PORT,
     P4RUNTIME_PORT,
     PIPELINE_NAME,
-    VIRTUAL_ROUTER_MAC,
     VIP_IP,
     VIP_PORT,
+    VIRTUAL_ROUTER_MAC,
     GatewayFabricModel,
     service_gateway,
     service_prefix,
@@ -19,6 +21,13 @@ from nika.net_env.p4_dc_gateway.topology_model import (
 
 DEFAULT_ECN_THRESHOLD = 32
 DEFAULT_INT_MTU = 1500
+# INT-MD instruction bitmap, bit 0 first: node ID, level-1 ingress and egress
+# ports, hop latency, and queue ID and occupancy, one 4-byte word each.
+INT_INSTRUCTIONS = 0xF000
+INT_HOP_ML = 4
+# Gateway, spine, and leaf push one hop each; the budget leaves room for
+# longer paths.
+INT_REMAINING_HOP_CNT = 8
 
 
 def _member(
@@ -52,7 +61,17 @@ def build_gateway_intent(model: GatewayFabricModel) -> dict[str, Any]:
         routes: list[dict[str, Any]] = []
         next_member = 1
 
-        def group(prefix: str, peers: list[str], kind: str, group_id: int) -> None:
+        def group(
+            prefix: str,
+            peers: list[str],
+            kind: str,
+            group_id: int,
+            *,
+            switch: str = switch,
+            members: list[dict[str, Any]] = members,
+            groups: list[dict[str, Any]] = groups,
+            routes: list[dict[str, Any]] = routes,
+        ) -> None:
             nonlocal next_member
             ids: list[int] = []
             for peer in peers:
@@ -92,18 +111,24 @@ def build_gateway_intent(model: GatewayFabricModel) -> dict[str, Any]:
             "device_id": info.device_id,
             "address": f"{info.oob_ip}:{P4RUNTIME_PORT}",
             "telemetry_ip": info.telemetry_ip,
+            "clone_sessions": [{"session_id": 1, "port": INT_MIRROR_PORT}],
             "members": members,
             "groups": groups,
             "ipv4_lpm": routes,
             "ecn": {str(port): DEFAULT_ECN_THRESHOLD for port in ports},
             "int": {
-                "enabled": info.role in {"gateway", "leaf"},
                 "source": info.role == "gateway",
                 "sink": info.role == "leaf",
                 "mtu": DEFAULT_INT_MTU,
+                "instructions": INT_INSTRUCTIONS,
+                "hop_ml": INT_HOP_ML,
+                "remaining_hop_cnt": INT_REMAINING_HOP_CNT,
             },
         }
         if info.role == "gateway":
+            access = model.port_to_peer(switch, model.client_on_gateway(switch).name)
+            assert access is not None
+            switches[switch]["egress_mtu"] = {str(access.bmv2_port): CLIENT_ACCESS_MTU}
             switches[switch]["l4_load_balancer"] = {
                 "vip": {"ip": VIP_IP, "port": VIP_PORT},
                 "backends": [

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from nika.utils.session_artifacts import FAILURE_CLASS_KEY
+
 _SUMMARY_CAP = 320
 _DETAIL_ITEM_CAP = 80
 
@@ -81,15 +83,15 @@ def summarize_lab_verify(result: dict[str, Any] | None) -> str:
 
 
 def summarize_injection(
-    problem_names: list[str] | str,
+    failure_names: list[str] | str,
     params_snapshot: dict[str, Any] | None = None,
     resolved_params: dict[str, Any] | None = None,
 ) -> str:
     """One-line narrative of what injection intended / applied."""
-    if isinstance(problem_names, str):
-        names = [problem_names]
+    if isinstance(failure_names, str):
+        names = [failure_names]
     else:
-        names = list(problem_names)
+        names = list(failure_names)
     snapshot = dict(params_snapshot or {})
     resolved = resolved_params
     if resolved is None:
@@ -136,9 +138,9 @@ def summarize_injection(
     name_text = ",".join(names) if names else "unknown"
     if fields:
         return _truncate(f"{name_text}: {', '.join(fields)}")
-    problem_class = snapshot.get("problem_class")
-    if problem_class:
-        return _truncate(f"{name_text} ({problem_class})")
+    failure_class = snapshot.get(FAILURE_CLASS_KEY)
+    if failure_class:
+        return _truncate(f"{name_text} ({failure_class})")
     return _truncate(name_text)
 
 

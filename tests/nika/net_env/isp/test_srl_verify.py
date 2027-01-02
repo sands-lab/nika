@@ -5,22 +5,8 @@ from __future__ import annotations
 import pytest
 
 from nika.net_env.isp.containerlab.verify import _igp_adjacencies_ok
-from nika.net_env.isp.igp import IspConfig, compile_isp_plan
-from nika.topology.models import NetworkTopology, TopoLink, TopoNode
 
 pytestmark = pytest.mark.unit
-
-
-def _plan(igp: str):
-    topology = NetworkTopology(
-        name="tiny",
-        source_format="sndlib-xml",
-        meta={},
-        nodes=(TopoNode(id="A"), TopoNode(id="B")),
-        links=(TopoLink(id="L1", source="A", target="B"),),
-        demands=(),
-    )
-    return compile_isp_plan(IspConfig(topology="polska", igp=igp), topology=topology)
 
 
 class _Runtime:
@@ -65,8 +51,10 @@ def _outputs(plan, row) -> dict[str, str]:
         ("isis", _isis_row, "up", "down"),
     ],
 )
-def test_adjacency_requires_full_or_up_state(igp, row, up, down) -> None:
-    plan = _plan(igp)
+def test_adjacency_requires_full_or_up_state(
+    synthetic_isp_plan, igp, row, up, down
+) -> None:
+    plan = synthetic_isp_plan(igp=igp)
     healthy = _outputs(plan, lambda peer: row(peer, up))
     broken = dict(healthy)
     first = plan.nodes[0].device_name
@@ -76,8 +64,8 @@ def test_adjacency_requires_full_or_up_state(igp, row, up, down) -> None:
     assert not _igp_adjacencies_ok(_Runtime(broken), plan)
 
 
-def test_adjacency_must_be_with_the_planned_peer() -> None:
-    plan = _plan("isis")
+def test_adjacency_must_be_with_the_planned_peer(synthetic_isp_plan) -> None:
+    plan = synthetic_isp_plan(igp="isis")
     wrong_peer = _outputs(plan, lambda peer: _isis_row("192.0.2.99", "up"))
 
     assert not _igp_adjacencies_ok(_Runtime(wrong_peer), plan)

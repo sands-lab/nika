@@ -1,0 +1,17 @@
+{
+  "digest": "be89a3f406601f1be205590adc3edf46629459487c1b17f64b82a106285c1bb5",
+  "netlab": "26.10",
+  "routers": [
+    "berlin",
+    "erlangen",
+    "essen",
+    "frankfurt",
+    "hamburg",
+    "hannover",
+    "ip",
+    "koeln",
+    "leipzig",
+    "muenchen",
+    "stuttgart"
+  ]
+}

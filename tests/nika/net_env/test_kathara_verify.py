@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
+
 from nika.net_env.dc_clos.lab import DCClos
 from nika.net_env.dc_clos.verify import verify_dc_clos_lab, verify_dc_clos_lab_startup
+from nika.net_env.enterprise_branch.topology import (
+    BuiltTunnel,
+    TopoSpec,
+    build_topo_spec,
+    hub_iface_for,
+)
 from nika.net_env.enterprise_branch.verify import (
     verify_enterprise_branch_lab,
     verify_enterprise_branch_lab_startup,
@@ -21,9 +29,8 @@ from nika.runtime.factory import resolve_backend, runtime_for_session
 from tests.support.integration_base import IntegrationTestCase
 from tests.support.net_env import (
     assert_verify_success,
-    instantiate_with_mocked_kathara,
+    stub_verify_collection,  # noqa: F401
 )
-from tests.support.prerequisites import docker_available
 from tests.support.scenario_evaluate import evaluate_scenario
 from tests.support.simple_bgp.verify import verify_simple_bgp_lab
 
@@ -104,9 +111,15 @@ ALL_NODES = {
     "br2_guest_pc",
     "br2_edge",
     "isp1_core",
+    "internet_web",
     "isp2_core",
     "leaf_1_1",
 }
+_CLOS_MODEL = build_clos_fabric_model("s")
+ALL_NODES.update(
+    _CLOS_MODEL.spines + _CLOS_MODEL.leaves + [e.name for e in _CLOS_MODEL.endpoints]
+)
+
 HOST_ADDRS = {
     "pc1": ("195.11.14.2", "10.0.0.1", "10.1.1.2", "10.0.0.2"),
     "pc2": ("200.1.1.2", "10.0.0.2", "10.7.2.2", "10.0.1.2"),
@@ -138,8 +151,24 @@ HOST_ADDRS = {
 }
 
 
-def _bgp_summary(established: list[str], idle: tuple[str, ...] = ()) -> str:
+def _bgp_summary(
+    established: list[str], idle: tuple[str, ...] = (), *, json_output=False
+) -> str:
     """Render FRR ``show bgp summary`` with Established and Idle neighbors."""
+    if json_output:
+        return json.dumps(
+            {
+                "ipv4Unicast": {
+                    "peers": {
+                        **{
+                            p: {"state": "Established", "hostname": "router"}
+                            for p in established
+                        },
+                        **{p: {"state": "Idle"} for p in idle},
+                    }
+                }
+            }
+        )
     rows = [f"{peer} 4 65000 25 9 6 0 0 00:00:30 5 1 N/A" for peer in established]
     rows += [f"{peer} 4 65000 0 0 0 0 0 never Idle 0 N/A" for peer in idle]
     return (
@@ -157,15 +186,76 @@ def _dc_clos_lab(
 
     ``idle`` = (router, peer) leaves that one planned session Idle.
     """
-    lab = instantiate_with_mocked_kathara(
-        "nika.net_env.dc_clos.lab.Kathara.get_instance", lambda: DCClos("s")
-    )
-    summaries = {}
+    lab = DCClos("s")
+    summaries = {
+        (
+            host,
+            "ip -4 -o addr show dev eth0",
+        ): f"2: eth0 inet {address}/24 scope global eth0"
+        for host, address in lab.client_addresses.items()
+    }
     for router, peers in lab.bgp_neighbors.items():
         down = tuple(p for p in peers if idle == (router, p))
         up = [p for p in peers if p not in down]
-        summaries[router, "vtysh -c 'show bgp summary'"] = _bgp_summary(up, down)
+        summaries[router, "vtysh -c 'show bgp summary json'"] = _bgp_summary(
+            up, down, json_output=True
+        )
     return lab, summaries
+
+
+def _enterprise_branch_tunnels(spec: TopoSpec) -> list[BuiltTunnel]:
+    """Mirror the tunnel graph with sequential /30 tunnel IPs.
+
+    BGP peer checks and primary-path preference then line up with FakeRuntime.
+    """
+    tunnels = []
+    for tun_i, tspec in enumerate(spec.tunnels):
+        tunnels.append(
+            BuiltTunnel(
+                spoke=tspec.local_site,
+                hub=tspec.remote_site,
+                provider=tspec.provider,
+                primary=tspec.primary,
+                local_pref=tspec.local_pref,
+                spoke_iface=tspec.iface,
+                hub_iface=hub_iface_for(
+                    tspec.local_site, tspec.remote_site, backup=not tspec.primary
+                ),
+                spoke_tunnel_ip=f"172.30.0.{tun_i * 4 + 2}",
+                hub_tunnel_ip=f"172.30.0.{tun_i * 4 + 1}",
+                spoke_wan_ip="100.64.0.5",
+                hub_wan_ip="100.64.0.1",
+                listen_port_spoke=tspec.listen_port,
+                listen_port_hub=51820 + tun_i + 1,
+            )
+        )
+    return tunnels
+
+
+def _installed_hq_routes(spec, tunnels, via) -> dict[tuple[str, str], str]:
+    """FRR ``show ip route <prefix> json`` on each spoke for HQ CORP and SERVER."""
+    prefixes = [
+        lan.prefix for lan in spec.sites["hq"].lans if lan.role in ("corp", "server")
+    ]
+    return {
+        (f"{bt.spoke}_edge", f"vtysh -c 'show ip route {prefix} json'"): json.dumps(
+            {
+                prefix: [
+                    {
+                        "protocol": "bgp",
+                        "selected": True,
+                        "installed": True,
+                        "nexthops": [
+                            {"ip": bt.hub_tunnel_ip, "fib": True, "active": True}
+                        ],
+                    }
+                ]
+            }
+        )
+        for bt in tunnels
+        if bt.spoke in spec.branch_names() and via(bt)
+        for prefix in prefixes
+    }
 
 
 class FakeRuntime:
@@ -184,6 +274,10 @@ class FakeRuntime:
     def exec(self, host: str, command: str, timeout: float = 10.0) -> str:
         if (host, command) in self.overrides:
             return self.overrides[host, command]
+        if command.startswith("dig +short"):
+            return re.search(r"@(\S+)", command)[1]
+        if command.startswith("ping -c 3 -i"):
+            return "3 packets transmitted, 3 received, 0% packet loss"
         if command.startswith("sh -c "):
             # Batched probes: every ping, dig, and curl in the script succeeds.
             lines = [
@@ -207,7 +301,7 @@ class FakeRuntime:
         if command.startswith("cat /sys/class/net/"):
             return "up"
         if command.startswith("ip -4 -o addr show"):
-            return "\n".join((f"inet {addr}/24" for addr in HOST_ADDRS.get(host, ())))
+            return "\n".join(f"inet {addr}/24" for addr in HOST_ADDRS.get(host, ()))
         if command == "ip route show default":
             return "default via 195.11.14.1 via 10.0.0.1"
         if command == "ip -d link show type vrf":
@@ -223,7 +317,7 @@ class FakeRuntime:
             return "123"
         if command in {"systemctl is-active named", "systemctl is-active apache2"}:
             return "active"
-        if command == "pgrep -x simple_switch":
+        if command == "pgrep -x simple_switch_g":
             return "123"
         if command == "pgrep -x python3":
             return "456"
@@ -257,13 +351,16 @@ class FakeRuntime:
             return '{"hosts":[]}'
         if command.startswith("ip neigh show"):
             return "10.0.1.1 lladdr 02:00:00:00:00:01 REACHABLE"
-        if command == "vtysh -c 'show bgp summary'":
+        if command in {
+            "vtysh -c 'show bgp summary'",
+            "vtysh -c 'show bgp summary json'",
+        }:
             # Established numbered peers (enterprise_branch /30 tunnels),
             # unnumbered k8s_lab fabric peers, and the k8s_lab AS1-AS2 link.
             peers = [f"172.30.0.{i}" for i in range(1, 40)]
             peers += [f"peer({iface})" for iface in ("eth0", "eth1", "eth2", "eth3")]
             peers += ["10.0.4.1", "10.0.4.2"]
-            return _bgp_summary(peers)
+            return _bgp_summary(peers, json_output="json" in command)
         if command == "vtysh -c 'show ip bgp'":
             return (
                 "*> 10.0.10.0/24\n*> 10.0.20.0/24\n"
@@ -314,7 +411,7 @@ class FakeRuntime:
             return "200"
         if command == "kubectl get nodes --no-headers":
             return "\n".join(
-                (f"node{idx} Ready control-plane 1m v1.0" for idx in range(6))
+                f"node{idx} Ready control-plane 1m v1.0" for idx in range(6)
             )
         if command == "kubectl get ns word-ns -o jsonpath={.status.phase}":
             return "Active"
@@ -338,34 +435,26 @@ class FakeRuntime:
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("stub_verify_collection")
 class KatharaVerifyUnitTest:
-    def assert_verified(self, result: dict) -> None:
-        assert_verify_success(result)
-
     def test_simple_bgp_verify_passes(self) -> None:
         assert_verify_success(verify_simple_bgp_lab(FakeRuntime(), scenario_name="x"))
 
-    def test_dc_clos_startup_verify_passes(self) -> None:
+    def test_dc_clos_startup_and_full_verification(self) -> None:
         lab, summaries = _dc_clos_lab()
+        topology = {
+            "scenario_name": "dc_clos",
+            "nodes": tuple(lab.lab.machines),
+            "bgp_neighbors": lab.bgp_neighbors,
+            "client_addresses": lab.client_addresses,
+        }
         assert_verify_success(
-            verify_dc_clos_lab_startup(
-                FakeRuntime(overrides=summaries),
-                scenario_name="dc_clos",
-                nodes=tuple(lab.lab.machines),
-                bgp_neighbors=lab.bgp_neighbors,
-                client_addresses=lab.client_addresses,
-            )
+            verify_dc_clos_lab_startup(FakeRuntime(overrides=summaries), **topology)
         )
-
-    def test_dc_clos_verify_passes(self) -> None:
-        lab, summaries = _dc_clos_lab()
         assert_verify_success(
             verify_dc_clos_lab(
                 FakeRuntime(overrides=summaries),
-                scenario_name="dc_clos",
-                nodes=tuple(lab.lab.machines),
-                bgp_neighbors=lab.bgp_neighbors,
-                client_addresses=lab.client_addresses,
+                **topology,
                 dns_servers=lab.dns_servers,
                 web_urls=tuple(lab.web_urls),
             )
@@ -374,8 +463,8 @@ class KatharaVerifyUnitTest:
     def test_dc_clos_startup_one_idle_session_fails(self) -> None:
         # "Total number of neighbors N" and "BGP table version N" must not
         # count as Established sessions.
-        lab, summaries = _dc_clos_lab(idle=("leaf_router_0_1", "172.16.0.6"))
-        assert "172.16.0.6" in lab.bgp_neighbors["leaf_router_0_1"]
+        lab, summaries = _dc_clos_lab(idle=("leaf_2", "172.16.0.5"))
+        assert "172.16.0.5" in lab.bgp_neighbors["leaf_2"]
         result = verify_dc_clos_lab_startup(
             FakeRuntime(overrides=summaries),
             scenario_name="dc_clos",
@@ -386,39 +475,34 @@ class KatharaVerifyUnitTest:
         assert not result["verified"]
         assert not result["checks"]["bgp_sessions_established"]
         assert result["details"]["failures"]["bgp_not_established"] == {
-            "leaf_router_0_1": ["172.16.0.6"]
+            "leaf_2": ["172.16.0.5"]
         }
 
-    def test_sdn_l3_clos_startup_verify_passes(self) -> None:
+    def test_sdn_l3_clos_startup_and_full_verification(self) -> None:
         model = build_clos_fabric_model("s")
         assert_verify_success(
             verify_sdn_l3_clos_lab_startup(
                 FakeRuntime(), scenario_name="sdn_l3_clos", model=model
             )
         )
-
-    def test_k8s_startup_verify_passes(self) -> None:
-        assert_verify_success(verify_k8s_lab_startup(FakeRuntime(), scenario_name="x"))
-
-    def test_llmd_startup_verify_passes(self) -> None:
-        assert_verify_success(verify_llmd_lab_startup(FakeRuntime(), scenario_name="x"))
-
-    def test_enterprise_branch_startup_verify_passes(self) -> None:
-        from nika.net_env.enterprise_branch.topology import build_topo_spec
-
-        spec = build_topo_spec("s")
         assert_verify_success(
-            verify_enterprise_branch_lab_startup(
-                FakeRuntime(),
-                scenario_name="enterprise_branch",
-                topo_size="s",
-                spec=spec,
+            verify_sdn_l3_clos_lab(
+                FakeRuntime(), scenario_name="sdn_l3_clos", model=model
             )
         )
 
-    def test_enterprise_branch_startup_frr_failure(self) -> None:
-        from nika.net_env.enterprise_branch.topology import build_topo_spec
+    @pytest.mark.parametrize(
+        "startup,full",
+        [
+            (verify_k8s_lab_startup, verify_k8s_lab),
+            (verify_llmd_lab_startup, verify_llmd_lab),
+        ],
+    )
+    def test_cluster_startup_and_full_verification(self, startup, full) -> None:
+        assert_verify_success(startup(FakeRuntime(), scenario_name="x"))
+        assert_verify_success(full(FakeRuntime(), scenario_name="x"))
 
+    def test_enterprise_branch_startup_frr_failure(self) -> None:
         spec = build_topo_spec("s")
         result = verify_enterprise_branch_lab_startup(
             FakeRuntime(
@@ -431,66 +515,120 @@ class KatharaVerifyUnitTest:
         assert not result["verified"]
         assert not result["checks"]["hq_edge_frr"]
 
-    def test_enterprise_branch_verify_passes(self) -> None:
-        from nika.net_env.enterprise_branch.topology import (
-            BuiltTunnel,
-            build_topo_spec,
-        )
-
-        # Mirror the scale-s tunnel graph with sequential /30 tunnel IPs so BGP
-        # peer checks and primary-path preference line up with FakeRuntime.
+    def test_enterprise_branch_startup_waits_for_primary_hq_path(self) -> None:
+        """A branch with only its backup HQ session up is not ready (Nightly flake)."""
         spec = build_topo_spec("s")
-        tunnels: list[BuiltTunnel] = []
-        tun_i = 0
-        for tspec in spec.tunnels:
-            hub_ip = f"172.30.0.{tun_i * 4 + 1}"
-            spoke_ip = f"172.30.0.{tun_i * 4 + 2}"
-            tun_i += 1
-            hub_iface = (
-                f"wg_{tspec.local_site}"
-                if tspec.primary
-                else f"wg_{tspec.local_site}_b"
-            )
-            tunnels.append(
-                BuiltTunnel(
-                    spoke=tspec.local_site,
-                    hub=tspec.remote_site,
-                    provider=tspec.provider,
-                    primary=tspec.primary,
-                    local_pref=tspec.local_pref,
-                    spoke_iface=tspec.iface,
-                    hub_iface=hub_iface,
-                    spoke_tunnel_ip=spoke_ip,
-                    hub_tunnel_ip=hub_ip,
-                    spoke_wan_ip="100.64.0.5",
-                    hub_wan_ip="100.64.0.1",
-                    listen_port_spoke=tspec.listen_port,
-                    listen_port_hub=51820 + tun_i,
-                )
-            )
-        assert_verify_success(
-            verify_enterprise_branch_lab(
-                FakeRuntime(),
+        tunnels = _enterprise_branch_tunnels(spec)
+        installed = _installed_hq_routes(spec, tunnels, lambda bt: bt.primary)
+
+        def startup(overrides):
+            return verify_enterprise_branch_lab_startup(
+                FakeRuntime(overrides=overrides),
                 scenario_name="enterprise_branch",
                 topo_size="s",
                 built_tunnels=tunnels,
                 spec=spec,
             )
+
+        assert_verify_success(startup(installed))
+
+        br1 = [bt for bt in tunnels if bt.spoke == "br1"]
+        backup = _installed_hq_routes(
+            spec, br1, lambda bt: bt.hub == "hq" and not bt.primary
+        )
+        summary = _bgp_summary(
+            [bt.hub_tunnel_ip for bt in br1 if not bt.primary], json_output=True
+        )
+        result = startup(
+            {
+                **installed,
+                **backup,
+                ("br1_edge", "vtysh -c 'show bgp summary json'"): summary,
+            }
+        )
+        assert not result["verified"]
+        assert {key for key, ok in result["checks"].items() if not ok} == {
+            "bgp_established_br1_edge_wg_hq",
+            "preferred_path_hq_corp_on_br1",
+            "preferred_path_hq_server_on_br1",
+        }
+
+    def test_enterprise_branch_startup_follows_solved_import_preferences(
+        self,
+    ) -> None:
+        from nika.net_env.synthesis.parameters import ImportPreference
+
+        spec = build_topo_spec("s")
+        tunnels = _enterprise_branch_tunnels(spec)
+        # br1 prefers its backup HQ tunnel; the other branches keep the default.
+        preferences = (
+            ImportPreference(
+                node="br1_edge", interface="wg_hq_b", local_preference=300
+            ),
         )
 
-    def test_sdn_l3_clos_verify_passes(self) -> None:
-        model = build_clos_fabric_model("s")
+        def startup(prefer_backup_on_br1: bool, policies=preferences):
+            installed = _installed_hq_routes(
+                spec,
+                tunnels,
+                lambda bt: (
+                    bt.hub == "hq"
+                    and bt.primary != (prefer_backup_on_br1 and bt.spoke == "br1")
+                ),
+            )
+            return verify_enterprise_branch_lab_startup(
+                FakeRuntime(overrides=installed),
+                scenario_name="enterprise_branch",
+                topo_size="s",
+                built_tunnels=tunnels,
+                spec=spec,
+                import_preferences=policies,
+            )
+
+        assert_verify_success(startup(prefer_backup_on_br1=True))
+        failed = startup(prefer_backup_on_br1=False)
+        assert {key for key, ok in failed["checks"].items() if not ok} == {
+            "preferred_path_hq_corp_on_br1",
+            "preferred_path_hq_server_on_br1",
+        }
+
+        # A stale route may still reach HQ after every peer denies the prefix.
+        corp = next(lan for lan in spec.sites["hq"].lans if lan.role == "corp")
+        denied = tuple(
+            ImportPreference(
+                node="br1_edge",
+                interface=bt.spoke_iface,
+                prefix=corp.prefix,
+                permit=False,
+            )
+            for bt in tunnels
+            if bt.spoke == "br1"
+        )
+        failed = startup(prefer_backup_on_br1=False, policies=denied)
+        assert not failed["verified"]
+        assert {key for key, ok in failed["checks"].items() if not ok} == {
+            "preferred_path_hq_corp_on_br1"
+        }
+
+    def test_enterprise_branch_startup_and_full_verification(self) -> None:
+        spec = build_topo_spec("s")
         assert_verify_success(
-            verify_sdn_l3_clos_lab(
-                FakeRuntime(), scenario_name="sdn_l3_clos", model=model
+            verify_enterprise_branch_lab_startup(
+                FakeRuntime(),
+                scenario_name="enterprise_branch",
+                topo_size="s",
+                spec=spec,
             )
         )
-
-    def test_k8s_verify_passes(self) -> None:
-        assert_verify_success(verify_k8s_lab(FakeRuntime(), scenario_name="x"))
-
-    def test_llmd_verify_passes(self) -> None:
-        assert_verify_success(verify_llmd_lab(FakeRuntime(), scenario_name="x"))
+        assert_verify_success(
+            verify_enterprise_branch_lab(
+                FakeRuntime(),
+                scenario_name="enterprise_branch",
+                topo_size="s",
+                built_tunnels=_enterprise_branch_tunnels(spec),
+                spec=spec,
+            )
+        )
 
     def test_llmd_unready_model_server_fails(self) -> None:
         result = verify_llmd_lab(
@@ -520,31 +658,20 @@ class KatharaVerifyUnitTest:
 
         assert not result["checks"]["nodes_deployed"]
 
-    def test_k8s_startup_not_ready_fails(self) -> None:
-        result = verify_k8s_lab_startup(
+    @pytest.mark.parametrize("verify", [verify_k8s_lab_startup, verify_k8s_lab])
+    def test_k8s_not_ready_fails(self, verify) -> None:
+        result = verify(
             FakeRuntime(
                 overrides={("controller", "kubectl get nodes --no-headers"): ""}
             ),
             scenario_name="x",
         )
         assert not result["verified"]
-        assert not result["checks"]["k3s_nodes_ready"]
-
-    def test_k8s_not_ready_fails(self) -> None:
-        result = verify_k8s_lab(
-            FakeRuntime(
-                overrides={("controller", "kubectl get nodes --no-headers"): ""}
-            ),
-            scenario_name="x",
-        )
-
-        assert not result["verified"]
-
         assert not result["checks"]["k3s_nodes_ready"]
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not docker_available(), reason="Docker not available")
+@pytest.mark.usefixtures("docker_daemon")
 class KatharaScenarioVerifyIntegrationTest(IntegrationTestCase):
     def test_simple_bgp_starts_and_verifies(self) -> None:
         scenario = "simple_bgp"
@@ -562,3 +689,22 @@ class KatharaScenarioVerifyIntegrationTest(IntegrationTestCase):
             assert ok is True, result
         finally:
             self._close_session(session_id)
+
+
+@pytest.mark.unit
+def test_bgp_summary_json_preserves_peer_ip_when_hostnames_are_enabled():
+    import json
+
+    from nika.net_env.verify import frr_bgp_established_peers
+
+    summary = json.dumps(
+        {
+            "ipv4Unicast": {
+                "peers": {
+                    "10.255.0.2": {"hostname": "ucla", "state": "Established"},
+                    "10.255.0.3": {"hostname": "uscb", "state": "Idle"},
+                }
+            }
+        }
+    )
+    assert frr_bgp_established_peers(summary) == {"10.255.0.2"}

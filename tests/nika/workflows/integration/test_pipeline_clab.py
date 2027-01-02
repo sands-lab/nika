@@ -1,23 +1,26 @@
 from __future__ import annotations
 
-import pytest
 from typing import ClassVar
-from tests.nika.workflows.integration import pipeline_case
-from tests.support.integration_pipeline import _min3clos_prerequisites
 
-pytestmark = pytest.mark.e2e
+import pytest
+
+from tests.nika.workflows.integration import pipeline_case
+from tests.support.prerequisites import commands_available
+
+pytestmark = [pytest.mark.e2e, pytest.mark.usefixtures("docker_daemon")]
 
 MIN3CLOS_NODES = frozenset({"leaf1", "leaf2", "spine", "client1", "client2"})
 
 
 @pytest.mark.skipif(
-    not _min3clos_prerequisites(), reason="containerlab, gnmic, or Docker not available"
+    not commands_available("clab", "gnmic"),
+    reason="containerlab or gnmic not available",
 )
 class ClabPipelineIntegrationTest(pipeline_case.PipelineCaseBase):
     SCENARIO = "min3clos"
     BACKEND = "containerlab"
     ENV_RUN_ARGS: ClassVar[list[str]] = []
-    PROBLEM = "link_down"
+    FAILURE = "link_down"
     INJECT_PARAMS = {"host_name": "leaf1", "intf_name": "e1-1"}
     EXPECTED_NODES = MIN3CLOS_NODES
     EXEC_PROBE_HOST = "client1"

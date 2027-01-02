@@ -5,22 +5,28 @@ from __future__ import annotations
 import shlex
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
 
 from nika.config import REPO_ROOT, resolve_results_root
-from nika.workflows.benchmark.release import load_run_config
-from nika.workflows.leaderboard import github_cli as gh
-from nika.workflows.leaderboard import hf_cli as hf
-from nika.workflows.leaderboard.hf_remote import (
+from nika.engine_protocol import UnsupportedContractVersion
+from nika.release.catalog import load_run_record
+from nika.release.hf_remote import (
     DEFAULT_TRAJECTORIES_REPO,
     remote_trajectories_relpath,
 )
+from nika.release.official import ReleaseSource
+from nika.utils.errors import NikaLeaderboardError
+from nika.workflows.leaderboard import github_cli as gh
+from nika.workflows.leaderboard import hf_cli as hf
+from nika.workflows.leaderboard.hf_model import HfModelError, resolve_hf_model
+from nika.workflows.leaderboard.issues import GUIDE_URL
 from nika.workflows.leaderboard.meta_input import (
     MetaInputError,
     default_meta_template,
+    load_submission_dir,
     parse_metadata_payload,
 )
 from nika.workflows.leaderboard.pack import (
@@ -30,6 +36,7 @@ from nika.workflows.leaderboard.pack import (
 )
 from nika.workflows.leaderboard.remote import (
     DEFAULT_LEADERBOARD_REPO,
+    SUBMISSION_LABEL,
     remote_submission_relpath,
     submission_branch_name,
 )
@@ -37,18 +44,17 @@ from nika.workflows.leaderboard.schema import (
     IDENTITY_FILENAME,
     METADATA_FILENAME,
     RESULTS_DIRNAME,
+    resolve_repo_path,
 )
-from nika.workflows.leaderboard.validate import (
-    LeaderboardValidateError,
-    validate_leaderboard_submission,
-)
+from nika.workflows.leaderboard.validate import validate_leaderboard_submission
 from nika.workflows.leaderboard.validate_trajectories import (
     sibling_trajectories_dir,
-    validate_trajectory_package,
 )
 
+_RULES_NOTICE = f"By submitting, the authors accept the [submission rules]({GUIDE_URL}#submission-rules)."
 
-class LeaderboardSubmitError(RuntimeError):
+
+class LeaderboardSubmitError(NikaLeaderboardError, RuntimeError):
     """Failed to submit a leaderboard package to GitHub and/or Hugging Face."""
 
 
@@ -66,15 +72,8 @@ class SubmitResult:
     trajectories_remote_path: str | None = None
     trajectories_pr_url: str | None = None
     trajectories_pr_num: int | None = None
-
-
-def _resolve_package_dir(path: str | Path) -> Path:
-    root = Path(path)
-    if not root.is_absolute():
-        root = (REPO_ROOT / root).resolve()
-    else:
-        root = root.resolve()
-    return root
+    # ``org/repo@sha`` recorded for an open-weight model, else None.
+    hf_model: str | None = None
 
 
 def _load_release_version(package_dir: Path) -> str:
@@ -124,9 +123,7 @@ def _default_pr_body(
         f"- Entry: **{name}**\n"
         f"- Package path: `{remote_path}`\n"
         f"{traj_line}\n"
-        f"Opened by `nika leaderboard submit`.\n\n"
-        f"Please follow the PR checklist in "
-        f"https://github.com/sands-lab/nika/blob/main/docs/benchmarks/leaderboard-submission.md\n"
+        "Opened by `nika leaderboard submit`."
     )
 
 
@@ -157,7 +154,7 @@ def _default_hf_pr_description(
         f"- Entry: **{name}**\n"
         f"- Path: `{remote_path}`\n"
         f"{scores_line}\n"
-        f"Opened by `nika leaderboard submit`.\n"
+        f"Opened by `nika leaderboard submit`. {_RULES_NOTICE}\n"
     )
 
 
@@ -250,8 +247,9 @@ def _submit_github(
             head=head,
             base=base,
             title=pr_title,
-            body=pr_body,
+            body=f"{pr_body}\n\n{_RULES_NOTICE}\n",
             draft=draft,
+            labels=(SUBMISSION_LABEL,),
         )
         return SubmitResult(
             repo=repo,
@@ -322,21 +320,17 @@ def _submit_packed_package(
     traj_repo: str = DEFAULT_TRAJECTORIES_REPO,
     trajectories_dir: str | Path | None = None,
     dry_run: bool = False,
+    release_source: ReleaseSource = "official",
 ) -> SubmitResult:
     """Validate (optional) a packed package, then open GitHub and/or HF PRs."""
-    if skip_github and skip_trajectories and not dry_run:
-        raise LeaderboardSubmitError(
-            "nothing to submit: both --skip-github and --skip-trajectories set"
-        )
-
-    root = _resolve_package_dir(package_dir)
+    root = resolve_repo_path(package_dir)
     if not root.is_dir():
         raise LeaderboardSubmitError(f"package directory not found: {root}")
 
     traj_root: Path | None = None
     if not skip_trajectories:
         traj_root = (
-            _resolve_package_dir(trajectories_dir)
+            resolve_repo_path(trajectories_dir)
             if trajectories_dir is not None
             else sibling_trajectories_dir(root)
         )
@@ -348,13 +342,17 @@ def _submit_packed_package(
             )
 
     if not skip_validate:
-        report = validate_leaderboard_submission(root)
-        if not report.ok:
-            raise LeaderboardValidateError("; ".join(report.errors))
-        if traj_root is not None:
-            traj_report = validate_trajectory_package(traj_root, scores_dir=root)
-            if not traj_report.ok:
-                raise LeaderboardValidateError("; ".join(traj_report.errors))
+        report = validate_leaderboard_submission(
+            root,
+            release_source=release_source,
+            trajectories_dir=traj_root,
+            audit_repo=REPO_ROOT,
+        )
+        if report.audit is not None:
+            from nika.audit.runner import write_report
+
+            write_report(report.audit, root / "audit.json")
+        report.raise_if_failed()
 
     traj_remote: str | None = None
     traj_pr_url: str | None = None
@@ -461,6 +459,7 @@ def submit_leaderboard_package(
     submission_dir: str | Path | None = None,
     name: str | None = None,
     authors: str | None = None,
+    email: str | None = None,
     out_dir: str | Path | None = None,
     repo: str = DEFAULT_LEADERBOARD_REPO,
     draft: bool = False,
@@ -473,27 +472,42 @@ def submit_leaderboard_package(
     skip_trajectories: bool = False,
     traj_repo: str = DEFAULT_TRAJECTORIES_REPO,
     dry_run: bool = False,
+    hf_model: str | None = None,
+    hf_revision: str | None = None,
+    proprietary: bool = False,
+    release_source: ReleaseSource = "official",
 ) -> SubmitResult:
     """Pack a release run, validate packages, then open GitHub and/or HF PRs.
 
     Pack or validate failures raise before any remote submit. Default: both
     GitHub scores and HF trajectories PRs. Use ``skip_github`` /
-    ``skip_trajectories`` to disable one side.
+    ``skip_trajectories`` to disable one side. Open-weight runs record their
+    Hugging Face repo and pinned revision in ``agent.extra``
+    (see :func:`resolve_hf_model`).
     """
+    if skip_github and skip_trajectories and not dry_run:
+        raise LeaderboardSubmitError(
+            "nothing to submit: both --skip-github and --skip-trajectories set"
+        )
+
     try:
         metadata = None
         readme_text = None
-        if submission_dir is not None and (name is not None or authors is not None):
-            raise MetaInputError("Use either --submission DIR or --name/--authors.")
+        if submission_dir is not None and (
+            name is not None or authors is not None or email is not None
+        ):
+            raise MetaInputError(
+                "Use either --submission DIR or --name/--authors/--email."
+            )
+        run_cfg = load_run_record(resolve_results_root(result_dir)) or {}
         if submission_dir is None:
-            if not name or not name.strip() or not authors or not authors.strip():
+            if not all(v and v.strip() for v in (name, authors, email)):
                 raise MetaInputError(
-                    "Pass --name and --authors, or --submission DIR with "
+                    "Pass --name, --authors and --email, or --submission DIR with "
                     "metadata.yaml + README.md."
                 )
-            run_cfg = load_run_config(resolve_results_root(result_dir)) or {}
             payload = default_meta_template()
-            payload["info"].update(name=name, authors=authors)
+            payload["info"].update(name=name, authors=authors, email=email)
             payload["agent"].update(
                 model=run_cfg.get("model") or "none",
                 framework=run_cfg.get("agent_type") or "",
@@ -505,17 +519,39 @@ def submit_leaderboard_package(
                 f"Framework: {metadata.agent.framework}\n\n"
                 f"Model: {metadata.agent.model}\n"
             )
+        else:
+            metadata, _meta_path, readme_path = load_submission_dir(submission_dir)
+            readme_text = readme_path.read_text(encoding="utf-8")
+        metadata.agent.extra.update(
+            resolve_hf_model(
+                run_cfg,
+                metadata.agent.extra,
+                hf_model=hf_model,
+                hf_revision=hf_revision,
+                proprietary=proprietary,
+            )
+        )
         packed: PackResult = pack_leaderboard_submission(
             result_dir,
-            submission_dir=submission_dir,
             metadata=metadata,
             readme_text=readme_text,
             out_dir=out_dir,
+            release_source=release_source,
+            _source_dir=submission_dir,
         )
-    except (LeaderboardPackError, MetaInputError) as exc:
+    except HfModelError as exc:
+        raise LeaderboardSubmitError(str(exc)) from exc
+    except (
+        LeaderboardPackError,
+        MetaInputError,
+        UnsupportedContractVersion,
+        OSError,
+        UnicodeError,
+    ) as exc:
         raise LeaderboardSubmitError(f"pack failed: {exc}") from exc
 
-    return _submit_packed_package(
+    extra = metadata.agent.extra
+    result = _submit_packed_package(
         packed.scores_dir,
         repo=repo,
         draft=draft,
@@ -529,4 +565,12 @@ def submit_leaderboard_package(
         traj_repo=traj_repo,
         trajectories_dir=packed.trajectories_dir,
         dry_run=dry_run,
+        release_source=release_source,
     )
+    if extra.get("hf_repo"):
+        result = replace(
+            result,
+            hf_model=f"{extra['hf_repo']}@{extra.get('hf_revision')} "
+            f"({extra.get('hf_revision_source', 'specified')} revision)",
+        )
+    return result

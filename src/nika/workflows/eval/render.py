@@ -9,8 +9,10 @@ output is not a terminal.
 from __future__ import annotations
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
+from nika.evaluator.validity import HARNESS_FLAGS
 from nika.workflows.eval.report import Breakdown, SummaryReport
 
 _BAR_WIDTH = 12
@@ -62,6 +64,13 @@ def _render_headline(console: Console, report: SummaryReport) -> None:
     table.add_column("score", justify="right")
     table.add_column("", no_wrap=True)
 
+    # Custom metrics can be signed or have units such as milliseconds.
+    if report.primary_metric not in _METRIC_HEADERS:
+        table.add_row(
+            f"{escape(report.primary_metric)}  [bold](primary)[/]",
+            "n/a" if report.main_score is None else f"{report.main_score:.3f}",
+            "",
+        )
     for attr, label in (
         ("mean_rca_f1", "rca_f1"),
         ("mean_localization_f1", "localization_f1"),
@@ -118,6 +127,20 @@ def _render_run_health(console: Console, report: SummaryReport) -> None:
         f"{'n/a' if report.conditional_mean_rca_f1 is None else f'{report.conditional_mean_rca_f1:.3f}'}"
         f")[/]"
     )
+    _render_validity(console, report)
+
+
+def _render_validity(console: Console, report: SummaryReport) -> None:
+    """Run-validity gates: trials whose result may reflect the harness, not the agent."""
+    if not report.validity_counts:
+        console.print("[dim]validity: no flagged trials[/]")
+        return
+    bits = []
+    for flag, count in report.validity_counts.items():
+        colour = "red" if flag in HARNESS_FLAGS else "yellow"
+        rate = report.validity_rates.get(flag, 0.0)
+        bits.append(f"[{colour}]{flag} {count} ({rate:.1%})[/]")
+    console.print("validity: " + "  ".join(bits))
 
 
 def _render_case_split(console: Console, report: SummaryReport) -> None:
@@ -177,7 +200,7 @@ def _render_breakdown(
 ) -> None:
     if not breakdown.rows:
         return
-    header = _METRIC_HEADERS.get(metric, metric)
+    header = _METRIC_HEADERS.get(metric, escape(metric))
     table = Table(
         title=f"Fault cases by {breakdown.label} (sorted by {header})",
         title_style="bold",
@@ -189,7 +212,7 @@ def _render_breakdown(
     table.add_column("rca_f1", justify="right")
     table.add_column("loc_f1", justify="right")
     table.add_column("det", justify="right")
-    table.add_column(header, no_wrap=True)
+    table.add_column(header, no_wrap=metric in _METRIC_HEADERS)
 
     rows = breakdown.rows if top is None else breakdown.rows[:top]
     for row in rows:
@@ -201,7 +224,9 @@ def _render_breakdown(
             _score_cell(stats.rca_f1),
             _score_cell(stats.localization_f1),
             _score_cell(stats.detection_score),
-            _bar_cell(stats.value(metric)),
+            _bar_cell(stats.value(metric))
+            if metric in _METRIC_HEADERS
+            else f"{stats.value(metric):.3f}",
         )
     console.print(table)
     hidden = len(breakdown.rows) - len(rows)

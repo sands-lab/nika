@@ -1,44 +1,42 @@
 # Run labs on a remote host
 
-This guide is for operators who run the NIKA CLI and agent on one machine and the network lab plus MCP gateway on another.
+To run network environments on a dedicated Linux host, keep the CLI, agent sandbox and results on your local machine. The remote host deploys the network and serves its MCP tools.
 
-Implementation: [`remote/server.py`](../../src/nika/remote/server.py) serves the lab API, and [`remote/workflows.py`](../../src/nika/remote/workflows.py) connects local workflows to it.
+> [!WARNING]
+> The daemon uses plain HTTP. Use a trusted private network or VPN. Allow only the agent host to reach the daemon port (default `8700`). Allow that host and its sandboxes to reach the temporary MCP gateway ports. The daemon token grants control of the lab host, including privileged engine containers. Share it only with trusted operators and use trusted engine images and Git references.
 
 ## Split responsibilities between hosts
 
 | Side | Install | Responsibility |
 |------|---------|----------------|
-| **Local (agent host)** | `uv sync --no-group labs` (+ sdk/sade as needed); optional [`sbx`](agent-sandbox.md) | CLI entrypoint, agent process, canonical `results/` |
+| **Local (agent host)** | `uv sync --no-group labs`; a [sandbox runtime](agent-sandbox.md) | CLI entrypoint, agent process and its sandbox, canonical `results/` |
 | **Remote (lab host)** | `./scripts/install.sh` ([options](installation.md)) | `nika remote serve`, labs, MCP gateway, runtime state |
 
 ## Set up the remote lab host
 
+Use the same Git revision on both hosts. Keep `nika.remote.enabled` disabled on the lab host. Replace `<private-address>` with its private or VPN address.
+
+The daemon reads `NIKA_REMOTE_TOKEN` or creates `remote_token` in the NIKA state directory (the checkout by default) and logs its path. Keep that file and any `.env` containing the token outside directories mounted into nodes or sandboxes. Disable Kathará’s `hosthome_mount` if it exposes the checkout. To move state, close existing sessions first and set `NIKA_STATE_DIR` to an absolute path before startup.
+
 ```shell
 git clone https://github.com/sands-lab/nika.git
 cd nika
+git checkout --detach <revision>
 ./scripts/install.sh
-nika remote serve --host 0.0.0.0 --port 8700
+uv run nika remote serve --host <private-address> --port 8700
 ```
-
-Ensure the local machine can reach:
-
-1. The daemon port (default `8700`)
-2. Ephemeral MCP gateway ports opened by the daemon for each agent run (firewall must allow them from the agent host)
 
 ## Set up the local agent host
 
 ```shell
 git clone https://github.com/sands-lab/nika.git
 cd nika
+git checkout --detach <revision>
 uv sync --no-group labs
-# optional: uv sync --no-group labs --extra sdk   # or --extra sade
+cp -n config/nika.example.yaml config/nika.yaml
 ```
 
-The `labs` group holds the Kathará and Docker SDK packages, which only the lab host needs.
-
-For sandboxed agents, install [`sbx`](agent-sandbox.md). Not required for `byo.*`.
-
-In `config/nika.yaml`:
+Set up the [agent sandbox](agent-sandbox.md#choose-a-sandbox-runtime). In [`config/nika.yaml`](configuration.md), enable remote execution and replace `<lab-host>` with the server's address.
 
 ```yaml
 nika:
@@ -47,32 +45,41 @@ nika:
     url: http://<lab-host>:8700
 ```
 
-Leave `enabled: false` for local labs. Remote uses no shared token (trust the network boundary).
-
-Check connectivity:
+Set `NIKA_REMOTE_TOKEN` in the agent host’s `.env` to the lab host’s token. Verify connectivity and access.
 
 ```shell
-nika remote health
-# or: nika remote health --url http://<lab-host>:8700
+uv run --no-group labs nika remote health
+uv run --no-group labs nika session ps
 ```
+
+The health check is public. The session list requires authentication. If it returns HTTP 401, check that the tokens match.
 
 ## Run a workflow
 
-With remote mode enabled, use the usual workflow commands:
+On the agent host, try a task with your configured agent.
 
 ```shell
-nika env run dc_clos -s s
-nika failure inject link_down --set host_name=pc_0_0 --set intf_name=eth0
-nika session containers
-nika agent run -a mock
-nika session close -y
-nika eval metrics
+uv run --no-group labs nika agent run --problem dc_clos_s_link_down
 ```
 
-Artifacts are copied to the local `{nika.result_dir}/{session_id}/` directory (default `results/{session_id}/`), and evaluation runs locally. Remote mode also applies to `nika benchmark run`.
+Open [`nika inspect`](session-inspect.md) on the agent host to review the result.
 
-Confirm that `results/<session_id>/` on the agent host contains the synced session files after the workflow. `nika session close -y` must also remove the lab from the remote host.
+---
+
+Use the details below to check which runs support remote execution and how to compare timestamps from the two machines.
+
+## Run a benchmark release
+
+Use a [sandboxed agent](agent-sandbox.md). For pinned releases (`0.1.0`, `0.2.0`, and `0.3.0`), NIKA fetches the Git commit named by `engine.tag` in `RELEASE.yaml` on the lab host when missing; if the host is offline, fetch it ahead of time (for example, `git fetch origin release/0.3.0`). NIKA uses that commit to verify a cached engine image or build a new one.
+
+```shell
+uv run --no-group labs nika benchmark run --release 0.3.0 -a AGENT --result_dir results/my-run
+```
+
+Replace `AGENT` with the configured harness. The engine deploys and scores trials on the lab host. Inspect the copied results on the agent host. Close an interrupted trial there with `uv run --no-group labs nika session close --session_id ID`. If the connection fails, allow five minutes for the lab host to abort outstanding trials and confirm the old engine has stopped before retrying.
 
 ## Operational constraints
 
-- Keep `nika.remote.enabled` disabled in the lab host's `config/nika.yaml`. The daemon handles labs on that host.
+Set `nika.remote.enabled` to `false` on the agent host to return to local execution.
+
+For runs without a pinned engine, NIKA copies session artifacts into `{nika.result_dir}/{session_id}/` on the agent host and evaluates them there. During failure injection and diagnosis, it updates the local `nika.jsonl` and `messages.jsonl` about once a second. Entries with `"origin": "remote"` use the lab host's clock. In `run.json`, `remote_clock_offset_sec` gives the agent host time minus the lab host time.

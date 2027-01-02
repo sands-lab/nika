@@ -1,21 +1,18 @@
 from mcp.server.fastmcp import FastMCP
 
 from nika.mcp.session_context import get_lab_api, get_lab_runtime
-from nika.utils.errors import safe_tool
 
 mcp = FastMCP(
     name="kathara_base_mcp_server", host="127.0.0.1", port=8000, log_level="INFO"
 )
 
 
-@safe_tool
 @mcp.tool()
 def curl_web_test(host_name: str, url: str, times: int = 5) -> str:
     """Curl a URL repeatedly and return timing statistics (lookup, connect, TTFB, total)."""
     return get_lab_api().curl_web_test(host_name=host_name, url=url, times=times)
 
 
-@safe_tool
 @mcp.tool()
 def iperf_test(
     client_host_name: str,
@@ -34,7 +31,6 @@ def iperf_test(
     )
 
 
-@safe_tool
 @mcp.tool()
 def active_tcp_probe(
     source: str,
@@ -44,11 +40,16 @@ def active_tcp_probe(
     payload_seed: int,
     payload_size: int = 256,
     packets: int = 32,
+    destination_address: str | None = None,
 ) -> dict:
     """Send deterministic TCP payload probes over a chosen 5-tuple.
 
-    Change endpoints or ports to exercise a different ECMP path. Reports
-    endpoint observations only; does not infer intermediate nodes.
+    ``source`` and ``destination`` are lab node names; the listener runs on
+    ``destination``. Set ``destination_address`` to connect to another IP the
+    destination node owns (for example its loopback) instead of its data-plane
+    address. Change endpoints or ports to exercise a
+    different ECMP path. Reports endpoint observations only; does not infer
+    intermediate nodes.
     """
     from nika.traffic.active_probe import run_active_tcp_probe
 
@@ -61,10 +62,10 @@ def active_tcp_probe(
         payload_seed=payload_seed,
         payload_size=payload_size,
         packets=packets,
+        destination_address=destination_address,
     )
 
 
-@safe_tool
 @mcp.tool()
 def exec_shell(host_name: str, command: str, timeout: float = 10) -> str:
     """Execute a shell command on a lab node, with an optional timeout in seconds."""

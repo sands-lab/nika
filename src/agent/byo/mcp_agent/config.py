@@ -1,4 +1,4 @@
-"""Bridge NIKA MCP server config to mcp-agent Settings."""
+"""Bridge the session MCP server config to mcp-agent Settings."""
 
 from __future__ import annotations
 
@@ -19,20 +19,15 @@ with warnings.catch_warnings():
         Settings,
     )
 
-from agent.utils.mcp_client import load_session_mcp_config
-from agent.utils.mcp_servers import mcp_read_timeout_seconds
-from agent.utils.provider_env import (
-    require_provider,
-    CUSTOM_UNAUTHENTICATED_API_KEY,
-    DEEPSEEK_OPENAI_BASE_URL,
+from agent.llm.endpoints import openai_api_key, openai_base_url, require_provider
+from agent.runtime.contract import (
     ENV_ANTHROPIC_API_KEY,
     ENV_ANTHROPIC_BASE_URL,
-    ENV_DEEPSEEK_API_KEY,
     ENV_OPENAI_API_KEY,
     ENV_OPENAI_BASE_URL,
-    resolve_custom_api_key,
-    resolve_custom_base_url,
+    UNAUTHENTICATED_API_KEY,
 )
+from agent.utils.mcp_client import mcp_read_timeout_seconds, session_mcp_config
 from agent.utils.reasoning_effort import anthropic_output_config
 
 
@@ -81,42 +76,18 @@ def _openai_settings_for_provider(
 ) -> OpenAISettings:
     prov = require_provider(provider)
     effort = _mcp_reasoning_effort(reasoning_effort)
-    # DeepSeek OpenAI-compat does not take reasoning_effort.
-    apply_effort = effort is not None and prov != "deepseek"
-    if prov == "deepseek":
-        api_key = os.environ.get(ENV_DEEPSEEK_API_KEY) or os.environ.get(
-            ENV_OPENAI_API_KEY
-        )
-        return OpenAISettings(
-            default_model=model,
-            api_key=api_key,
-            base_url=os.environ.get(ENV_OPENAI_BASE_URL) or DEEPSEEK_OPENAI_BASE_URL,
-        )
-    if prov == "custom":
-        base = resolve_custom_base_url() or os.environ.get(ENV_OPENAI_BASE_URL) or None
-        # Match langgraph/autogen: unauthenticated OpenAI-compat servers need a
-        # non-empty key string for the client library.
-        key = (
-            resolve_custom_api_key()
-            or os.environ.get(ENV_OPENAI_API_KEY)
-            or CUSTOM_UNAUTHENTICATED_API_KEY
-        )
-        kwargs: dict = {
-            "default_model": model,
-            "api_key": key,
-            "base_url": base,
-        }
-        if apply_effort:
-            kwargs["reasoning_effort"] = effort
-        return OpenAISettings(**kwargs)
-    kwargs = {
-        "default_model": model,
-        "api_key": os.environ.get(ENV_OPENAI_API_KEY) or None,
-        "base_url": os.environ.get(ENV_OPENAI_BASE_URL) or None,
-    }
-    if apply_effort:
+    if prov in ("custom", "deepseek"):
+        key = openai_api_key(prov)
+        if prov == "custom":
+            key = key or UNAUTHENTICATED_API_KEY
+        base = openai_base_url(prov)
+    else:
+        key = os.environ.get(ENV_OPENAI_API_KEY) or None
+        base = os.environ.get(ENV_OPENAI_BASE_URL) or None
+    kwargs = {}
+    if effort is not None and prov != "deepseek":
         kwargs["reasoning_effort"] = effort
-    return OpenAISettings(**kwargs)
+    return OpenAISettings(default_model=model, api_key=key, base_url=base, **kwargs)
 
 
 def _anthropic_settings_for_provider(model: str) -> AnthropicSettings:
@@ -136,12 +107,15 @@ def build_mcp_request_params(
     reasoning_effort: str | None = None,
     max_tokens: int | None = None,
     provider: str,
+    sampling: dict[str, float | int] | None = None,
 ):
     """Build mcp-agent ``RequestParams`` with provider-appropriate effort wiring.
 
     OpenAI/custom: ``reasoning_effort`` field.
     Anthropic: ``metadata.output_config.effort`` (merged into messages.create).
     DeepSeek: omit.
+    *sampling* (temperature, top_p, seed) is sent as set; Anthropic and
+    DeepSeek take no seed.
     """
     from mcp_agent.workflows.llm.augmented_llm import RequestParams
 
@@ -149,53 +123,50 @@ def build_mcp_request_params(
     kwargs: dict = {
         "model": model,
         "max_iterations": max_steps,
-        "temperature": 0,
         "use_history": False,
     }
     if max_tokens is not None:
         kwargs["maxTokens"] = max_tokens
     prov = require_provider(provider)
+    # mcp-agent merges ``metadata`` into the request, so unset sampling values
+    # stay out of it and the server applies its own defaults.
+    sampling = dict(sampling or {})
+    if prov in ("anthropic", "deepseek"):
+        sampling.pop("seed", None)
+    if sampling:
+        kwargs["metadata"] = sampling
     if effort is not None and prov == "anthropic":
         # Anthropic rejects "none"; omit output_config in that case.
         meta = anthropic_output_config(effort)
         if meta is not None:
-            kwargs["metadata"] = meta
+            kwargs["metadata"] = {**kwargs.get("metadata", {}), **meta}
     elif effort is not None and prov != "deepseek":
         kwargs["reasoning_effort"] = effort
     return RequestParams(**kwargs)
 
 
 def build_mcp_agent_settings(
-    session_id: str,
-    scenario_name: str,
     model: str,
     *,
     provider: str,
     reasoning_effort: str | None = None,
 ) -> Settings:
-    """Build mcp-agent Settings for a NIKA troubleshooting session."""
-    servers = load_session_mcp_config(session_id, scenario_name)
+    """Build mcp-agent Settings for the task's troubleshooting session."""
+    servers = session_mcp_config()
     prov = require_provider(provider)
-    common = dict(
-        execution_engine="asyncio",
-        mcp=MCPSettings(
-            servers={name: _to_server_settings(srv) for name, srv in servers.items()}
-        ),
+    mcp = MCPSettings(
+        servers={name: _to_server_settings(srv) for name, srv in servers.items()}
     )
     if prov == "anthropic":
         return Settings(
-            **common,
+            execution_engine="asyncio",
+            mcp=mcp,
             anthropic=_anthropic_settings_for_provider(model),
         )
     return Settings(
-        **common,
+        execution_engine="asyncio",
+        mcp=mcp,
         openai=_openai_settings_for_provider(
             model, provider, reasoning_effort=reasoning_effort
         ),
     )
-
-
-def session_server_names(scenario_name: str) -> list[str]:
-    from agent.utils.mcp_servers import select_session_servers
-
-    return select_session_servers(scenario_name)

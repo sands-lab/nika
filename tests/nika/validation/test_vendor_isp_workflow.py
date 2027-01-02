@@ -1,0 +1,112 @@
+"""Native vendors execute the shared ISP synthesis and verification workflow."""
+
+import pytest
+
+from nika.net_env.isp.validation.experiments import build_benchmark_isp_experiment
+from tests.support.scenario_validation import assert_scenario_acceptance
+
+NATIVE_ISP_CASES = [
+    (vendor, topology, bgp_mode, igp)
+    for igp in ("ospf", "isis")
+    for vendor in ("iosxr", "routeros")
+    for topology, bgp_mode in (
+        ("arpanet196912", "none"),
+        ("arpanet196912", "ibgp_rr"),
+        ("dataxchange", "ebgp"),
+    )
+]
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("vendor,topology,bgp_mode,igp", NATIVE_ISP_CASES)
+def test_native_isp_synthesis_execution_and_recovery(
+    vendor, tmp_path, netcomplete_image, batfish_verifier, isp_profile
+):
+    import docker
+    from docker.errors import ImageNotFound
+
+    from nika.net_env.iosxr_simple_bgp.lab import IMAGE as xrd_image
+    from nika.platforms.routeros.common import IMAGE as routeros_image
+    from nika.workflows.validation.scenario import validate_scenario_design
+
+    client = docker.from_env()
+    try:
+        try:
+            client.images.get(xrd_image if vendor == "iosxr" else routeros_image)
+        except ImageNotFound:
+            pytest.skip(f"Install the licensed {vendor} image first")
+    finally:
+        client.close()
+    spec = build_benchmark_isp_experiment(isp_profile)
+    summary = validate_scenario_design(
+        spec,
+        tmp_path,
+        runtime=True,
+        image=netcomplete_image,
+        batfish_verifier=batfish_verifier,
+    )
+    assert_scenario_acceptance(spec, summary, tmp_path, runtime=True)
+    assert summary["synthesis"]["backend"] == "netcomplete"
+
+
+@pytest.mark.contract
+def test_benchmark_profiles_keep_vendor_identity_and_original_fault(tmp_path):
+    import yaml
+
+    from tests.nika.validation.routing_profiles import benchmark_isp_profiles
+
+    manifest = tmp_path / "cases.yaml"
+    manifest.write_text(
+        yaml.safe_dump(
+            {
+                "cases": [
+                    {
+                        "scenario": "isp_arpanet196912",
+                        "failure": "link_down",
+                        "igp": "ospf",
+                        "bgp_mode": "none",
+                        "backend": "kathara",
+                        "device_profile": vendor,
+                        "inject": {"host_name": "sri", "intf_name": port},
+                    }
+                    for vendor, port in [
+                        ("frr", "eth0"),
+                        ("iosxr", "eth0"),
+                        ("routeros", "eth1"),
+                    ]
+                ]
+            }
+        )
+    )
+    profiles = benchmark_isp_profiles([manifest])
+    base = "isp_arpanet196912--ospf--none--kathara"
+    assert set(profiles) == {base, base + "--iosxr", base + "--routeros"}
+    for profile in profiles.values():
+        spec = build_benchmark_isp_experiment(profile)
+        (incident,) = spec.incidents
+        original = profile["benchmark_cases"][0]["inject"]
+        assert (incident.host_name, incident.intf_name) == (
+            original["host_name"],
+            original["intf_name"],
+        )
+        profile["benchmark_cases"] = [
+            {"failure": "ospf_area_misconfiguration", "inject": {"host_name": "sri"}}
+        ]
+        if spec.deployment.device_profile != "frr":
+            with pytest.raises(ValueError, match="native fault bindings"):
+                build_benchmark_isp_experiment(profile)
+            from nika.failures.registry import get_failure_class
+            from nika.workflows.benchmark.inject_resolve import validate_benchmark_case
+
+            # Benchmark cases follow the vendor provider's fault operations.
+            args = (
+                profile["scenario"],
+                "ospf_area_misconfiguration",
+                {"host_name": original["host_name"]},
+            )
+            native = spec.deployment.device_profile
+            if get_failure_class(args[1]).runs_on_device_profile(native):
+                validate_benchmark_case(*args, deploy_options=profile["deployment"])
+            else:
+                with pytest.raises(ValueError, match="no native implementation"):
+                    validate_benchmark_case(*args, deploy_options=profile["deployment"])

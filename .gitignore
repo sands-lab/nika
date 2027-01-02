@@ -11,7 +11,11 @@ tmp/
 **/results/**
 .env
 .env.sandbox.local
+# NIKA Remote's generated daemon token.
+/remote_token
 /.venv
+/build/
+/dist/
 **/*egg-info/**
 /runtime/
 /.vscode/
@@ -19,17 +23,29 @@ tmp/
 notebooks/
 uv.lock
 .agents/
-# Share the project documentation skill; keep other local agent files ignored.
+# Share the project skills; keep other local agent files ignored.
 !/.agents/
 /.agents/*
 !/.agents/skills/
 /.agents/skills/*
+!/.agents/skills/nika-author-task/
+!/.agents/skills/nika-change-contract/
 !/.agents/skills/nika-docs/
+!/.agents/skills/nika-leaderboard-submit/
+!/.agents/skills/nika-submission-audit/
 !src/agent/skills/.agents/
 !src/agent/skills/.agents/**
 .cursor/
 .DS_Store
 .claude/
+!/.claude/
+/.claude/*
+!/.claude/skills
+!/.claude/agents/
+!/.claude/agents/**
+!/.claude/rules/
+!/.claude/rules/**
+!/.claude/settings.json
 !src/agent/skills/.claude/
 !src/agent/skills/.claude/**
 .pytest_cache/
@@ -41,4 +57,5 @@ config/**
 !config/**/*.example.yaml
 !config/**/*.example.yml
 !config/custom/README.md
+!config/systemd/*.service
 .nika_cache

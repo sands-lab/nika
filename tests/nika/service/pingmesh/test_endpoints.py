@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-import pytest
 from collections import defaultdict
 from unittest.mock import MagicMock
+
+import pytest
+
+from nika.runtime.spec import MachineInventory, NodeIdentity, NodeRole
 from nika.service.pingmesh.endpoints import (
     discover_endpoints,
     is_endpoint_node_name,
@@ -31,6 +34,20 @@ class EndpointNameHeuristicsTest:
 
 
 class DiscoverEndpointsTest:
+    def test_declared_infrastructure_endpoints(self) -> None:
+        api = MagicMock()
+        api.hosts = ["client"]
+        api.servers = {}
+        api.machine_inventory = MachineInventory(
+            {
+                "worker1": NodeIdentity(
+                    role=NodeRole.INFRASTRUCTURE, reachability_target=True
+                ),
+                "router": NodeIdentity(role=NodeRole.ROUTER),
+            }
+        )
+        assert discover_endpoints(api) == ["client", "worker1"]
+
     def test_kathara_hosts_and_servers(self) -> None:
         api = MagicMock()
         api.hosts = ["pc1", "pc2"]

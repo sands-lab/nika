@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal
+
 from nika.net_env.utils.kathara.docker_files.docker_images import (
-    KATHARA_P4_IMAGE,
     nika_image,
 )
 
 TopoSize = Literal["s", "m", "l"]
 
-SWITCH_IMAGE = KATHARA_P4_IMAGE
 BASE_IMAGE = nika_image("base")
 NGINX_IMAGE = nika_image("nginx")
 CONTROLLER_IMAGE = nika_image("fabric-controller")
@@ -26,12 +25,20 @@ COLLECTOR_TELEMETRY_IP = f"{TELEMETRY_PREFIX}.250"
 PIPELINE_NAME = "gateway"
 VIP_IP = "20.0.0.1"
 VIP_PORT = 80
+# Client access circuits are provider-encapsulated (PPPoE-style), so the path
+# MTU toward an external client is below the 1500-byte fabric MTU. Gateways
+# answer larger DF packets toward a client with ICMP Fragmentation Needed.
+CLIENT_ACCESS_MTU = 1400
 CONN_TABLE_CAPACITY = 256
 CONNECTION_LEARNING_DELAY_MS = 5
 # Gateway-local L4 agent (lb_agent.py): connection learner and pool updates.
+# Routine DIP pool updates (deploys, scaling): one per gateway every MIN-MAX seconds.
+POOL_UPDATE_INTERVAL_SEC = "60-180"
 LB_AGENT = "/lb_agent.py"
-LB_AGENT_CONFIG = "/etc/nika/lb_agent.json"
-LB_AGENT_STATUS = "/var/lib/nika/lb_agent.status.json"
+LB_AGENT_CONFIG = "/etc/lb-agent/config.json"
+LB_AGENT_STATUS = "/var/lib/lb-agent/status.json"
+# INT collector output, read by the telemetry API and the verification probes.
+INT_MIRROR_PORT = 64
 
 # gateways, spines, leaves, external clients, HTTP services
 SIZE_TABLE: dict[TopoSize, tuple[int, int, int, int, int]] = {
@@ -166,12 +173,6 @@ class GatewayFabricModel:
     def client_on_gateway(self, gateway: str) -> Endpoint:
         return next(item for item in self.clients if item.attached_switch == gateway)
 
-    def expected_gateway_spine_link_count(self) -> int:
-        return self.gateway_count * self.spine_count
-
-    def expected_spine_leaf_link_count(self) -> int:
-        return self.spine_count * self.leaf_count
-
 
 def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
     ng, ns, nl, nc, nsvc = gateway_dimensions(topo_size)
@@ -224,7 +225,11 @@ def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
                 )
             )
 
-    def add_port(switch: str, peer: str, peer_role: str) -> None:
+    def add_port(
+        switch: str,
+        peer: str,
+        peer_role: Literal["client", "gateway", "spine", "leaf", "service"],
+    ) -> None:
         info = model.switch_info[switch]
         eth_index = len(model.ports.setdefault(switch, []))
         model.ports[switch].append(
@@ -235,7 +240,7 @@ def build_gateway_fabric_model(topo_size: TopoSize) -> GatewayFabricModel:
                 port_mac(info.role, info.index, eth_index),
                 eth_index + 1,
             )
-        )  # type: ignore[arg-type]
+        )
 
     for client in model.clients:
         add_port(client.attached_switch, client.name, "client")

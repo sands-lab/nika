@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import textwrap
 from ipaddress import IPv4Network
-from typing import Literal
+from typing import ClassVar, Literal
 
-from Kathara.manager.Kathara import Kathara, Machine
 from Kathara.model.Lab import Lab
+from Kathara.model.Machine import Machine
 
-from nika.net_env.base import NetworkEnvBase, ProbePath
-from nika.runtime.spec import NodeRole
+from nika.net_env.base import LinkTargets, NetworkEnvBase, ProbePath
+from nika.net_env.clos.requirements import communication_contract
+from nika.net_env.clos.targets import ClosTargets
 from nika.net_env.sdn_l3_clos.topology_model import (
     BASE_IMAGE,
-    FABRIC_MGR_OOB_IP,
     NGINX_IMAGE,
     ONOS_IMAGE,
     ONOS_OF_PORT,
-    ONOS_OOB_IP,
     SWITCH_IMAGE,
     VIRTUAL_ROUTER_MAC,
     ClosFabricModel,
@@ -27,11 +26,25 @@ from nika.net_env.sdn_l3_clos.topology_model import (
     dpid_for_spine,
     gateway_ip,
 )
+from nika.net_env.utils.kathara.onos import FABRIC_MGR_OOB_IP, ONOS_OOB_IP
+from nika.net_env.utils.rack_workload import (
+    bulk_downloads,
+    client_processes,
+    web_content_commands,
+)
+from nika.net_env.utils.static_http import static_http_commands
+from nika.runtime.spec import NodeRole
+from nika.traffic.workload import BusinessWorkload, pace_browsers
 
 # Host kernels advertise many CPUs while switch containers are ~512MiB; default
 # ovs-vswitchd sizing (~1.25×ncpu upcall threads) aborts and ovs-vsctl hangs.
 _OVS_HANDLER_THREADS = 2
 _OVS_REVALIDATOR_THREADS = 1
+LARGE_OBJECT_MB = 16
+# Each client's pause grows with the client count to spread large downloads.
+LARGE_DOWNLOAD_EVERY_SEC = 60
+# Share a fabric-wide web traffic budget across clients to leave forwarding headroom.
+WORKLOAD_RATE_KBPS = 10_000
 
 
 def _ovs_start_commands() -> list[str]:
@@ -72,20 +85,33 @@ class HostMeta:
         self.ip_address: str | None = None
 
 
-class SDNL3Clos(NetworkEnvBase):
-    LAB_NAME = "sdn_l3_clos"
+class SDNL3Clos(ClosTargets[ClosFabricModel], NetworkEnvBase):
+    build_model = staticmethod(build_clos_fabric_model)
+    L2_CAPABILITIES = frozenset({"arp-broadcast"})
+    LAB_NAME: ClassVar[str] = "sdn_l3_clos"
+    LINK_TARGETS = LinkTargets(capacity_rate="10kbit", detach_at_host=True)
+    # Leaf IPv4 flows match the leaf's own MACs as eth_dst.
+    ROUTERS_CHECK_DST_MAC = True
     TOPO_LEVEL = "medium"
     # ONOS JVM + OF sessions + proactive reconcile need more than the default 180s.
     VERIFY_MAX_WAIT_SEC = 420
+    # One sample can pass while ONOS still reconciles flows.
+    VERIFY_STABLE_PASSES: ClassVar[int] = 2
 
     def __init__(self, topo_size: Literal["s", "m", "l"] = "s", **kwargs):
         super().__init__(**kwargs)
         self.lab = Lab(self.LAB_NAME)
         self.name = self.LAB_NAME
-        self.instance = Kathara.get_instance()
         self.topo_size: TopoSize = topo_size
-        self.model: ClosFabricModel = build_clos_fabric_model(topo_size)
+        self.model: ClosFabricModel = self.build_model(topo_size)
+        self.l2_endpoint_groups = tuple(
+            tuple(e.name for e in self.model.endpoints_on_leaf(i))
+            for i in range(1, self.model.leaf_count + 1)
+        )
         self.web_urls = list(self.model.web_urls)
+        self.validation_contract = communication_contract(
+            self.model, scenario=self.LAB_NAME, topo_size=topo_size
+        )
         self._host_ips = {e.name: e.ip for e in self.model.endpoints}
 
         self.desc = textwrap.dedent(f"""\
@@ -94,7 +120,11 @@ class SDNL3Clos(NetworkEnvBase):
             {self.model.endpoints_per_leaf} endpoints per leaf.
             Per-leaf rack prefix 10.0.<leaf>.0/24 with virtual gateway MAC {VIRTUAL_ROUTER_MAC}.
             OpenFlow 1.3 SELECT ECMP across spines; OOB control network 172.31.0.0/16;
-            OVS fail-mode=secure; no STP and no NORMAL fallback.""")
+            OVS fail-mode=secure; no STP and no NORMAL fallback.
+            Each leaf hosts one static HTTP server (web_<leaf>, 10.0.<leaf>.11) and
+            client hosts. Clients load pages and small objects from the web
+            servers all the time and download large.bin ({LARGE_OBJECT_MB} MB)
+            from one of them now and then.""")
 
         spine_metas: list[SwitchMeta] = []
         leaf_metas: list[SwitchMeta] = []
@@ -144,7 +174,8 @@ class SDNL3Clos(NetworkEnvBase):
                 self.declare_machine(
                     ep.name,
                     role=NodeRole.HOST,
-                    capabilities=("linux",),
+                    # Rack hosts are data center servers the operator monitors.
+                    capabilities=("linux", "node_metrics"),
                     reachability_target=True,
                 )
             host_metas.append(
@@ -179,7 +210,7 @@ class SDNL3Clos(NetworkEnvBase):
         )
         self.declare_machine(
             fabric_mgr.name,
-            role=NodeRole.INFRASTRUCTURE,
+            role=NodeRole.SERVER,
             capabilities=("linux", "openflow"),
         )
 
@@ -217,9 +248,11 @@ class SDNL3Clos(NetworkEnvBase):
                 if ep.role == "web":
                     host_meta.cmd_list.extend(
                         [
-                            "mkdir -p /var/www/html",
+                            *web_content_commands(LARGE_OBJECT_MB),
                             f"echo 'sdn_l3_clos web_{leaf_id}' > /var/www/html/index.html",
-                            "nginx || service nginx start || true",
+                            *static_http_commands(
+                                host_meta.machine, docroot="/var/www/html"
+                            ),
                         ]
                     )
                 host_meta.eth_index += 1
@@ -325,7 +358,39 @@ class SDNL3Clos(NetworkEnvBase):
         super().deploy()
         from nika.net_env.sdn_l3_clos.fabric_manager import reconcile_fabric
 
-        reconcile_fabric(self._build_runtime(), self.model, wait_onos=True)
+        reconcile_fabric(self.get_runtime(), self.model, wait_onos=True)
+
+    def business_workload(self) -> BusinessWorkload:
+        clients = [e.name for e in self.model.client_endpoints()]
+        webs = [e.ip for e in self.model.web_endpoints()]
+        mean = LARGE_DOWNLOAD_EVERY_SEC * len(clients)
+        return BusinessWorkload(
+            processes=tuple(
+                pace_browsers(
+                    client_processes(
+                        clients,
+                        webs,
+                        page_pause="3-10",
+                        large_pause=f"{mean // 2}-{mean * 3 // 2}",
+                    ),
+                    WORKLOAD_RATE_KBPS,
+                )
+            ),
+            exercises=tuple(bulk_downloads(clients)),
+        )
+
+    def forwarding_probe_target(self, ctx, destination):
+        victim = next(
+            (web for web in self.model.web_endpoints() if web.ip == destination), None
+        )
+        if victim is None:
+            return None
+        leaf = f"leaf_{victim.leaf_id}"
+        port = self.model.port_to_peer(leaf, victim.name)
+        return {
+            "forwarding_device": leaf,
+            "intf_name": port.name if port is not None else "eth0",
+        }
 
     def target_roles(self) -> dict[str, list[str]]:
         roles = super().target_roles()
@@ -344,12 +409,9 @@ class SDNL3Clos(NetworkEnvBase):
     def default_probe_path(cls, *, topo_size: str = "s", **deploy_kwargs) -> ProbePath:
         # Unknown sizes fall back to the small fabric's path.
         model = build_clos_fabric_model(
-            topo_size if topo_size in {"s", "m", "l"} else "s"
+            topo_size if topo_size in ("s", "m", "l") else "s"
         )
-        clients = model.client_endpoints()
-        src = clients[0]
-        dst = next(w for w in model.web_endpoints() if w.leaf_id != src.leaf_id)
-        peer = next((c for c in clients if c.name != src.name), None)
+        src, dst, peer = model.probe_endpoints(deploy_kwargs.get("probe_source"))
         return ProbePath(
             src_host=src.name,
             dst_ip=dst.ip,
@@ -358,20 +420,35 @@ class SDNL3Clos(NetworkEnvBase):
             peer_host=peer.name if peer else None,
         )
 
+    def forwarding_frontend(self):
+        from nika.net_env.sdn_l3_clos.forwarding import openflow_frontend
+
+        return openflow_frontend(self.model)
+
     def startup_verify_lab(self) -> dict:
         from nika.net_env.sdn_l3_clos.verify import verify_sdn_l3_clos_lab_startup
 
         return verify_sdn_l3_clos_lab_startup(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             model=self.model,
         )
+
+    def sdn_fabric_capability(self):
+        from nika.net_env.sdn_l3_clos.capabilities import SdnFabricAdapter
+
+        return SdnFabricAdapter(self)
+
+    def web_tier_capability(self):
+        from nika.net_env.clos.targets import ClosWebTierAdapter
+
+        return ClosWebTierAdapter(self.model)
 
     def verify_lab(self) -> dict:
         from nika.net_env.sdn_l3_clos.verify import verify_sdn_l3_clos_lab
 
         return verify_sdn_l3_clos_lab(
-            self._build_runtime(),
+            self.get_runtime(),
             scenario_name=self.LAB_NAME,
             model=self.model,
         )
