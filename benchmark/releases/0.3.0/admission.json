@@ -1,0 +1,4950 @@
+{
+  "cases": {
+    "024c6176dee491e7956e0c91c4eb901f6fe9dbe1c01f5f9c969d059da012145a": {
+      "evidence_sha256": "dba99a8d1e402c1c0475801252e56727d88514d087bf95214072452134faaee0",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "06bf3dfd4902b48e24b2b3b430b63c8ede49d12ed7710beec6a89885954ac644": {
+      "evidence_sha256": "35c5fa0c6be09ee17425f8ab2b5e741e45084acffe39205446924232f7aef5f1",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "06ee153dacce0cf92f10f37bae002a9d218cd314ba148a50a26829695c06a1ba": {
+      "evidence_sha256": "7bc13932240e05430c03ec029c0f7ff6a7c6dfc1a87ce6f6a16d0e2dfca03582",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "074ec0f191a8ad38b9be09d5522a78fe26158ee33338078450ece84bc9c1351d": {
+      "evidence_sha256": "ce5f9f6fa3859bec30a0de1b153aa97fbe2fa599b97ef0427da0ecc3409e8503",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "07c96745c41e5de95660ce59452d66e73e84f6685cf17a40ed5d1dac428d091f": {
+      "evidence_sha256": "6dca1f0e8520995ff4c3143a0778cef95ab08f6891b52d5c0432c03227aa4733",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "0946d25c440d1c42f429bebbbd4052d1929ae9a940cb031e728c9009afb36ef9": {
+      "evidence_sha256": "94a2cf96a673dfca56dce43b73eafc383a44f7790dae4de7547071429a13bf88",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "094be2b01b6810b63007e4d41682ca822dfa1225c6786484feea4ab59a276087": {
+      "evidence_sha256": "b04417358f0d6127f2a361d924460cce4834e195aae85dd94cb2072931c4011c",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "096ecb95681a8137a52e191be78c6f849777f006ea1236353e0bd506ac809863": {
+      "evidence_sha256": "28299120624f8b00c9422bcaf92cfdd9ae4e43cd62bb5005765319fe2357a8c8",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "09a2f259d475fbee956e332f6e20583cf0cb2902d1b0d33aca202c3ab6b2e3cb": {
+      "evidence_sha256": "7d9cf5c3cdbebce4ee132e0033177bc80dbe948c5e740d2edf405b17bdacfd67",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "0a3ff4c6afeff02270784868a1b6a1639f4263197deb2ace35135d1d78cc43f0": {
+      "evidence_sha256": "cc610f3e83060bdc70c84e60a41c7fc82893dfbfa158f32e79468eed1093ed26",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "0aa52457f738075776270db7e895feb0f2391b69370770054cf2e5959632729b": {
+      "evidence_sha256": "4d91b14b8e1443b5adb848eaa1de38c995ecd1ebd701da08ce11aa4a7f923bcc",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "0c82e0432978e7789af83c47cb66080ade235ab8f78ad3085537fc63bc3bd8cd": {
+      "evidence_sha256": "8dd788cf302ce4736cdd3c4b3cbc4faaabb552e52ce698cb8a0d9ee8bdddae67",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "not_applicable",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "0e1125f669aeffbbe87e4c5322ddfd295bffa3a69df2a63d87b9738ef4ed3777": {
+      "evidence_sha256": "aa2272076a4b339443b2097382d690781d6e9483c01352f870530830f47f6623",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "0f4679b92f7e2a9242af007e316d47dc27d4052a3fa89104b68c71fa826dd6d2": {
+      "evidence_sha256": "092b511d1bda80bef3d7c7f84b744c4076b79110c464ed9a35a4b49276b3660c",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "109c610027db9d53749cb035b037776a942c1663cca99339f66d8356e636fc8a": {
+      "evidence_sha256": "cbec2fed92029853551da574109e66bc5a4dcc5d96a23fcd9629620360121023",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "10d0920902350e9c7636725daaf5d93a5a85c04f37af20745a2ab8b00263f66d": {
+      "evidence_sha256": "5032cc0aa93ac6955bf6b4ee1c73b515c8616e8c49081c57100e10ffa8ab8ee0",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "134aa3fd43245b248b2fefd65205b291c46621cd473fccf39df0b9cce5dc87e5": {
+      "evidence_sha256": "6ccd49d9d644ecdebd54c216c3ae92be02e82f3c6a8ef6e98b17d81441b313c0",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "147b44e58f5c3ae0522aa1fd0ce4994e70129beceb45a7de2d4b1c7329538e6e": {
+      "evidence_sha256": "63c0cda6e492ba88e9b3a7a91dbc61608c47eb55b778b7947557c704ba95e121",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "14fa9012ce532d29e2194b5833118d20fce01e07610e998c8b80dfc6e7272482": {
+      "evidence_sha256": "7c90c6b0488d1d0cb09f213f0d3f05ca537ee397661852858df9731abd06df3d",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "pass",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "1939f61e2bb7645cb53dba758749bc1e78c4a3bcbca53b9d7dbc2875b954e4ad": {
+      "evidence_sha256": "369303f0e2b0c1fc08bc8907d941dc740f03630897d33bf8deaa0af980c2fd5e",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "1953ea9d4973b0546d756d7426f555e734e0f57129f2a8feb533da8c71a34cca": {
+      "evidence_sha256": "d4f5f9f928698811ea0928031cbd1b8b19cf80c46e120255bc7722ff5d7f81d2",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "1a249c44f875364c7174ded0a53a29271cecd696560aba2ea7071559b4083a55": {
+      "evidence_sha256": "e493cfc3717695ce499ea42263b78e83b526f11b47211bcde9366064ca14cbad",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "1beea0aae0bb58c92c30aa21696d361983fb8998159f7613f513afffc4aed201": {
+      "evidence_sha256": "d3bb4a1d6f1016542d0c41b75f633fa43a54ac5330f93c0b786130c0cafee6ac",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "1bffde91a3f51bb5fe62b124ed8eb4f154e63074316276587e7864c48aaf35ab": {
+      "evidence_sha256": "5751c363e8e72f4365c4e85e76de1afbae84d1069ce58fccfc4fdb4bb0952ff8",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "1ce2dde1a776aa1ad0f28d18e66c49b7864365608199216401e28504ac245886": {
+      "evidence_sha256": "6c8e7c8bd975db46d7a2ecf4c1aae5064924044dd1e261f9f3084143fb26c07e",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "2103750c0f644d7288e01f7a62b30a09da178cf065ca745f27440454662215c3": {
+      "evidence_sha256": "0876119ab53dfb2a75e101e6137a2d86bf369974529e0a4e49a38efcdbf6dd01",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "not_applicable",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "21d45dc70597278eaa70083b2e2f215a127dd7702fb49267c1185df84193a977": {
+      "evidence_sha256": "22a0b8774d7c6417660ca9726738aa9f92fa044e74352e9f3c8255c9c4fe8e4a",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "22a6553517db584b12f79a78b126abd1c30e5705178c03b2bdbc96dad0b75a6a": {
+      "evidence_sha256": "f1307e778a9f21052cb761bf1b98d45f79be1d524ae1188a15523489e66e676d",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "23ee1e9af0843288ff1bb1cc991bf55dcc4db386ec8e65bd482849a4da8be01b": {
+      "evidence_sha256": "32fb1cec5373b7ab92475d3543dcd0d877b34946968114712e2746b8c9b7c35d",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "25a3b9910d4dd69dfd7b9cfd4496ac23d4045bc99d1c5b8238e1148be5d68823": {
+      "evidence_sha256": "74ec1714bc577e342dc10186301ff497c2b809b4ae5c16cee53f3ceec5ce5b45",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "2606785f649b77b21f0283a1cdd5e03488ba72ad2ff8723e26e8968a88dd68b2": {
+      "evidence_sha256": "226c6c85778e79f1b84ea42681b008f82a121ad8287a67bc0939d752ecb260d2",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "26537b5c6ac31344cd89807ced1b4c5f277e3f7aaecb5bdf3a944e28f690bae1": {
+      "evidence_sha256": "e4456829b75a4f2b630f2486d10f6b83f1cfdf1eada303d287233a66016d519c",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "2ada5261e692de2e3134b65438bb5bb330da169102a311bcfe3ca2345337250e": {
+      "evidence_sha256": "7838a5770dffdf1a9a5a8a46c262ba28e0dbce5270e31ff467456d09de406fbf",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "2bdc70464644fe7912277ca5f81893d96fddbc86dae6316d142a7cb41ce0a40a": {
+      "evidence_sha256": "17c4f55740ccb38862a6b258b09afdf0b69281bf365f41185bdd633e701cd723",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "2ca39aa6e44f0b60db3b66d5ece55db23ce77886da7f225b6bda4f1f2c35c4fe": {
+      "evidence_sha256": "2399da8c3882f1455baf9e7e090d22270e4e8b2c22bad472b98f64a60a9399aa",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "2cfaee16cff9d30514808aa4315bfcd513e1dac6d9720619d6fd806fe814e85d": {
+      "evidence_sha256": "829f5b004ff9e24bb581688df605baccbf2ccfbd27b9d7dfb67b7cedd1619e46",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "2dcf6b942fe77bd39c4bba6ff3eb2d0a94b337fd34129d5ff0ec96ef67b989d2": {
+      "evidence_sha256": "d80d31cf75ecd6f143ba33ff6c6784223505de1b6c576c32887fdaefdfbcb865",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "30044916bdb7720a54a29d9862543dc4f31a85660a4cb7add95b91d6757f418e": {
+      "evidence_sha256": "a11ec60a2e390fed2f656dc1480fb9d35374f4ab140854b90a95930d23c8dfd9",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "318c9d03f5ac0238f5968b7bf9213e0b8618a4b72414a6463691bb81bc756caa": {
+      "evidence_sha256": "8e2a81589636d03bd4d35b1d0370ef3e05b3ef39ace8a8992bf88a6080d595c8",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "31ec3a0474255218fb5c2f07e5e44044e12809a2af731f5ee984b9ecb16ba51f": {
+      "evidence_sha256": "d562268fbcf125c0d5203e6122f33196275386639ed75e922b848e347b09083a",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "3230de56f0e825d67c384f63ae4faa88a3676fa50b3980b92fa323375a78aaf4": {
+      "evidence_sha256": "256fe37e384a97bf3302ab2a84347c8d71fabe1be218c5f83749afc8584b8571",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "33c492c26299cb58b7b9db6b74b5577ca27182cecf4cc92fdfcc44a33701f051": {
+      "evidence_sha256": "85ac921911d39de2007da4bb7e499109c0b20408c4425101c6bab1aed82f21e7",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "34404ca43b31d73be829e24e86a69bd808149d9b2bde9008246d9e733ea96189": {
+      "evidence_sha256": "87d8a30cb903e18af80a4f2b041c1671fa9db2068e822d8b109c920e3913fe49",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "349061db89e331a8186d2a1935a9938c8b071bba5975ecfec6285aca52c65d45": {
+      "evidence_sha256": "28bbd8da3e94df45b92929de3e7db236c0a3f86ed85144d84cb5376f75b8c393",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "34c05b344f51b480d36159f92d5b8d52f6de215f45a48efc41531faf062b6532": {
+      "evidence_sha256": "dfbda754f26dcedf3a3a74857285b6f827288995655514a3156644c2ee6b8213",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "37eda5ef7132fee5e9c9166c936cd6fc978840083c0c107b210ad34477fb3a36": {
+      "evidence_sha256": "7f0a065f41f3f9e9563cdc233bdf3701134f8f103022c1820533990654918602",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "38a6a962719db5d08b6f6214ea688f6625358aeb842edca081e33310fd5213cc": {
+      "evidence_sha256": "50a0cd4ac70ec60b09bdd1ff7a26bdfe866c5f2192d685a58df9c338c0d3782e",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "38d6eb715412086bfabc5689635b6eef3ef0449564b1aeaa17d087086386e93c": {
+      "evidence_sha256": "74f0ee818a55dc1fb3dff2d8ff0d62edd6c85db80a3875cf0f5d5883fd83436e",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "3c64d9c168dd951ae75eebb2a1f69bd94f186a45af867e11c645442abce35d0d": {
+      "evidence_sha256": "1398da021e78dd92ce6a44c5afdc9c6588040ebdb970c050d0ce6013fa3edacd",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "3d897c1de1a9d185c54ee6d302e3ee685e28d9581795f17470c2f1b8de97ceb7": {
+      "evidence_sha256": "9c5640752298c3d6becc6aea3ada41c00eb3c1f93695890bd469ddca39eceaa9",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "401ef59ea3676739149cc8ec17bd8eb364fe6ae31972da05d6dac7f60468f2d1": {
+      "evidence_sha256": "46729e462ed6a8cdd30408dbc71102c2b5f054492d172bbbf3775b33454a1880",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "42b873c2dba78c9abadc50a99d9113368a2a70b491af045f1c15b3436762e27f": {
+      "evidence_sha256": "5798e2a955ae013941ab867f8edf1f692c9d2915331bbfb530f2d3f60d66f79a",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "4369bf8a2ea709f7d9e775e6965dac7a465b7291207d968d76256484bd82932e": {
+      "evidence_sha256": "bcf05c537dce21805a15d6f713efbd0a8435fe72798d2301749d000df6546fb6",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "472ef112b783ba9a3bf2dd7adc4c1e2f66d8d1e8bad9190b7cf38a7407e490ac": {
+      "evidence_sha256": "49c9f492dff5175f0a7c94a280f66cb091773f3e0cac6a1404d9f636b124b06a",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "486b8e5458a64dc2e8d377ff5a7cb0f0548c6f0825c6438749e87b6336ddb9b1": {
+      "evidence_sha256": "7e8f3294b2028f9dc12f5d9fc05495c02b2ba106d2d8d91b2b924e6651a87f9f",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "4894b72cd6ea932570d8853f121dfcc0ebfc3f4f0a66b2b9bbd69f4e7fa532f5": {
+      "evidence_sha256": "f35bfae049b6f8afea5230f875498052d70bafe45080d4136b4446cde2590799",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "4b691ad562dbeabcb4bf3006793c8961b88066a44c22de519a84371782ee0546": {
+      "evidence_sha256": "a2a33ca5dbaf1aa4c257f2b61f1eda81863f10d240f3915df20ab10c1a0e55ae",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "4e550fe9b665442b7435c80e90d20111ebb50c1ddf50256b55f76bc2f71718e9": {
+      "evidence_sha256": "47d747e13e9296c11c3af9f019010e9809d3d49bf37f1694f7e6c6b62ae2ed12",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "509d8ad2bb776d5f06caea38c297f52610ab9713696ade6eff29cd8a64221205": {
+      "evidence_sha256": "12de8a4a7adeac1618c68266b97a2a347b6f428667b56d3698f64e0fcd7fc437",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "51659ae53f378edb47741e986e72837cb297ed4c84754c2a641d21acb44301c5": {
+      "evidence_sha256": "b8244f3c671ea58d0ab7bd85335c6c5c51f380f7a826b2734b5c4843a6e45527",
+      "reasons": {
+        "control_path": "no_control_path",
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "not_applicable",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "pass",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "5403629c128343bd7ddccf593fe3bd69749d345e03a310e8d7540e326099b890": {
+      "evidence_sha256": "e7c3a3ef50bc2972d2809700cc629ddcecc043e9ea8ae137886c8b3be216f6f9",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "not_applicable",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable"
+      },
+      "verdict": "pass"
+    },
+    "549df7490d0c43da5bc85d1f393e619cf763ca0d520678754a8d5e78eebf4b85": {
+      "evidence_sha256": "f90cb6b2638ab75d365abc373524c0caf467b415dfedec0446c7b3b06ee14b15",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "562c81cff3902505c38338b3c6d5092addffd8012a6e5da039c6838c29620be6": {
+      "evidence_sha256": "2f96ebb1b5ba7a03d4320d4f995fa01f1339855ffaa65388934613ec8b754247",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "5733ada7b6004e425fac53450fe7be1cb69b1fb6dd305853beb8bc16b262e233": {
+      "evidence_sha256": "2a3c0fb863c2abc5f071d41902a2cc040441682c6d8fcd27f0337a964d3c6dcc",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "58c14b83cd57466f5dc6bebef77f2bd2c846482c3d72db9d5359c84d1337bcfe": {
+      "evidence_sha256": "2d3010cd077add6d5636d9e50fa20160cc93ba07d4f75b1328e89eaaeea49538",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "59b62eb568f1524e488ffb79f01c84a50bd4789737d3dc678ef20387d3c20baa": {
+      "evidence_sha256": "b64980f8269c927ef04f90ba7d1f2c24b599a8f08a560b48ef7c73a71d82b3da",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "5bdd7f3b69f706be3c3d41d6a2dc2a0088c9d3ad91fedda7999a15c5f509a83d": {
+      "evidence_sha256": "56933f2abff294156ef3d4190c5b952e3aece513d119f6fa54a9caf1ed1a92a4",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "5c07cef34405a21a9ac27dcbfe905b8f52eada658b45c371b70e59eb35372ee8": {
+      "evidence_sha256": "0d8bb65f0f05f657841afca1553f522fd459421890c68b86c0e94887bf724ab2",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "pass",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "5dca3a4a2175bcac386e8c4f9c1e5bde1836e9617faa25142e1f0df1f862c4e9": {
+      "evidence_sha256": "daf42cd46537252aa242c489624286a4825ffa19def91b1e03f1898c0f2c2645",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "5e0269eded11dedc29d5a4a814da46d66d5ba525eba048a551853cc19f131fbd": {
+      "evidence_sha256": "a1a9e5bf415b213e2d8b35d8143c4078138345b91cc70865a690ed647303c2c0",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "5fbc9d407336edb106c2e8cdff52de69c92c9b75138b53c3155adedfbfd3e526": {
+      "evidence_sha256": "a9d211f7414ac9607ccf915fbcbc5e00439632751b4959678ee319bbc692b963",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "pass",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "61598d4d12cfa206e22fe7c843cc98a293a48e969b682d807544b86ffe16275b": {
+      "evidence_sha256": "689bd76c3edc2174a5f5b008f936c97d614270907fb83ebab240480ab5b52094",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "625a6cee58b1031c5b8e9ffa1e4aaba11402ab703e1cf4dffeb6975cd29fa2ff": {
+      "evidence_sha256": "8c3fa5063880767072716a7ad03d822123eda10600310c9ac082dcc2862b81a1",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "634e82416901f0d9d8574a9aba3d43a704d937b172057bcdc8539384c328cb62": {
+      "evidence_sha256": "41fd18605cd3d29e315f392c519b3939b864c195125f1a7167734fc7d9040baa",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable"
+      },
+      "verdict": "pass"
+    },
+    "68cadbfe956a66c9de353d38d7569d7568312a941607cfe5bfbdd288e3fc6acb": {
+      "evidence_sha256": "136e58b63597c7075e5e60982cb76933e23dd0e4ceff6496de677e81e63a1e14",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "6f746c858c0b0c13bc88620c39adbfcc5e13345443c01de2a77d74761dbb88da": {
+      "evidence_sha256": "0546868edd831c2367bcbc6284dfb188a91b9c540ec7c2b5a7de692cf4e63686",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "6f9e75b2e0ba12169930a53bfb1469881ceff07f68945e233953b4efcadefcef": {
+      "evidence_sha256": "debb303831d508c45ee1510cb67bb74ce7053f15ef7b4b4fbaaedde434918074",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "738c3fe2547317925ae2b2d6cec4b824e6bd6fc250594a9bf8788de593b86adb": {
+      "evidence_sha256": "eec2c5a95c011379fb7bcb60b73f58b7513b799511e227bc6c35f20ac7f11dbe",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "755e9b91ce6d557a7292e0c6b62c0dff7f4235de2f85399a7b3dbf8d62886001": {
+      "evidence_sha256": "14aeb8b15c36957da9f6fefb28352ebbe3226bce71897230fbdd9ac32f437fb9",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "77daa20aed6406591bc291afc1d2ecda26f98b2efd74e1745c176e6d30e3b7b1": {
+      "evidence_sha256": "546e0431a6b59cbe33c34dd08e5277e1560a1b33833a4b1ef159caeb54fd31e9",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "78800c08c544359a5124eda7b7d6d96fb8e62d40defdbbcbf5e0195ef4817583": {
+      "evidence_sha256": "9e782922b46a6c1cc94fa3d8b1f6ad3b69483fcd995f997b2e8ee63803dfb448",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "79394130d8cf5cbe5e68e5c105656ce6fdd861c390499d8924350e4e3e2af4f8": {
+      "evidence_sha256": "05f1289e1d44ab817a14ca97fdeecfd428111404a14418f0ad95a8235a046377",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "79aaf0744b314647b8c3768bba9817f7ccc641add9eff27cc929b953af3a1f73": {
+      "evidence_sha256": "d3d8882d1fffd560f826b01d2396020d960ab4eba5265a7da4d11b014de48430",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "7f6edaa20b183cf2b83da79852fedb20519bcb50cb85ee647128b90185ef8ae7": {
+      "evidence_sha256": "1bb41f73bbda5c4d608a9edaa44d558902589bc66dde2c57f1a6fe3d1432a10b",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "807068d832781bead63168497b10f23ca29f22087d0d2106d1e707e94ae42071": {
+      "evidence_sha256": "b0b16e4743cb1c3afde341ca94ff895ba8e592c5e5794088b63c970a39bc7999",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "824828c8a424821a855f3f1abf864b69ff3c4dbe21f92b07d7a9a94eae76e8a4": {
+      "evidence_sha256": "29c238f40f58c0569ae9fc01e1c178174ab2790909382dd8454aaf6b9ebc0e76",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "825505af78553771de2457e4fe936a48676266053e98abda6959454abbe9c0c2": {
+      "evidence_sha256": "f3411252c4a57dd651c486df507f9a8658de70a73489539ecc9ced3e6fb2864a",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "82e5ecefee7a31887dcc828a49b0b6cdea2a6969fa6762f8a1b458dda34a7f10": {
+      "evidence_sha256": "9c461c26eddadfee62b0a2e75a899f28c50399ecdbe09dcf61eb09940d1e5917",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "8534ba0273a1cb96e384230064df94f0e7f60d5ff0c2493de54e8d09f8b048bd": {
+      "evidence_sha256": "863f484c55fc5152796dead5815777152adb85f9dca24df5ee8983ea9d032752",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "881af92dc65f07b94b43962f0ebc08c46c94922876bb2dc1b02d13bb94d35c50": {
+      "evidence_sha256": "71f5b96d07bb378c3b42788d4df0b92d6a2bc7532b2ba0c087588cff01820874",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "8d336ec4e4a7ebaff8c2a8c056b8308783b34c29269046a9ad28330036ede74b": {
+      "evidence_sha256": "7a209e110a75f12349434d63ccc61a1292f1f9d24efd1c5794d08a50ca518aef",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "8e60946ea570b42c401694598e12ab3e8f7b5dba55cc8d719a3cb00825810027": {
+      "evidence_sha256": "55273e81d0b4f51e9519768ecfd7199ca20b6cab64d2c8d27210aae280088e1d",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "8f8dfaccffec177ddc71781e5116147d503a5beb62bf06059a6d0543770d1ad6": {
+      "evidence_sha256": "eae75f44abfacbb8df64cb416bac311f747d9c9c50fa44eb663306e679d44632",
+      "reasons": {
+        "neighbor_oracle": "no_confusable_on_scenario"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "pass",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "pass",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "9137133df3e675e2db0d42b4d16b55e4614a18cd7c50c30ef5b0988a9e301e29": {
+      "evidence_sha256": "a47b9b4260339d0a38d10b73d6ed0544298471a9756a345ee7377ec4152f9c60",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "91d20c38fe0db7a533b87e6a937147a47fd545fd9597d22711af36f36df37f0f": {
+      "evidence_sha256": "8f71112ffd0c7c7254afd6e07284668c0330e98137b99edee893b510115a951c",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "9318b04b6df428a90caf53f3ac8c7542e8609983ad5ca52b524182d6073ae735": {
+      "evidence_sha256": "2a34627dc4e7ce8333b5afa766207ea3a85801d9edec0f6057f8737d60e7a114",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "946157c9013351091512683d53d20ba5fb93316a6a941c363075fa27687d4903": {
+      "evidence_sha256": "d901f79678f288b7395033106a4610ef8c2e4666d22435b28b3c21effe4c7085",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "95403402f038ef9a8028180ed27e9686170d058cc8fed4e140933b752ae6b382": {
+      "evidence_sha256": "8ae585fee7802418fe9b1c7ca55cf9b3601ef67cc3cc741228acbdd4bb9f3ae4",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "965cc8574c640059b58f750c3f4f6f55410ea89485c2f2291bf21ee824d3aebd": {
+      "evidence_sha256": "0295c8d1e8cd165c2e0648c57ec3ba4df1610dcacc585d1a9c6ccb9707a026b5",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "96ce508fc1850ac8cb070be6790fe6e69ea7eab835ac43eb09e7b6f986f55faf": {
+      "evidence_sha256": "24e170110ce127fb141b2a513775312c43c9e7767e08a851f29985428293b3fa",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "97dc6d0031872778d873feca677e29bb2f5356e01e20e7ef39e957188858030f": {
+      "evidence_sha256": "68b1e537cdc1c6dc6d8662cc5228dc8365169f2a46cceb436a19bfea8e89da78",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "not_applicable",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "98be3e48ca77001475a15ba9593e9244465ec47a4bbab07946d676299275ced3": {
+      "evidence_sha256": "f871dd589a448157e3e9e90bf7abd25d16d58c46f02944649d76dbf048c8df90",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "99bc07da322c896cba410dbee8257ca1cb2be25448030f3c6655d3898f38e35c": {
+      "evidence_sha256": "127eb610e7c187754c7edd9efd05001e43a088515bd3b9cb143da79a2ef2d376",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "9b02255f470e26a787f940c033bc650e1168c70b5c775f46ad9d345fd54315ac": {
+      "evidence_sha256": "f6de03a5bee1b0a8cdd22e48bd387db1d734dc9608deac5a73b8246fa76c555d",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "9d5574894719e8784025c67dd67555fa651f0932cd2ae36a209520abd5238c90": {
+      "evidence_sha256": "3d5c5988d686716162e12e54f0b51113f676bd9e7e9f53512b98f3aa6b380b60",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "9de4b267ffb93f581815eebf95b057362448004086f46f1d1e73757a6c080f43": {
+      "evidence_sha256": "ba67d3c0a89f03bb15119ceb443dcea80832c327e0deb6ed90d0ea0ad1d38cc9",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a0a0b194626ccf72076d424c7c16f2a835ab4be63dc5c44485fce84b5db5eb76": {
+      "evidence_sha256": "f24e20c92f22878958effa299f218511239fbaffdd8f5cd62301b45a2495cf35",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a0a93d0b1198ff15e9e8335ae6e34877c7fdef6ca6c4f8a2194ca628a022b8d6": {
+      "evidence_sha256": "2cc9009d83ab6d076829fa34dfe1104e9bbafdc13c21531913a7036ae043a921",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a146d43a6ce0cb273ac4edd2e5fc7eea267411942c2060b8d7d400f484ae17ad": {
+      "evidence_sha256": "476de408a8a8b3104fb3dfb403d9a8eaa0df8ae804e1f99895152424f398c0e8",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a1d4ee68afff9c09d3694823ec71d81a5bc3ff7efba4017fc7bcf5f41b9f3fd7": {
+      "evidence_sha256": "ded1f11fea22c957efa6a4333967d8b8ec8bf1e316fb5e6eee66bc86ff75f128",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "pass",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a292b5485ccb33f794880d54c84edd2af8d50584f2d8fa9e700a53dbfcca2e35": {
+      "evidence_sha256": "615ce81bd6b28eeace8d8e830546fff8f36a2edfae6834b0429b7c8ce8054f95",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a2a93ee2f413636af6291c938991c615d1b4154fa31b247c2ffe0aabac7f61d0": {
+      "evidence_sha256": "9aa4c68975e0e7da3380abab942621727244016fe67a30aabc38c3b4ddeb3514",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a38a7ee020e9841ca2cd6599b4459a6fc4bf3e770c356e675d950aeaa95d4bdb": {
+      "evidence_sha256": "87185323720e3df3b0a33310a9727a14376b1a433d724cca90bbce63668c1648",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a3b0f85f380952d074ec589e7f43daabd4d13b07fe52df30341b34945223fe6a": {
+      "evidence_sha256": "7517e5ee500e975a6fecfecaf5a069bb7bbce3301d85bdbe3c9d93dc5835c8ee",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a42235497aae9ac2ed111b6a83504011f9682a76229229fa3f0ec95b8974f6d2": {
+      "evidence_sha256": "160893c6a04abecf24c59222149faefa10cc5370fef09a9bc74f375b094fde34",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a49d512abb5a8c4fd6855db1eb741fa229ccdb584e78047ed1d48b6a6b575ebc": {
+      "evidence_sha256": "420004ceb0088f4bb29ab66f16f46bb7f8e50d4ee4b771ed3b33f0c0b1d17726",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "a5fa255975b4e2560d0d96354285d58682376501bcc695ba367f0e6cfac929c0": {
+      "evidence_sha256": "c4a66868bdb84364840e7420c72498ddb1a2c59fd32b3e1bb673f896823d6e60",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "not_applicable",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable"
+      },
+      "verdict": "pass"
+    },
+    "a72415766fb9f47107ebee40fdf31b5e0d7c961dacd1e7624d595cd57a5d8e1c": {
+      "evidence_sha256": "2f32608b85d0658f07855263a98fef4430f0b185d2175ab1a1951a8a71dff670",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "aad0f28e5d2bd39628043d7faba7b737ffabfcee4e7a4ccb02ae1bd05eadbf1f": {
+      "evidence_sha256": "03f25059270629d3e8150e111f39d872a07a1567599d622fd6a6d1925c92c2d2",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "ab86582e63f893d8fcd5d051ef611c0826c615f1d8efadb6bdad6259c9fb9e23": {
+      "evidence_sha256": "47513a52a736f948c768f288e30f536fd1bc5740a9343cf7bfe426045118eb60",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "b6302a9aebd7ae6f91cd54926b58d2a227246d07769446a7cdb15217b87bb5cb": {
+      "evidence_sha256": "5991e62b80c7146da49ec68efa6abe0e8be85affd3456711f870da06ceb54e4f",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "b65b7b9a67e83100e9a521feaeb833c1b0f43f17a45585930f1b973424c99225": {
+      "evidence_sha256": "6143c14496049617aa00f4fc9863ee2cd1d0913a3e147d88ed7c916b2f9948f0",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "b8d8c540430b2c30f7edc16543f1267eb1f424cd74add65192e639e1cd6561f7": {
+      "evidence_sha256": "206b97b1509f7b0782238381e76f95a204d776929a7db1b4b01a866305703d9d",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "b90c58850d7e1d66e6dfbe95e97be1f7e5bac5c573bc1db383247d3dba3bcab1": {
+      "evidence_sha256": "d32cc0b3f9fc68c5e3be7233bd1c697a620dfbebb0400b727b4cf3a5f274868f",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "bc39ff58458655bfb09ba603e4a07a5e05b51cbf95a5f8771618dae765a7f206": {
+      "evidence_sha256": "a455c3fc629e4bdca55fbc24a01e1b2fe4fb3812f6c2430ac6e7eba3cd07e12b",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "be0961a96b19b806130ffa717bfe94b77f79c0136237153df19e8508634b06d9": {
+      "evidence_sha256": "8b0f63bb5a057f76d5b7fe33e9967c2d50ea878e3a273ffaefaaa579ee3228ae",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "bef09f4a687f05dd0484934bf1d2cad7ce0ba6bc6dbfbf70514b19fb980266af": {
+      "evidence_sha256": "07388086a71f434c8d3e3775eca37e13f92fc852bcda3d391cb309c360ad3a7a",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c22a4ce806e1b1b163d4ee87dfb94c80ecdad19deabb988e16cfb0594c17a184": {
+      "evidence_sha256": "b3c76c880d7604346dafd54b3492bc592749ed829796f319dae924f108cb87b7",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c24963694ad10c1cbaacaa9b0aa807e19691cbda95ee924419d4834f80df37ad": {
+      "evidence_sha256": "dbbaadeff616bd373614974699ed78e28e1fe537be2021a8b3d4bbb82faf0336",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c2e5108264fd4f3145e358a54f1d3df92531af6b8ff913f2a7dda343650af735": {
+      "evidence_sha256": "42adf15328c3b28855bf91efadce79871d7a39c8ee4d550d706688b68d932758",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c35878f28c0d28497c2ebe3d327904b11b5e3b14e811c583353b154a7b796b83": {
+      "evidence_sha256": "20395fe51459a4a97d2b369291301373993d343c0c422d6e9b000b1ab9eefc86",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c3b9463c80b49d71ccd211352ecd4b389b31d87b5b70287a7e25bde626dc2405": {
+      "evidence_sha256": "9d4bf0c4b20779ca5af02a844431647bd32c5aa68e7a7f2521de0f45af8f4d74",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c3c8cc37d9dbf343410984af5650bcd6e8a5794f6b639eee086e4daea451a519": {
+      "evidence_sha256": "5ed6f2f15db5a5c516a2a9b14ea348e087b4a459347e51d0f62385cc4bd90739",
+      "reasons": {},
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "pass",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "pass",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c4ac0be6696fa73e4c11d39baeb9b7b4f81e8ebe89d33ddaae7805db25ccc533": {
+      "evidence_sha256": "7d794f8e96991aaab3a48db5cac08f0334299d4fdced8f81d0dd5f39d9df2eea",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "pass",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c7218ef3ceddba7d11b00cc9ef0116423cb754e6fb9c5d72679885958177f9a2": {
+      "evidence_sha256": "3fa6c65ac4faa04a422294a47b5b89261f087ec6f04e3b8474a49fe915ec5848",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "c85437d347882227075e4c1d1caed35c65837b656ebdf3873d730648af422f3f": {
+      "evidence_sha256": "8bfdddd468ab51e0a284582446df3633d799aa6ecc45cce2b60bd78b21a77d9d",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "ca72f9bffe6c6edfa7150bb5a609fdb3e47983ac66140f01606ba0ec3061f2b7": {
+      "evidence_sha256": "2a0886ea4f1085a0fa95cfe83fcd7b98c435251ab491d9c3adabee72977d1435",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "cab7d04a2e90661e06a781e69b4efc8d44bc8fb798bf2e3a1242fac9c473a5d7": {
+      "evidence_sha256": "61d898df892af3729f54f3ca1e0163a1f68d64e7aa7104c0f1b375b4b0266eb0",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "cb36e7768c7b5b2d9c1d08cbe24ad1e60671b4b56ca40b6e3742d554fe0e152b": {
+      "evidence_sha256": "5bd7d0d949a6bb0e9720932ce7c304529d7b1386d82bbbb05a6690db996c593b",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "d595db47f8b7bf1b6e8cd3deef4b44675267356c0f5a00194dc882d28cce040a": {
+      "evidence_sha256": "09fea600c99e82d2d2ee386f911a3bc6632680747c15a51bb2d5a9864f213020",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "d5a17c7f73909bcd569d242167058e4401272dcf4d1a84ddf3735d258a796e88": {
+      "evidence_sha256": "6bf6a70e04e063b596f0296a047f2b01a5c9f64d260604d41dd8af6fd98e6d2d",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "d5c58af92debb70b12173b0188f3be8bbf116d3f4388d98d91efe90723ad00c0": {
+      "evidence_sha256": "a6781abeefc0a75a52ea5ccee90c67b2d8e0121a78f0c0cfe638bebcb19f69b8",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "d8984681fc29acea63e2b17f4aeeba1404404772c34ccd0476e514d021f08fa7": {
+      "evidence_sha256": "be31fa885581db239d38a277ea1e9b4c2e8ed3c81990d20c845767890d581a04",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "da27ba7c53cf00949d30ced2fd4e97f822b0d8303f02d6ea997209831a589a30": {
+      "evidence_sha256": "2908380a6eec03fd346bf1786451555f17ff4113b9382061755e1cdc0d7a7931",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "dab2bca5db3829b22e16c94ecc32c012a6e9994335a716f74482db372c55de8e": {
+      "evidence_sha256": "4e6f99976ce0b6990f7fe55e4689b58b08bb041674f324f59a392b72d40eb6c6",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "db3a53c861e42e2a5739d249cc0bb35d4608239ff571f4280b1c2ca2ec8f121b": {
+      "evidence_sha256": "3f0d81191c2795518c6c042b0e5fe618c9f270ac208960a6cbc6d57523186077",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "dcfbc51bbcc7650b8cf125fa1de412432435ec34441fac16bd509aa6de6b0b47": {
+      "evidence_sha256": "daeda756b20471864756d0cf7b95062f7a6fd5c3f721ca0e2474c481f295830b",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "dd6984035d42441e0c9523bf7dd0c049ee78a23d8b55b272cfb327645579db1c": {
+      "evidence_sha256": "1156c8c7d34b49ee882366f8a1e2821f7b4c502d6e0e831113e7e123e73bd0c2",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "dd97f7e180535ae915b8f1aea09f846d311f7d648b422f59f5ec40e0c1b0db85": {
+      "evidence_sha256": "2a71ff8394e945b24775e8562eed22ab0a9e35b94f913b345811da6c08fbacbc",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "e2ae4018b9f9d0581f920b1b06c0c3a27ffda4c5f263c7aa8870ed765eea32b9": {
+      "evidence_sha256": "0cabda5b2fcc2f9d4782210f6b6f926a51faae6434530fe7f5419266c623fd89",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "e30dbd3c732f3d216385664375e01b70e09e9c91d118b51789c3fc0be8c6e127": {
+      "evidence_sha256": "f6395925b959e436728d09b5c98b598f2f763f8207f51311a727586080de9ee2",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "e54891e22ff6652366c86837a5a53b61d7dc3ee66396eb65afd86f7f6d8cf049": {
+      "evidence_sha256": "e4cc6f8468594a9795a124266b0e76acfa650fca66b90cfab5a8bc7740d3c0c0",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "e59921f1877ad33a083cfef24eb0f204e743dde30767806a6277ab85a1cd54db": {
+      "evidence_sha256": "2756ae6079dd2c0c6fe0d968bcec26c02fc1a90635e5486f898fec8b3db7d0fb",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "pass",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "e7c20dced48e5da7581c78836570c18a977ceae8ee396db93d3a88e4a2eb1ae7": {
+      "evidence_sha256": "038da8d7b5381a64adde9b7a4e877df47bafe5a7f0ad4530f736aa8eb11ad324",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "e8236097152d6dd9e9d1828c19ecf464076c233c74e2f10a481da1a16e74e12b": {
+      "evidence_sha256": "fc3d7ac33e96c5f846869b2302d0e5459c7bd140e25f2b649e8c94f11a356bd4",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "e8c171ac81edbbbf71292de2273b77459216a3020836b5f06a170b9b2bd302df": {
+      "evidence_sha256": "8d0bb313f8c7d9e0f17f2557e4c3b408598c6f0b0c72a17999bb8593df3eab5a",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "ea87e48b682fcf95ade9249459d9fcb9ebc3ad48a5dc7c022b5d42cf4608c509": {
+      "evidence_sha256": "a9721972d62c21f59307d8db2196d4654833539971e0a3c1fa9ddf43ec3d5211",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "ede263d63562cc4beded938975567fc380fc08015252f121afd262d440d532fb": {
+      "evidence_sha256": "a60c000c830b41e18ebc5a6435b0970310038eb6b09cb6ac89dd04c21a6dc683",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "f06137556fe6e4c11008ddfe0da44e72395d9de8b695f3948dd748bd8c5f844e": {
+      "evidence_sha256": "9bf739f3266594ed20a7b0221afb1f014c56b8812172fca4afcd8d05a7e53d9f",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "f0dc908671fd84dadb3358d49e5bfc7c32f4c44235850d4f6c180622f1b1f363": {
+      "evidence_sha256": "a0d8596e71bd5d96951654982adb7d8dd362618ba27c5422075c22ebe6ada0b0",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "f4ddcb738fc06124ef99a18981e09dee905e8dc73c67fd0ccd97858c4833794a": {
+      "evidence_sha256": "a655cf0b71e6d6934720536b08812e8fcd89f1ded0611b1a29841d0aa1be3da9",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "not_applicable",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable"
+      },
+      "verdict": "pass"
+    },
+    "f61642eda7a561e9b60ba670598713c513b949f6602ccbfe70bd84238aee4d62": {
+      "evidence_sha256": "37936adec50e589dad81beef4ef59a6c2ed360975a0f13ade0edcf8158dd00a9",
+      "reasons": {
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "agent_view": "pass",
+        "baseline_lab": "pass",
+        "config": "pass",
+        "final_lab": "pass",
+        "oracle": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass"
+      },
+      "verdict": "pass"
+    },
+    "f6b525fc146892e568d96b4f58f49ef170c09c1d607311d1afa9e00b0bc0815f": {
+      "evidence_sha256": "5482877fb70066f97bd94ff71c60bc8ac6dde53d0cae06966ae659fa83ba629e",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "f6b7eb03ac2a258a7ba0a1409474a39c83530a4d446e0fbe5710e44a6c66fa2c": {
+      "evidence_sha256": "4fae2cdf68db2adf390c5fc6fa4d68b9452167953d9fbccb1eb2c133d676e5e2",
+      "reasons": {
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Configuration parse and sanity checked; deployment declares no healthy intents"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "f7cb2ce1fb67a5e680a4a31ff57a94f93bf33074da74cb5af66890c0243add7f": {
+      "evidence_sha256": "25dd5fdf455ff60ac5f1109f8cd37cf3bf8f514e65abc993c33dbe82911201da",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "f82acaf139a6c4ab1e00c6242b91eca469bf6809b977fd9569d2aede9b285782": {
+      "evidence_sha256": "0604d60b997bba8c773a4b2d788d6ea835157e447e313332db48057b5d89f3ee",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "pass",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "fc6b3c98997191136aa98663fc84c82e7482d25bc03b4ede102c772e0d98043f": {
+      "evidence_sha256": "7240fa5df36edc0cd5a32a06d7991fffb96eef2301cb0b7a9f7a80b1ca14935a",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection",
+        "static_healthy": "Deployment has no static snapshot adapter or authored design specification"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "not_applicable",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "fef7768d812ce37fdfc5112b52172c36c4d9947aca966ca9c272d658f5f053a6": {
+      "evidence_sha256": "42e07493831a8246651cfa042fa4d4bbe9fb596c0ae3a718f52c5359e09a1ff2",
+      "reasons": {
+        "config": "Deployment has no stored router configurations",
+        "deployed_effect": "No deployed configuration snapshot adapter for this environment",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "not_applicable",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    },
+    "ffabbd6b9aa527a63f933e54d02bd887657eaae636b0e5ba9ac1b0da56be3c6e": {
+      "evidence_sha256": "c98a41ed0c32de36019c7138ab4f827d7b8f1913d90379188e33f074e0dac206",
+      "reasons": {
+        "deployed_effect": "failure has no Batfish-modeled effect declaration",
+        "neighbor_oracle": "no_confusable_on_scenario",
+        "static_fault": "No static fault specification for this injection"
+      },
+      "stages": {
+        "baseline_agent_view": "pass",
+        "baseline_lab": "pass",
+        "baseline_path": "pass",
+        "config": "pass",
+        "control_path": "pass",
+        "deployed_effect": "not_applicable",
+        "final_artifact": "pass",
+        "final_symptom": "pass",
+        "inject_artifact": "pass",
+        "leak_scan": "pass",
+        "neighbor_oracle": "not_applicable",
+        "oracle": "pass",
+        "persistence_artifact": "pass",
+        "persistence_symptom": "pass",
+        "sham_oracle": "pass",
+        "sham_symptom": "pass",
+        "static_fault": "not_applicable",
+        "static_healthy": "pass",
+        "symptom": "pass"
+      },
+      "verdict": "pass"
+    }
+  },
+  "git_commit": "ed0c4cc6aeaa98e2f95d912ded9745d3e7d585ba",
+  "git_dirty": false,
+  "images": {
+    "ghcr.io/nokia/srlinux:24.10@sha256:20064faa8c2fbb2fa6d8812496c28bcfdad40a965da8831da43e55a1eccda14d": "sha256:3000980870902b3a86718e79d3fed25308182a6f64d4d92e11eecffc0461f217",
+    "ghcr.io/nokia/srlinux@sha256:20064faa8c2fbb2fa6d8812496c28bcfdad40a965da8831da43e55a1eccda14d": "sha256:3000980870902b3a86718e79d3fed25308182a6f64d4d92e11eecffc0461f217",
+    "kathara/sdn:latest@sha256:19cb5b383367e1d204e76f7e6e65753fbc947647747879f24883558a5c3fd8c5": "sha256:019f39feed84d780364105d4824c0c81b605b621151b2c3025564b23cde331d0",
+    "kathara/sdn@sha256:19cb5b383367e1d204e76f7e6e65753fbc947647747879f24883558a5c3fd8c5": "sha256:019f39feed84d780364105d4824c0c81b605b621151b2c3025564b23cde331d0",
+    "nika/base:0.2.0": "sha256:4e141401010201055edc938addd5f1f67f0c21e6fba6727bd408fe65f95f2ec2",
+    "nika/base@sha256:1188adf2f1b3679c5f26f69366dd44687249177735ffa3b14929d9fe65b96eb1": "sha256:4e141401010201055edc938addd5f1f67f0c21e6fba6727bd408fe65f95f2ec2",
+    "nika/fabric-controller:0.2.0": "sha256:2e53e34e10c5cded6dfd5fca9e5d6aa8b1a731b845d7eaf7b0484648cacbb4e2",
+    "nika/fabric-controller@sha256:2db16ae0bdf209bec27694a51409e8791970893f0722eef2677ad7bec515987d": "sha256:2e53e34e10c5cded6dfd5fca9e5d6aa8b1a731b845d7eaf7b0484648cacbb4e2",
+    "nika/frr:0.2.0": "sha256:bcd59478e0cb2e3c37cf05dfaf8dfb3c72b97c648feb7f5f3933e41cd1499a1c",
+    "nika/frr@sha256:7042ec32e0b409754ebc58d282c913f2d4a6abfa9eeaf47e26ebb86fa8e02ca0": "sha256:bcd59478e0cb2e3c37cf05dfaf8dfb3c72b97c648feb7f5f3933e41cd1499a1c",
+    "nika/k3s:0.2.0": "sha256:b20e38594e3b6dac9d34fcce7a97dffeacf5075be03b827f8495ed09bbcb03cf",
+    "nika/nginx:0.2.0": "sha256:7df81e475bb5043a0bc944991e7fb4286899f7b16308bb632bdf1bce32ead5a5",
+    "nika/nginx@sha256:d848df2484319be7b87ceec2366bf47c6977bcbf3bd15acbc4623dde5a42462f": "sha256:7df81e475bb5043a0bc944991e7fb4286899f7b16308bb632bdf1bce32ead5a5",
+    "nika/onos:0.2.0": "sha256:78d7ae4b82315e55b4312211b393c9582ac2b35e7b1acf61e145be22ee75bc57",
+    "nika/onos@sha256:15b254ad4bc09b5926ac813d28477ef7ef8c3e2b511f8b764fd021c3a9f0590e": "sha256:78d7ae4b82315e55b4312211b393c9582ac2b35e7b1acf61e145be22ee75bc57",
+    "nika/p4:0.2.0": "sha256:ef607e4493087119ebe134ee973214b69f9e0aab567c1289e59cf22b7de29591",
+    "nika/p4@sha256:087b67c11b3bd22b15a096bc529c3f61a7af2a6bba6003985f25df8c99fbe1e3": "sha256:ef607e4493087119ebe134ee973214b69f9e0aab567c1289e59cf22b7de29591",
+    "nika/routinator:0.2.0": "sha256:8b4e0264b2212aefd06893e5bf4c876c39b5e16760e75af9284978d4e154e751",
+    "nika/skopeo:0.2.0": "sha256:bb69f3c1a8214bb1ca1e2006c042395dc7263a1a05d4f4d26488a94b85299db6",
+    "nika/tc-bpf:0.2.0": "sha256:a6aee5996d42abae913425c92e8638abf170a081da674c955ba91fc47a34ace9",
+    "nika/telemetry-collector:0.2.0": "sha256:65ec1127d57dec8b96e519cef7cd58924115816abfb46b522edbc98893c532f4",
+    "nika/telemetry-collector@sha256:715238c81e23c6c4759f58a0f967452086acf2ce9c77ab2774a735b147fd5a53": "sha256:65ec1127d57dec8b96e519cef7cd58924115816abfb46b522edbc98893c532f4"
+  },
+  "version": 1
+}
