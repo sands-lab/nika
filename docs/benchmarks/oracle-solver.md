@@ -9,7 +9,7 @@ Use its report to find missing evidence, inaccessible tools or incorrect labels.
 Run the following command on a host prepared by the [installation guide](../operations/installation.md). The oracle needs neither model credentials nor an agent sandbox. For release `0.2.0` and later pinned releases that include an oracle, the release’s [benchmark engine](benchmark-configuration.md#release-runs-and-retries) runs its own oracle, playbooks, MCP tools and scorer inside Docker.
 
 ```shell
-uv run nika benchmark run --release 0.2.0 --split test --agent oracle
+uv run nika benchmark run --release 0.3.0 --split test --agent oracle
 ```
 
 To run one trial, append `--task-id {task_id}__t01`. For a session where you injected the failure yourself, use `uv run nika agent run --agent oracle`. That session uses your installed playbooks. To check a healthy network this way, start the environment with [PingMesh telemetry](../operations/network-scenarios.md#telemetry), because the oracle reads the recorded probes.
@@ -20,7 +20,7 @@ Each trial directory also contains `oracle.json`. `solved` is true when the orac
 
 ## Read a task's reference diagnosis
 
-Use `nika benchmark describe --oracle` to inspect the reference diagnosis without deploying the network. A pinned release uses its engine for the preview, so Docker must be available.
+Use `nika benchmark describe --oracle` to inspect the reference diagnosis without deploying the network. A pinned release uses its engine for the preview, so Docker must be available. The legacy release `0.2.0` preview below starts with `run_pingmesh_snapshot`; release `0.3.0` and the installed engine query `probe_success` through `prometheus_query` when the session records PingMesh telemetry.
 
 ```shell
 uv run nika benchmark describe enterprise_branch__link_down__hcecf68b8564f \
@@ -67,10 +67,10 @@ Playbooks that read the running environment's state, such as those for Container
 ## How the oracle solves a task
 
 1. It rebuilds each injected failure from the session's injection record and asks the failure for its playbook.
-2. The release engines start a failure investigation with a PingMesh snapshot. The current engine adds `prometheus_query` for `probe_success` when the session records PingMesh telemetry. The oracle then runs the playbook in order, retrying individual checks up to the number of attempts the playbook sets.
+2. Release `0.3.0` and the installed engine start a failure investigation by querying `probe_success` through `prometheus_query` when the session records PingMesh telemetry; legacy release `0.2.0` starts with a PingMesh snapshot (`run_pingmesh_snapshot`). The oracle then runs the playbook in order, retrying individual checks up to the number of attempts the playbook sets.
 3. It submits the ground-truth root causes of every failure whose evidence steps all hold. In a multi-fault task it can therefore submit the confirmed faults and leave out an unconfirmed one, which earns partial RCA credit while `oracle.json` reports `solved: false`. When no failure is confirmed, it does not submit, so the trial ends as `no_submission` and scores 0.
 
-For a custom `healthy` task, set `telemetry: [pingmesh]` in the case YAML. The current oracle uses `prometheus_query` to check reachability and isolation over the past minute. It submits `is_anomaly: false` only when the probes confirm the policy. Without probe data, the trial ends with `no_submission`. Published engines use a PingMesh snapshot instead.
+For a custom `healthy` task, set `telemetry: [pingmesh]` in the case YAML. Release `0.3.0` and the installed engine use `prometheus_query` to check recorded reachability and isolation. The oracle submits `is_anomaly: false` only when the probes confirm the policy. Without probe data, the trial ends with `no_submission`. Legacy release `0.2.0` uses a PingMesh snapshot instead.
 
 ## Write a playbook for a new failure
 

@@ -35,8 +35,8 @@ CLAB_RUNTIME_DIR = Path("/tmp") / f"labs-{os.getuid()}"
 RESULTS_DIR = REPO_ROOT / "results"
 BENCHMARK_DIR = REPO_ROOT / "benchmark"
 BENCHMARK_POOL_DIR = BENCHMARK_DIR / "working" / "pool"
-# Current nika-bench release. Locally built nika/* images are tagged with it.
-BENCHMARK_VERSION = "0.2.0"
+# Current default nika-bench release.
+BENCHMARK_VERSION = "0.3.0"
 
 _bootstrapped = False
 

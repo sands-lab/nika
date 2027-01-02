@@ -104,7 +104,7 @@ NIKA closes the environment and saves the results when the run finishes. To expl
 To evaluate the same agent on every mandatory Test task, review the [release requirements](docs/benchmarks/benchmark-configuration.md) and allow for multiple model calls per task. [Optional vendor-twin tasks](docs/benchmarks/benchmark-configuration.md#optional-vendor-twin-tasks) run only when you select them.
 
 ```shell
-nika benchmark run --release 0.2.0 --split test --result_dir results/my-run
+nika benchmark run --release 0.3.0 --split test --result_dir results/my-run
 nika eval summary --result_dir results/my-run
 ```
 

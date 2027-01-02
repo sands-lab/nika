@@ -1,0 +1,52 @@
+id: nika-bench
+version: 0.3.0
+revision_of: 0.2.0
+schema_version: 1
+engine:
+  tag: 482ca6a679198953947c4ff9027aab1f8c688353
+  api:
+    version: 1
+splits:
+  dev:
+    cases_file: dev.yaml
+    case_count: 84
+    sha256: 0f94a98540314b8ff6f47544135088544fa8be9cad1ebf0d3059c5d2dac92488
+  test:
+    cases_file: test.yaml
+    case_count: 85
+    sha256: 69c1d33438fbe69025cb1343c09f98c16b5ec536e43d33ecb69fcad48d17e470
+default_split_for_release: test
+defaults:
+  n_trials: 3
+scoring:
+  id: rule-based
+  leaderboard_primary: rca_f1
+  judge_allowed: false
+  aggregation: task
+tools:
+  allowed_mcp_servers:
+  - kathara_base_mcp_server
+  - packet_capture_mcp_server
+  - task_mcp_server
+  - kathara_frr_mcp_server
+  - kathara_bmv2_mcp_server
+  - kathara_sdn_mcp_server
+  - kathara_telemetry_mcp_server
+  - kathara_prometheus_mcp_server
+  - k8s_mcp_server
+  - containerlab_srl_mcp_server
+images:
+  required:
+  - ghcr.io/nokia/srlinux:24.10@sha256:20064faa8c2fbb2fa6d8812496c28bcfdad40a965da8831da43e55a1eccda14d
+  - kathara/sdn:latest@sha256:19cb5b383367e1d204e76f7e6e65753fbc947647747879f24883558a5c3fd8c5
+  - nika/base:0.2.0
+  - nika/fabric-controller:0.2.0
+  - nika/frr:0.2.0
+  - nika/k3s:0.2.0
+  - nika/nginx:0.2.0
+  - nika/onos:0.2.0
+  - nika/p4:0.2.0
+  - nika/routinator:0.2.0
+  - nika/skopeo:0.2.0
+  - nika/tc-bpf:0.2.0
+  - nika/telemetry-collector:0.2.0

@@ -216,7 +216,8 @@ def parse_release_ref(ref: str) -> tuple[str, str]:
     if raw.startswith("sha256:") or "@sha256:" in raw:
         raise ReleaseError(
             f"Digest-based release references are not supported: {ref!r}. "
-            "Use a named version such as 0.2.0 or nika-bench@0.2.0."
+            f"Use a named version such as {DEFAULT_RELEASE_VERSION} or "
+            f"nika-bench@{DEFAULT_RELEASE_VERSION}."
         )
     if "@" not in raw:
         return BENCHMARK_ID, normalize_version_selector(raw)
@@ -459,7 +460,7 @@ def resolve_release_dir(selector: str) -> Path:
     if selector.startswith("sha256:"):
         raise ReleaseError(
             f"Digest-based release selectors are not supported: {selector!r}. "
-            "Use a named version such as 0.2.0."
+            f"Use a named version such as {DEFAULT_RELEASE_VERSION}."
         )
     if not Path(selector).is_absolute():
         _validate_version(selector)

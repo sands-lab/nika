@@ -263,9 +263,7 @@ def leaderboard_submit(
     quiet_third_party_logging()
 
     if not result_dir:
-        raise typer.BadParameter(
-            "--result_dir is required (or set nika.result_dir in config/nika.yaml)"
-        )
+        raise typer.BadParameter("--result_dir is required (or set NIKA_RESULT_DIR)")
 
     try:
         result = submit_leaderboard_package(

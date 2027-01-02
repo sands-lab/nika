@@ -554,6 +554,7 @@ def benchmark_run(
     With no explicit mode or configured release, batch mode runs the generated
     benchmark candidate catalog.
     """
+    from nika.incident import is_healthy_case
     from nika.task import validate_inject_params
     from nika.workflows.benchmark.run import (
         resolve_benchmark_options,
@@ -641,7 +642,7 @@ def benchmark_run(
             raise typer.BadParameter(str(exc)) from exc
         topo = size or ""
         inject_params = parse_set_options(sets)
-        if not inject_params:
+        if not inject_params and not is_healthy_case(failure):
             raise typer.BadParameter(
                 "Single-case mode requires complete inject parameters via --set key=value. "
                 "Use --release for a frozen suite, or --config for ad-hoc YAML."
@@ -699,6 +700,8 @@ def benchmark_run(
     options["continue_on_error"] = (
         continue_on_error if continue_on_error is not None else True
     )
+    from nika.utils.errors import NikaEngineError
+
     try:
         loaded = load_release(
             resolved_release, split=bench.split or None, read_tasks=False
@@ -713,7 +716,7 @@ def benchmark_run(
             verbose=verbose,
             output_mode=output_mode,
         )
-    except (ReleaseError, ValueError) as exc:
+    except (ReleaseError, ValueError, NikaEngineError) as exc:
         _exit_release_error(exc)
 
 

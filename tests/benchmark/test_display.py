@@ -409,15 +409,17 @@ def test_deferred_warnings_panel(capsys, monkeypatch) -> None:
         )
         showwarning(warning, type(warning), __file__, 3)
     wc.print_deferred_warnings()
-    out = capsys.readouterr().out
-    assert "Warnings" in out
-    assert "some other actionable warning" in out
-    assert "IncompleteFieldDefinitionWarning" not in out
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = captured.err
+    assert "Warnings" in err
+    assert "some other actionable warning" in err
+    assert "IncompleteFieldDefinitionWarning" not in err
     # Lifespan demo UserWarning also filtered by message heuristic.
-    assert "lifespan incomplete definition demo" not in out
+    assert "lifespan incomplete definition demo" not in err
     # Second flush is a no-op.
     wc.print_deferred_warnings()
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr().err == ""
 
 
 def test_ensure_fastmcp_settings_ready_avoids_lifespan_warning() -> None:

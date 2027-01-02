@@ -710,3 +710,96 @@ def test_commit_date_prefers_newest_available_parent_for_backdated_merge(
     monkeypatch.setattr(container, "_run", fake_run)
     assert container._commit_date("merge") == "2026-12-25T21:05:45+00:00"
     assert fetched == ["base"]
+
+
+@pytest.mark.unit
+def test_git_commit_fetches_missing_release_engine_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import subprocess
+
+    from nika.benchmark_engine import container
+
+    sha = "a" * 40
+    manifest_dir = tmp_path / "benchmark" / "releases" / "0.3.0"
+    manifest_dir.mkdir(parents=True)
+    (manifest_dir / "RELEASE.yaml").write_text(
+        f"version: 0.3.0\nengine:\n  tag: {sha}\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(container.nika_config, "REPO_ROOT", tmp_path)
+
+    fetched: list[str] = []
+    present = False
+
+    def fake_run(args: list[str], **_kwargs):
+        nonlocal present
+        if args[:3] == ["git", "rev-parse", "--verify"]:
+            if present:
+                return subprocess.CompletedProcess(
+                    args, 0, stdout=f"{sha}\n", stderr=""
+                )
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="missing")
+        if args[:2] == ["git", "fetch"]:
+            fetched.append(args[-1])
+            if args[-1] == "refs/heads/release/0.3.0":
+                present = True
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="failed")
+        raise AssertionError(f"unexpected command: {args}")
+
+    monkeypatch.setattr(container, "_run", fake_run)
+    assert container.git_commit(sha) == sha
+    assert fetched == ["refs/heads/release/0.3.0"]
+
+
+@pytest.mark.unit
+def test_git_commit_fetches_missing_tag_and_reports_release_hint_offline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import subprocess
+
+    from nika.benchmark_engine import container
+
+    manifest_dir = tmp_path / "benchmark" / "releases" / "0.2.0"
+    manifest_dir.mkdir(parents=True)
+    (manifest_dir / "RELEASE.yaml").write_text(
+        "version: 0.2.0\nengine:\n  tag: v0.2.0\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(container.nika_config, "REPO_ROOT", tmp_path)
+
+    fetched: list[str] = []
+    present = False
+
+    def fake_run(args: list[str], **_kwargs):
+        nonlocal present
+        if args[:3] == ["git", "rev-parse", "--verify"]:
+            if present:
+                return subprocess.CompletedProcess(
+                    args, 0, stdout=f"{'b' * 40}\n", stderr=""
+                )
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="missing")
+        if args[:2] == ["git", "fetch"]:
+            fetched.append(args[-1])
+            if args[-1] == "refs/tags/v0.2.0:refs/tags/v0.2.0":
+                present = True
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="missing")
+        raise AssertionError(f"unexpected command: {args}")
+
+    monkeypatch.setattr(container, "_run", fake_run)
+    assert container.git_commit("v0.2.0") == "b" * 40
+    assert fetched == [
+        "refs/heads/release/0.2.0",
+        "refs/tags/v0.2.0:refs/tags/v0.2.0",
+    ]
+
+    # When offline, the error names the exact release branch to fetch.
+    monkeypatch.setattr(
+        container,
+        "_run",
+        lambda args, **_kw: subprocess.CompletedProcess(
+            args, 128, stdout="", stderr="offline"
+        ),
+    )
+    with pytest.raises(container.EngineContainerError, match="release/0.2.0"):
+        container.git_commit("v0.2.0")

@@ -34,7 +34,7 @@ Each prediction can match at most one expected cause. For the link above, naming
 
 ### Published release scoring
 
-Releases `0.1.0` and `0.2.0` count distinct fault types and treat the two locations of `bgp_max_prefix_exceeded` as one. For [working tasks](benchmark-configuration.md#working-matrix), the installed engine counts repeated fault types by occurrence. If either location identifies the same occurrence, name just one. Extra predictions can reduce precision.
+Releases `0.1.0` and `0.2.0` count distinct fault types and treat the two locations of `bgp_max_prefix_exceeded` as one. From release `0.3.0` onward and for [working tasks](benchmark-configuration.md#working-matrix), the engine counts repeated fault types by occurrence. If either location identifies the same occurrence, name just one. Extra predictions can reduce precision.
 
 ### Trial `score_status`
 
@@ -51,7 +51,7 @@ Resolve infrastructure and grading errors before [packaging results](leaderboard
 
 ### Aggregate (leaderboard and `nika eval summary`)
 
-For releases `0.1.0` and `0.2.0`, the primary score is mean RCA F1 over all expected trials. Each missing or unscored trial contributes zero. A filtered summary uses only the included sessions. Releases that average by task first average repetitions within each eligible task and report optional vendor comparisons separately.
+For releases `0.1.0` and `0.2.0`, the primary score is mean RCA F1 over all expected trials. Each missing or unscored trial contributes zero. A filtered summary uses only the included sessions. Releases that average by task, starting with `0.3.0`, first average repetitions within each eligible task and report optional vendor comparisons separately.
 
 Read `submission_rate` alongside the conditional mean over scored trials. If one trial scores 1 and two receive `no_submission`, the primary mean and submission rate are both 1/3. The conditional mean is 1.
 
